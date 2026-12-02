@@ -14,9 +14,10 @@ import {
   chaptersFromDrafts,
   fallbackParagraph,
   judgeHoldoutName,
+  seedDrafts,
   verifyChapter,
 } from "../shared/podcast-fluent";
-import { chaptersForSource } from "../shared/podcast-script";
+import { assemblePodcastChapters, chaptersForSource } from "../shared/podcast-script";
 import type { FullAiPack } from "../server/stock-podcast-full-ai";
 
 const NOON = new Date("2026-11-26T12:00:00.000Z");
@@ -154,7 +155,7 @@ function main(): void {
   assert.match(inversion, /über dem aktuellen Kurs/);
   assert.equal(/unterbewertet|faire Wert/.test(inversion), false, inversion);
   assert.match(inversion, /Abwärtsanker/);
-  assert.match(inversion, /starkes Wachstum/);
+  assert.equal(/starkes Wachstum/.test(inversion), false, inversion);
   assert.equal(inversion.includes(COLLISION), false, inversion);
   assert.match(inversion, /Exportregeln/);
   const ew = speakPercent(40);
@@ -298,7 +299,23 @@ function main(): void {
     analystPT: { median: 20 },
     sharesOutstanding: 1_000_000,
   }), "de");
-  assert.equal(/Abwärts|faire Wert/.test(above), false, above);
+  assert.equal(/Abwärts|faire Wert|starkes Wachstum/.test(above), false, above);
+  const gapPerShare = invertedDcf({
+    fcfBase: 1_000_000_000,
+    gBase: Math.max(12, 1),
+    wacc: 10,
+    terminalG: 2.5,
+    sharesOutstanding: 2_000_000_000,
+    netDebt: 0,
+    sigmaGbDown: -22 / 100,
+    mode: "growth",
+    haircut: 0,
+  }).perShare;
+  const gapSpoken = spoken("inversion", nvdaAnalysis({
+    currentPrice: gapPerShare / 2,
+    analystPT: { median: gapPerShare * 2 },
+  }), "de");
+  assert.equal(/Abwärts|starkes Wachstum/.test(gapSpoken), false, gapSpoken);
 
   const taiwan = spoken("s17", nvdaAnalysis({
     catalysts: [
@@ -359,47 +376,89 @@ function main(): void {
   }
 
   const damage = (1 - 146.79 / 230) * 100;
-  const equity = invertedDcf({
-    fcfBase: 1_000_000_000,
-    gBase: Math.max(12, 1),
-    wacc: 10,
-    terminalG: 2.5,
-    sharesOutstanding: 1,
-    netDebt: 0,
-    sigmaGbDown: -damage / 100,
-    mode: "growth",
-    haircut: 0,
-  }).perShare;
   const screenPrice = 151.52;
   const screen = nvdaAnalysis({
     currentPrice: screenPrice,
     analystPT: { median: 230 },
     dcfConservative: 32.5,
-    dcfFairValue: 35,
+    dcfFairValue: 35.91,
     waccPct: 9,
     impliedGStar: 4,
-    sharesOutstanding: equity / 77.24,
     risks: [{ name: "Exportregeln", category: "Binary", ew: 40, impact: 30, expectedDamage: damage }],
     catalysts: [{ name: "Blackwell-Ausbau", pos: 55, nettoUpside: 8, generic: false }],
   });
+  const screenRisks = screen.risks as Array<{ expectedDamage: number }>;
+  const screenDamage = screenRisks.reduce((sum, row) => sum + row.expectedDamage, 0);
+  const screenProfile = screen.sectorProfile as { waccScenarios: { kons: number }; growthAssumptions: { g1: number; terminal: number } };
+  const section8PerShare = invertedDcf({
+    fcfBase: screen.fcfTTM as number,
+    gBase: Math.max(screenProfile.growthAssumptions.g1, 1),
+    wacc: screenProfile.waccScenarios.kons,
+    terminalG: screenProfile.growthAssumptions.terminal,
+    sharesOutstanding: screen.sharesOutstanding as number,
+    netDebt: (screen.totalDebt as number) - (screen.cashEquivalents as number),
+    sigmaGbDown: -screenDamage / 100,
+    mode: "growth",
+    haircut: screen.fcfHaircut as number,
+  }).perShare;
   const screenSheet = sheetOf(screen, "de");
   const screenVal = screenSheet.facts.measures?.valuation;
   assert.ok(screenVal);
+  assert.equal(screenSheet.facts.measures?.fair, 35.91);
+  assert.equal(screenVal.invertedPerShare, section8PerShare);
+  assert.notEqual(Math.round(section8PerShare * 100) / 100, 35.91);
   assert.equal(Math.round(screenVal.target * 100) / 100, 146.79);
   assert.equal(Math.round(screenVal.analystPt * 100) / 100, 230);
-  assert.equal(Math.round((screenVal.invertedPerShare ?? 0) * 100) / 100, 77.24);
   assert.equal(Math.round(screenVal.upsideVsPricePct * 10) / 10, -3.1);
   assert.equal(Math.round(screenVal.analystVsPricePct * 10) / 10, 51.8);
+  assert.equal(screenSheet.sheet.facts.some(fact => fact.id === "dcf_fair" || fact.id === "wacc" || fact.id === "g_star"), false);
   const screenSpoken = fallbackParagraph("inversion", screenSheet.sheet) + fallbackParagraph("dcf", screenSheet.sheet);
+  const legacySpoken = assemblePodcastChapters("pdf", screenSheet.facts, null).map(chapter => chapter.spoken).join(" ");
   assert.ok(screenSpoken.includes(speakPriceShown(146.79) ?? ""), screenSpoken);
   assert.ok(screenSpoken.includes(speakPriceShown(230) ?? ""), screenSpoken);
-  assert.ok(screenSpoken.includes(speakPriceShown(77.24) ?? ""), screenSpoken);
-  assert.ok(screenSpoken.includes(speakPercent(3.1) ?? ""), screenSpoken);
-  assert.ok(screenSpoken.includes(speakPercent(51.8) ?? ""), screenSpoken);
-  assert.match(screenSpoken, /Abwärtsanker/);
-  assert.equal(/zweiunddreißig|fünfunddreißig|faire Wert|Kapitalkosten/.test(screenSpoken), false, screenSpoken);
+  if (section8PerShare < screenPrice) {
+    assert.ok(screenSpoken.includes(speakPriceShown(section8PerShare) ?? ""), screenSpoken);
+    assert.match(screenSpoken, /Abwärtsanker/);
+  }
+  assert.equal(/zweiunddreißig|fünfunddreißig|faire Wert|Kapitalkosten|implizite Wachstum/.test(screenSpoken + legacySpoken), false, screenSpoken + legacySpoken);
   const screenVerdict = verifyChapter("inversion", fallbackParagraph("inversion", screenSheet.sheet), screenSheet.sheet);
   assert.equal(screenVerdict.ok, true, screenVerdict.notes.join("|"));
+
+  const fairWords = screenSheet.facts.values.dcf_fair ?? "";
+  const waccWords = screenSheet.facts.values.wacc ?? "";
+  const growthWords = screenSheet.facts.values.g_star ?? "";
+  assert.ok(fairWords && waccWords && growthWords);
+  const fakeDe = `Die Gegenseite nennt ${fairWords} und ${waccWords} sowie ${growthWords} und bleibt der Maßstab für die Firma im neuen Jahr.`;
+  const fakeVerdict = verifyChapter("inversion", fakeDe, screenSheet.sheet);
+  assert.equal(fakeVerdict.ok, false, fakeVerdict.notes.join("|"));
+  assert.ok(fakeVerdict.reasons.includes("forbidden_valuation"), fakeVerdict.notes.join("|"));
+  const tokenDe = "Der alte Wert liegt bei [[dcf_fair]] und die Kosten bei [[wacc]] und das Wachstum bei [[g_star]] und bleibt der Maßstab für die Firma im neuen Jahr.";
+  const tokenVerdict = verifyChapter("inversion", tokenDe, screenSheet.sheet);
+  assert.equal(tokenVerdict.ok, false);
+  assert.ok(tokenVerdict.reasons.includes("placeholder"), tokenVerdict.notes.join("|"));
+  assert.ok(tokenVerdict.reasons.includes("forbidden_valuation"), tokenVerdict.notes.join("|"));
+  const enScreen = sheetOf(screen, "en");
+  const enFair = enScreen.sheet.forbiddenValuation?.find(phrase => /dollar/i.test(phrase)) ?? "";
+  const enWacc = enScreen.facts.values.wacc ? "" : (enScreen.sheet.forbiddenValuation?.find(phrase => /percent/i.test(phrase)) ?? "");
+  const enFake = `The verified view names ${enScreen.sheet.forbiddenValuation?.join(" and ")} and stays the measure for the firm this year.`;
+  const enVerdict = verifyChapter("inversion", enFake, enScreen.sheet);
+  assert.equal(enVerdict.ok, false, enVerdict.notes.join("|"));
+  assert.ok(enVerdict.reasons.includes("forbidden_valuation"), enVerdict.notes.join("|"));
+  assert.ok(enFair || enWacc || enVerdict.reasons.includes("forbidden_valuation"));
+  const seeded = seedDrafts(screenSheet.sheet, "ki", {
+    chapters: [{ id: "s17", paragraph: fakeDe, entities: [], none: true }],
+  }, new Map([["s17", []]]), new Set(), new Set(["s17"]));
+  const seededRow = seeded.find(row => row.id === "s17");
+  assert.ok(seededRow);
+  assert.ok(seededRow.reasons.includes("forbidden_valuation"), seededRow.notes.join("|"));
+
+  const cleared = nvdaAnalysis({ dcfFairValue: null, dcfConservative: null, waccPct: null, impliedGStar: null });
+  const clearedSheet = sheetOf(cleared, "de");
+  assert.equal(clearedSheet.facts.measures?.fair, null);
+  assert.equal(clearedSheet.facts.values.dcf_fair, null);
+  assert.equal(clearedSheet.sheet.facts.some(fact => fact.id === "dcf_fair"), false);
+  const clearedSpoken = `${fallbackParagraph("inversion", clearedSheet.sheet)} ${fallbackParagraph("dcf", clearedSheet.sheet)} ${assemblePodcastChapters("pdf", clearedSheet.facts, null).map(chapter => chapter.spoken).join(" ")}`;
+  assert.equal(/faire Wert/.test(clearedSpoken), false, clearedSpoken);
 
   console.log("ok ki podcast s10 s17 s3");
 }

@@ -119,12 +119,12 @@ function main() {
   });
   const dcf = pdfWithValue.find(c => c.id === "dcf")?.spoken ?? "";
   const summary = pdfWithValue.find(c => c.id === "zusammenfassung")?.spoken ?? "";
-  assert.match(dcf, /einhundertzwanzig/);
+  assert.equal(/einhundertzwanzig|elf Komma|faire Wert|implizite Wachstum|Kapitalkostensatz/.test(dcf), false, dcf);
   const start = pdfWithValue.find(c => c.id === "einstieg")?.spoken ?? "";
   assert.match(start, /Der Kurs steht bei/);
   assert.equal(summary.startsWith("Der Kurs steht bei"), false, summary);
   assertNoLeak("NVDA pdf dcf", dcf);
-  ok("PDF spricht vorhandene DCF- und Kurswerte auch neben einem Modellsatz");
+  ok("PDF spricht den Kurs, den alten DCF-Wert aber nicht");
 
   const empty = pack({
     ticker: "NVDA",

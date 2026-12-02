@@ -12,7 +12,7 @@ import { DE_NOUN_LEMMAS } from "./de-nouns";
 import { EN_COMMON_WORDS } from "./en-common";
 import { countryPhrases, PODCAST_PLACEHOLDERS, type PodcastFacts, type PodcastMeasures } from "./podcast-facts";
 import { chaptersForSource } from "./podcast-script";
-import { roundedParts, speakPercent, speakPriceShown } from "./podcast-speak";
+import { roundedParts, speakPercent, speakPriceShown, speakPriceUsd } from "./podcast-speak";
 
 export interface SpeechFact {
   id: string;
@@ -44,6 +44,8 @@ export interface SpeechSheet {
   nearTitleNames: string[];
   /** Länder und Wirtschaftsräume, als ganze Wendung. Die geschlossene Tabelle plus Pack-Orte. */
   placeNames: string[];
+  /** Gesprochene Alt-DCF-, WACC- und g-Werte. Keine Fakten, damit kein Token sie einsetzt. */
+  forbiddenValuation?: string[];
   /** Rohwerte für die Prozentprüfung der Code-Sätze. Der Hold-out setzt das nicht. */
   valuationCheck?: {
     upsidePct: number;
@@ -226,6 +228,39 @@ function addFact(out: SpeechFact[], id: string, spoken: string | null, source: s
   out.push({ id, spoken: clean, source });
 }
 
+function rememberPhrase(out: string[], value: string | null | undefined): void {
+  const text = value?.trim() ?? "";
+  if (text.length < 4 || out.includes(text)) return;
+  out.push(text);
+}
+
+/** Gesprochene Form von dcfConservative, Exec-Summary-DCF, WACC und g. Nicht ins Faktenblatt. */
+function forbiddenValuationPhrases(facts: PodcastFacts, language: PodcastLanguage): string[] {
+  const values = facts.values;
+  const measures = facts.measures;
+  const out: string[] = [];
+  const sig = measures?.sig ?? 3;
+  const money = measures?.suppressedMoney ?? [];
+  if (language === "de") {
+    rememberPhrase(out, values.dcf_fair);
+    rememberPhrase(out, values.wacc);
+    rememberPhrase(out, values.g_star);
+    for (const amount of money) {
+      rememberPhrase(out, speakPriceUsd(amount, sig));
+      rememberPhrase(out, speakPriceShown(amount));
+    }
+    return out;
+  }
+  rememberPhrase(out, enMoney(measures?.fair, sig));
+  for (const amount of money) {
+    rememberPhrase(out, enMoney(amount, sig));
+    rememberPhrase(out, enMoneyShown(amount));
+  }
+  rememberPhrase(out, enPercent(measures?.wacc));
+  rememberPhrase(out, enPercent(measures?.gStar));
+  return out;
+}
+
 function crvSentence(spoken: string | null, language: PodcastLanguage): string | null {
   if (!spoken) return null;
   if (language === "de") return `Das Chance-Risiko-Verhältnis liegt bei ${spoken}.`;
@@ -252,11 +287,6 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "top_segment", values.top_segment, "analysis.revenueSegments");
     addFact(out, "top_segment_share", values.top_segment_share, "analysis.revenueSegments");
     addFact(out, "entry", values.entry, "analysis.maxEntryCrv3");
-    addFact(out, "dcf_fair", values.dcf_fair, "analysis.dcfConservative");
-    addFact(out, "wacc", values.wacc, "analysis.wacc");
-    addFact(out, "g_star", values.g_star, "analysis.gStar");
-    addFact(out, "wacc", null, "analysis.wacc");
-    addFact(out, "g_star", null, "analysis.gStar");
     addFact(out, "news_age", nakedAge(values.news_age, "de"), "analysis.newsItems");
     addFact(out, "call_date", values.call_date, "analysis.nextEarningsDate");
     addFact(out, "call_quarter", values.call_quarter, "analysis.lastReportedQuarter");
@@ -270,9 +300,6 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "top_segment", measures?.segmentName ?? null, "analysis.revenueSegments");
     addFact(out, "top_segment_share", enPercent(measures?.segmentShare), "analysis.revenueSegments");
     addFact(out, "entry", enMoney(measures?.entry, sig), "analysis.maxEntryCrv3");
-    addFact(out, "dcf_fair", enMoney(measures?.fair, sig), "analysis.dcfConservative");
-    addFact(out, "wacc", enPercent(measures?.wacc), "analysis.wacc");
-    addFact(out, "g_star", enPercent(measures?.gStar), "analysis.gStar");
     addFact(out, "news_age", measures?.newsAgeDays != null ? nakedAge(speakEnAge(measures.newsAgeDays), "en") : null, "analysis.newsItems");
     addFact(out, "call_date", measures?.callDateIso ? speakEnDate(measures.callDateIso) : null, "analysis.nextEarningsDate");
     addFact(out, "call_quarter", speakEnQuarter(measures?.callQuarterRaw ?? null), "analysis.lastReportedQuarter");
@@ -367,6 +394,7 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     codeLines,
     ...collectPackNames(facts),
     placeNames: mergePlaceNames(facts.placeNames),
+    forbiddenValuation: forbiddenValuationPhrases(facts, language),
     valuationCheck: valuation
       ? {
         upsidePct: valuation.upsideVsPricePct,
@@ -547,15 +575,6 @@ function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefi
   addFact(out, "inv_dcf", shownMoney(language, valuation.invertedPerShare), "section10.invertedDcf");
   if (valuation.invertedVsPtPct == null) return;
   addFact(out, "inv_gap", percentWords(language, valuation.invertedVsPtPct), "section10.invertedDcf.vsAnalystPt");
-  if (!valuation.gapNegative) return;
-  addFact(
-    out,
-    "inv_note",
-    language === "de"
-      ? "Der Markt preist sehr starkes Wachstum ein"
-      : "The market prices in very strong growth",
-    "section10.divergenceNote",
-  );
 }
 
 function valuationCodeLines(measures: PodcastMeasures | undefined, language: PodcastLanguage): string[] {
@@ -584,9 +603,6 @@ function valuationCodeLines(measures: PodcastMeasures | undefined, language: Pod
         ? `Der konservative invertierte DCF liegt bei ${anchor} und bleibt der Abwärtsanker.`
         : `The conservative inverted DCF stands at ${anchor} and stays the downside anchor.`);
     }
-  }
-  if (valuation.gapNegative) {
-    lines.push(de ? "Der Markt preist sehr starkes Wachstum ein." : "The market prices in very strong growth.");
   }
   return lines;
 }
@@ -720,7 +736,7 @@ const CHAPTER_FACT_IDS: Record<string, string[]> = {
   umsatz: ["fy_yoy", "gj_year", "top_segment", "top_segment_share"],
   dcf: ["entry"],
   s17: ["pair_a", "pair_b", "pair_c", "china_geo"],
-  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf", "inv_note"],
+  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf"],
   these: ["thesis", "logic", "regions", "asia"],
   earnings: ["call_quarter", "call_date"],
   news: ["news_age"],
@@ -1559,6 +1575,17 @@ export function applyFactTokens(text: string, facts: SpeechFact[]): string {
   return text.replace(TOKEN_RE, (all, id: string) => facts.find(fact => fact.id === id)?.spoken ?? all);
 }
 
+const FORBIDDEN_VALUATION_TOKEN = /\[\[(?:dcf_fair|wacc|g_star)\]\]|\{(?:dcf_fair|wacc|g_star)\}/;
+
+function forbiddenValuationHit(raw: string, spoken: string, sheet: SpeechSheet): string | null {
+  const token = raw.match(FORBIDDEN_VALUATION_TOKEN)?.[0] ?? spoken.match(FORBIDDEN_VALUATION_TOKEN)?.[0];
+  if (token) return token;
+  for (const phrase of sheet.forbiddenValuation ?? []) {
+    if (phrase && spoken.includes(phrase)) return phrase;
+  }
+  return null;
+}
+
 const DOUBLED_PREP = /\b(auf den auf den|für den für den|für den auf den|auf den für den|vom auf den|vom für den|von vor|von von|seit von|as of as of|for for|from from)\b/i;
 
 const SLOT_UNIT = /\[\[(price|dcf_fair|entry|fy_yoy|wacc|g_star|top_segment_share|fcf_margin|pair_[abc])\]\]\s+(Dollar|Prozent|Euro|dollars|percent|dollar)\b/i;
@@ -1652,9 +1679,10 @@ function valuationPercentMismatch(chapterId: string, sheet: SpeechSheet): string
     const anchorWords = shownFor(sheet, check.anchor);
     if (!anchorWords || !lines.includes(anchorWords)) return "anchor";
   }
-  const growth = sheet.language === "de" ? "sehr starkes Wachstum" : "very strong growth";
-  const saysGrowth = lines.includes(growth);
-  if ((check.gapPct != null && check.gapPct < 0) !== saysGrowth) return "gap";
+  const bare = sheet.codeLines.some(line =>
+    line.chapterId === "inversion"
+    && (line.spoken === "Der Markt preist sehr starkes Wachstum ein." || line.spoken === "The market prices in very strong growth."));
+  if (bare) return "gap";
   return null;
 }
 
@@ -1683,9 +1711,14 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   const digit = spoken ? strayDigit(spoken, sheet) : null;
   if (digit) note("digit", digit);
   if (/\[\[[a-z0-9_]+\]\]s\b/i.test(raw)) note("token", "genitive");
-  if (/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}/.test(spoken) || BARE_PLACEHOLDER.test(spoken)) {
-    note("placeholder", spoken.match(/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}/)?.[0] ?? "placeholder");
+  const placeholder = spoken.match(/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}|\{\{[^}]*\}\}/)
+    ?? spoken.match(/\bAlterstoken\b/)
+    ?? spoken.match(/\btoken\b/i);
+  if (placeholder || BARE_PLACEHOLDER.test(spoken)) {
+    note("placeholder", placeholder?.[0] ?? "placeholder");
   }
+  const forbidden = forbiddenValuationHit(raw, spoken, sheet);
+  if (forbidden) note("forbidden_valuation", forbidden);
   if (/\bn\/a\b|\bn\.a\.\b/i.test(spoken)) note("na", "n/a");
   if (/\blieg(?:t|en)\s+nicht\s+vor\b/i.test(spoken)) note("absent", "liegt nicht vor");
   if (/\bYTD\b|seit Jahresbeginn/i.test(spoken)) note("ytd", "YTD");
@@ -1935,8 +1968,7 @@ export function fluentPrompt(
 ): { prompt: string; systemPrompt: string } {
   const chapters = chaptersForSource(source).filter(def => def.id !== "schluss" && factsForChapter(sheet, def.id).length > 0);
   const wanted = redo?.length ? chapters.filter(def => redo.some(row => row.id === def.id)) : chapters;
-  const silent = new Set(["dcf_fair", "wacc", "g_star"]);
-  const lines = sheet.facts.filter(fact => !silent.has(fact.id)).map(fact => {
+  const lines = sheet.facts.map(fact => {
     const label = (sheet.language === "en" ? HUMAN_EN : HUMAN_DE)[fact.id] ?? "Angabe";
     return `[[${fact.id}]] = ${fact.spoken} (${label})`;
   });
@@ -1961,8 +1993,8 @@ export function fluentPrompt(
     wanted.map(def => def.id).join(", "),
     redoLine ? `NEU SCHREIBEN\n${redoLine}` : "",
     sheet.language === "en"
-      ? "Use each token once, as a fixed phrase. Do not repeat dollars, percent, or an article in front of a token. Do not write the company or a peer as bare words. Use of [[peer_a]] or the stock of [[peer_a]]. Date tokens are the bare phrase. You choose as of, for, or from. For today or yesterday say from the age token. For a duration say the report is that many days old. Do not put ago before the age token."
-      : "Setze jedes Token einmal als feste Wendung. Wiederhole Dollar oder Prozent nicht und setze keinen Artikel davor. Schreibe die Firma und Vergleichsfirmen nicht als nackte Wörter. Sag von [[peer_a]] oder die Aktie von [[peer_a]]. Datumstoken sind die nackte Phrase. Du wählst auf den oder für den. Bei heute oder gestern sagst du von dem Alterstoken. Bei einer Dauer sagst du ist das Alterstoken alt. Sag nicht vor vor dem Alterstoken.",
+      ? "Use each token once, as a fixed phrase. Do not repeat dollars, percent, or an article in front of a token. Do not write the company or a peer as bare words. Use of [[peer_a]] or the stock of [[peer_a]]. The date phrase stays bare. You choose as of, for, or from. For today or yesterday say from [[news_age]]. For a duration say the report is [[news_age]] old. Do not put ago before [[news_age]]."
+      : "Setze jedes Token einmal als feste Wendung. Wiederhole Dollar oder Prozent nicht und setze keinen Artikel davor. Schreibe die Firma und Vergleichsfirmen nicht als nackte Wörter. Sag von [[peer_a]] oder die Aktie von [[peer_a]]. Die Datumsphrase bleibt nackt. Du wählst auf den oder für den. Bei heute oder gestern sagst du von [[news_age]]. Bei einer Dauer sagst du ist [[news_age]] alt. Sag nicht vor vor [[news_age]].",
   ].filter(Boolean).join("\n");
   return { prompt, systemPrompt };
 }

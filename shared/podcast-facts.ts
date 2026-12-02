@@ -175,6 +175,8 @@ export interface PodcastMeasures {
   fiscalYear: number | null;
   wacc: number | null;
   gStar: number | null;
+  /** dcfConservative, dcfFairValue und die übrigen Alt-DCF-Felder. Nicht sprechen. */
+  suppressedMoney: number[];
   segmentName: string | null;
   segmentShare: number | null;
   newsAgeDays: number | null;
@@ -204,6 +206,25 @@ function text(v: unknown): string | null {
   if (typeof v !== "string") return null;
   const t = v.trim();
   return t ? t : null;
+}
+
+function suppressedDcfNumbers(analysis: any, chosen: number | null): number[] {
+  const scoring = analysis?.scoring;
+  const bias = analysis?.biasFix;
+  const raw = [
+    chosen,
+    analysis?.dcfFairValue,
+    analysis?.conservativeDcfPerShare,
+    analysis?.dcfConservative,
+    scoring?.dcfConservative,
+    bias?.decisionPerShare,
+  ];
+  const out: number[] = [];
+  for (const value of raw) {
+    if (!finite(value) || !(value > 0) || out.includes(value)) continue;
+    out.push(value);
+  }
+  return out;
 }
 
 function usd(n: number | null, currency: string, fx: number | null): number | null {
@@ -713,6 +734,7 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
       fiscalYear: year && /^\d{4}$/.test(year) ? Number(year) : null,
       wacc: finite(input.waccPct) ? input.waccPct : null,
       gStar: finite(input.gStarPct) ? input.gStarPct : null,
+      suppressedMoney: suppressedDcfNumbers(analysis, fairN),
       segmentName: segment?.name ?? null,
       segmentShare: segment?.share ?? null,
       newsAgeDays: news.length ? news[0]!.ageDays : null,

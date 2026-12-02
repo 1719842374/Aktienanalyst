@@ -538,7 +538,15 @@ async function main() {
   assert.equal(ageSentence.ok, true, ageSentence.notes.join("|"));
   assert.match(ageSentence.spoken, /ist fünf Tage alt/);
   assert.equal(/Du wählst auf den, für den, von oder vor/.test(fluentPrompt(aged, "pdf").prompt), false);
-  assert.match(fluentPrompt(aged, "pdf").prompt, /ist das Alterstoken alt/);
+  assert.match(fluentPrompt(aged, "pdf").prompt, /ist \[\[news_age\]\] alt/);
+  assert.equal(fluentPrompt(aged, "pdf").prompt.includes("Alterstoken"), false);
+  const staleWord = verifyChapter("news", "Die jüngste Meldung ist das Alterstoken alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.equal(staleWord.ok, false);
+  assert.ok(staleWord.reasons.includes("placeholder"), staleWord.notes.join("|"));
+  const bareToken = verifyChapter("news", "Die jüngste Meldung nennt das token und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.ok(bareToken.reasons.includes("placeholder"), bareToken.notes.join("|"));
+  const mustache = verifyChapter("news", "Die jüngste Meldung ist {{news_age}} alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.ok(mustache.reasons.includes("placeholder"), mustache.notes.join("|"));
   assert.equal(/von vor/.test(fallbackParagraph("news", aged)), false);
   const past = buildSpeechSheet(buildPodcastFacts(pack("NVDA", {
     ...gatePack.analysis,
@@ -634,6 +642,14 @@ async function main() {
     for (const [id, rows] of Object.entries(pool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, sheet);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) {
+          const verdict = verifyChapter(id, raw, sheet, entitiesFor(raw));
+          if (verdict.ok || !verdict.reasons.includes("forbidden_valuation")) {
+            fallen += 1;
+            names.push(verdict.notes.join(",") || "forbidden-miss");
+          }
+          continue;
+        }
         const verdict = verifyChapter(id, raw, sheet, entitiesFor(raw));
         total += 1;
         if (!verdict.ok) {
@@ -656,6 +672,7 @@ async function main() {
     for (const [id, rows] of Object.entries(dePool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, probeDe);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) continue;
         const verdict = verifyChapter(id, raw, probeDe, ["Zephyr"]);
         total += 1;
         if (!verdict.ok) fallen += 1;
@@ -1467,6 +1484,12 @@ async function main() {
     for (const [id, rows] of Object.entries(pool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, sheet);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) {
+          const drafts = seedDrafts(sheet, "pdf", { chapters: [{ id, paragraph: raw, entities: [], none: true }] }, new Map([[id, []]]), new Set(), new Set([id]));
+          const draft = drafts.find(item => item.id === id);
+          if (!draft?.reasons.includes("forbidden_valuation")) fallen += 1;
+          continue;
+        }
         total += 1;
         const drafts = seedDrafts(sheet, "pdf", { chapters: [{ id, paragraph: raw, entities: [], none: true }] }, new Map([[id, []]]), new Set(), new Set([id]));
         const draft = drafts.find(item => item.id === id);

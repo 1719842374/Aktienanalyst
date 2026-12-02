@@ -485,12 +485,6 @@ function fallbackSentences(id: string, facts: PodcastFacts, labels: Record<strin
       if (v.fcf_margin) add("Die FCF-Marge liegt bei {fcf_margin}.");
       break;
     case "dcf":
-      if (v.dcf_fair) add("Der faire Wert liegt bei {dcf_fair}.");
-      else out.push("Der faire Wert liegt nicht vor.");
-      if (v.g_star) add("Das implizite Wachstum liegt bei {g_star}.");
-      else out.push("Das implizite Wachstum liegt nicht vor.");
-      if (v.wacc) add("Der Kapitalkostensatz liegt bei {wacc}.");
-      else out.push("Der Kapitalkostensatz liegt nicht vor.");
       if (v.entry && facts.rankOk) add("Der rechnerische Einstieg liegt bei {entry}.");
       else if (!v.entry) out.push("Der rechnerische Einstieg liegt nicht vor.");
       if (v.crv) add("Das Chance-Risiko-Verhältnis liegt bei {crv}.");
