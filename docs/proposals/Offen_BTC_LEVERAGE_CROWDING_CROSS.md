@@ -1,0 +1,224 @@
+# Offen — BTC: Hysterese, Hebel-Formeln, First-Passage
+
+Stand: 2026-12-02. Ist-SHA `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d` (0 Commits nach der Referenz-SHA).
+
+Nur Vorschlag. Kein Trading-System, keine Score-, Rating-, Entry- oder Kursziel-Änderung, kein Push nach `main`. 15 % und 30 % sind keine Schwellen in diesem Vorschlag. Den Zyklusvergleich 2022/2026 und die Quellenprüfung (Hashrate, STH/LTH, Hyperliquid, OTC, Liquidationskarte) macht Infra; sie stehen hier nicht.
+
+## Soll-Ist
+
+| Soll | Ist auf `679d069` |
+|---|---|
+| Hysterese mit benanntem MAD-Sigma, Default aus `c441f5c7` | Modul `client/src/lib/taCrossConfirmation.ts` ist auf `origin/main` nicht vorhanden (`git cat-file -e` schlägt fehl). Der Commit bleibt Ancestor. `WORK_IMPLEMENTIERUNG_OFFEN.md:13` und `:38`: #506 `c441f5c7` ist mit Revert #520 aus dem Baum. |
+| First-Passage-Wahrscheinlichkeit, nur Anzeige, kurze Historie | Keine Passage-Funktion, kein Kaplan–Meier, kein Episoden-Bootstrap im Baum. |
+| Bestehende BTC-SMA weiterverwenden | `client/src/lib/btcTaWindow.ts:96–105` `smaAt`: Mittel der letzten `period` Schlüsse inklusive Index, `null` bei Lücke oder zu kurzer Reihe. Kalendertage, nicht 252 Börsentage (`btcTaWindow.ts:4–6`). |
+| Roh-Cross der Chart-Marken unangetastet | `shared/btc-signals.ts:34–40` markiert den rohen Vorzeichenwechsel MA50/MA200. Dieser Vorschlag ändert die Funktion nicht. Die Anzeige-Hysterese ist eine zweite, eingefrorene Schicht. |
+
+## Hysterese-Default
+
+Quelle, nicht der heutige Baum: Commit `c441f5c76919c3b27566ad841033d187d9ea6af3` (#506), Datei `client/src/lib/taCrossConfirmation.ts`.
+
+| Konstante | Wert | Zeile |
+|---|---|---|
+| `HYSTERESIS_BARS` | 3 | 7 |
+| `VOL_THRESHOLD_K` | 0 | 8 |
+| `SIGMA_WINDOW` | 250 | 9 |
+| `SIGMA_LAG` | 20 | 10 |
+| `MAD_SCALE` | 1.4826 | 11 |
+| `CONFIRM_WINDOW_BARS` | 10 | im selben Modul; Summe mit den 3 Bars ist `CROSS_POSITIVE_LAG_BARS` = 13, Zeile 26 |
+
+Der angewendete Schwellwert ist 0. `MAD_SCALE` skaliert die Streuung nur, wenn `k` später ungleich 0 gesetzt wird. Der Test im selben Commit sperrt das: `script/test-technical-confirmation.ts:151` „Live-k ist 0“. Kommentar im Modul: die Vola-Schwelle bleibt aus, bis Philip eine Zahl nennt. Dieser Vorschlag erfindet kein `k`.
+
+Spread und Sigma, wortgleich zur Implementierung (`:125–130`, `:142–157`, `:290–292`):
+
+\[
+s_t = \ln(\mathrm{SMA50}_t / \mathrm{SMA200}_t)
+\]
+
+\[
+\Delta_u = s_u - s_{u-20}
+\]
+
+\[
+\sigma^{\mathrm{MAD}}_t = 1{,}4826 \cdot \mathrm{median}_u |\Delta_u - \mathrm{median}(\Delta)|
+\]
+
+für \(u = t-249,\ldots,t\). Fehlende Spreads werden ausgelassen. Kein Delta → \(\sigma^{\mathrm{MAD}} = \mathrm{null}\), nicht 0.
+
+\[
+\theta_t = \begin{cases} 0 & \text{wenn } k = 0 \\ k \cdot \sigma^{\mathrm{MAD}}_t & \text{wenn } k \neq 0 \text{ und } \sigma^{\mathrm{MAD}}_t \text{ endlich} \end{cases}
+\]
+
+Bei \(k \neq 0\) und fehlendem Sigma wird der Tag übersprungen (`:290`). Ein fehlendes Sigma ist nicht „unter der Schwelle“.
+
+Golden-Commit an Tag \(t\): die drei Spreads \(s_t, s_{t-1}, s_{t-2}\) sind je strikt größer als \(\theta\), und das zuletzt committete Regime ist nicht schon Golden. Death ist die Spiegelung (strikt kleiner als \(-\theta\)). `detectedIndex` ist \(t\), der dritte Bar. `index` ist \(t-2\), der erste der drei Bars (`:288`).
+
+Für BTC sind die drei Bars drei aufeinanderfolgende UTC-Tageskerzen. Der Commit spricht von Handelstagen, weil er für Aktien geschrieben ist. BTC handelt kalendertäglich (`btcTaWindow.ts:4–6`). Eine Lücke setzt den Spread auf null und bricht die Dreierfolge. SMA kommt aus `smaAt`, nicht aus einem zweiten Mittel.
+
+Die Größe \((SMA50 - SMA200) / (\sigma_{20} P)\) wird daneben als Skala ausgewiesen. Sie ist nicht das Band. Das Band bleibt \(\theta_t\) aus dem Commit, damit nicht zwei Sigmas (Rendite-σ20 und MAD der Spread-Änderung) gleichzeitig eine Schwelle definieren.
+
+Preisbasis jeder Schicht: Tagesschluss. Für die bestehende BTC-Reihe ist der Schluss der Tagespunkt der Spot-Pipeline. Kein Intraday-Cross.
+
+### Status
+
+Nur die Geometrie (3 Bars, Freeze nach 10 Bars, Gegenregime) kommt aus dem Commit. Die dortigen vier Preiskriterien (Kursseite, MACD, Relative Stärke, Volumen, 3 von 4) gelten für diese BTC-Schicht nicht. Bestätigung ist die nicht preisbasierte Familie unten. Score, Fazit und die rohe Bedingung MA50 > MA200 bleiben, wie der Commit-Text es für die Aktien-Ampel schon festgehalten hat.
+
+Auswertung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index}+10)\). Danach wird der Status nicht mehr umetikettiert, wenn spätere Tage anders aussehen. Das ist der Lookahead-Schutz des Freezes.
+
+| Status | Bedingung am Freeze bzw. davor |
+|---|---|
+| `UNAVAILABLE` | SMA50, SMA200 oder Spread null. Kein Ersatz durch false. |
+| `PARTIAL` | Spread hat die Null (bei \(k=0\)) passiert, die drei Bars sind noch nicht voll. |
+| `UNCONFIRMED` | Dreierfolge steht, die nicht preisbasierte Familie ist null oder widerspricht nicht aktiv, Freeze noch nicht bestätigt. |
+| `CONFIRMED` | Am Freeze: OI-Zustand in Regime-Richtung und Crowding nicht über dem expandierenden Q90. Beide vorhanden. |
+| `CONFLICTED` | Am Freeze mindestens ein nicht-nulles Gegensignal: Crowding über Q90, OI-Zustand gegen das Regime, oder Fragilitäts-Divergenz. |
+| `SUPERSEDED` | Das Gegenregime committet an oder vor dem Freeze (im alten Modul der Counter, dort `false_signal`). Die Episode bleibt in der Historie; sie ist nicht mehr das aktive Regime. |
+
+Angezeigt werden nur Episoden, deren Status nicht `CONFIRMED` ist. `CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann.
+
+Gegen das Regime, Golden: OI-Zustand `SHORT_BUILD` oder `LONG_LIQUIDATION`, Crowding über Q90, oder Retail-z positiv bei institutionellem z negativ (Spanne der robusten z größer als 1). Death ist die Vorzeichen-Spiegelung derselben Regel, eine Funktion von `side ∈ {+1,−1}`, kein zweites handgeschriebenes Regelwerk.
+
+## Hebel-Formeln
+
+Alles auf dem Tagesabschluss, fehlende Eingabe = null.
+
+Perp und CME bleiben getrennte Familien. Summen über beide heißen `TOTAL` und gehen nicht in den Crowding-Index.
+
+\[
+L^{\mathrm{mcap}}_t = \mathrm{OI}^{\mathrm{perp}}_{\mathrm{USD},t} / (P_t \cdot \mathrm{Supply}_t)
+\]
+
+\[
+L^{\mathrm{cme}}_t = \mathrm{OI}^{\mathrm{cme}}_{\mathrm{USD},t} / (P_t \cdot \mathrm{Supply}_t)
+\]
+
+Ist USD-OI nur das Produkt aus Coin-OI und Preis, bewegt ein reiner Preisanstieg \(L^{\mathrm{mcap}}\) nicht die Coin-Menge. Die Zustände unten benutzen ausschließlich \(\Delta \mathrm{OI}_{\mathrm{coin}}\).
+
+Funding, einfach annualisiert, letztes 8h-Print des UTC-Tages, oder null wenn an dem Tag kein Print liegt:
+
+\[
+f^{\mathrm{ann}}_t = f_{8h,t} \cdot 3 \cdot 365
+\]
+
+CME-Basis, Front-Future gegen denselben Tagesschluss, annualisiert mit der bekannten Restlaufzeit. Perp hat keine Basis.
+
+Vier OI-Zustände aus dem Vorzeichenpaar \((\Delta P,\ \Delta \mathrm{OI}_{\mathrm{coin}})\), Perp und CME je eigene Serie:
+
+| \(\Delta P\) | \(\Delta \mathrm{OI}_{\mathrm{coin}}\) | Zustand |
+|---|---|---|
+| > 0 | > 0 | `LONG_BUILD` |
+| > 0 | < 0 | `SHORT_COVER` |
+| < 0 | > 0 | `SHORT_BUILD` |
+| < 0 | < 0 | `LONG_LIQUIDATION` |
+| 0 oder einer der beiden Deltas null | | `UNCHANGED` bzw. `UNAVAILABLE` |
+
+Bei \(k = 0\) gibt es keine zusätzliche Totzone. Ein exaktes Delta von 0 ist `UNCHANGED`.
+
+Retail-z: Mittel der beiden prior-only robusten z von \(f^{\mathrm{ann}}\) und vom Long/Short-Account-Ratio. Eines von beiden null → Retail-z null.
+
+Institutionell-z: Mittel aus robuster z der CME-Basis, der Coin-OI-Impuls der CME und der ETF-Flow-Reihe, mindestens zwei der drei vorhanden, sonst null. Ein Preis-Momentum als Flow-Ersatz ist in dieser Schicht verboten.
+
+Crowding-Index, nur Perp: Mittel der vorhandenen robusten z von Coin-OI-Impuls (OI gegen den Median der vorigen 30 Tage), \(f^{\mathrm{ann}}\) und Long/Short-Account-Ratio. Mindestens zwei vorhanden, sonst null. \(L^{\mathrm{mcap}}\) steht daneben und ist nicht Bestandteil des Index, weil es mechanisch mit dem Preis skaliert, wenn USD-OI mark-to-market ist.
+
+Robustes z, Skala strikt vor \(t\), Konstante dieselbe wie `MAD_SCALE`:
+
+\[
+z_t = \frac{x_t - \mathrm{median}(x_{1:t-1})}{1{,}4826 \cdot \mathrm{MAD}(x_{1:t-1})}
+\]
+
+MAD = 0 oder weniger als `SIGMA_WINDOW` = 250 vorige Punkte → z = null, nicht unendlich und nicht 0.
+
+Q90 des Crowding-Index: expandierend, nur Werte strikt vor \(t\), Rang \(\lceil 0{,}90 \cdot n \rceil\) der sortierten Stichprobe (1-basiert, keine Interpolation). \(n < 250\) → Q90 = null. `CrowdingHigh` ist dann null, nicht false.
+
+## First-Passage
+
+Zielgröße, keine Eingabe und kein Gate. Tag 0 einer Episode ist `detectedIndex` (der Schluss, an dem die drei Bars feststehen). Die zwei Bars davor gehören zur Signalkonstruktion und zählen nicht als Verlauf danach.
+
+Laufendes Hoch der Tagesschlüsse und Drawdown:
+
+\[
+M_k = \max\{P_{\tau}, P_{\tau+1}, \ldots, P_{\tau+k}\}, \qquad D_k = P_{\tau+k}/M_k - 1
+\]
+
+First-Passage an die Barriere \(b < 0\):
+
+\[
+h = \min\{k \ge 1 : D_k \le b\}
+\]
+
+\(h = \infty\), wenn der Pfad die Barriere im beobachteten Stück nicht trifft. Die Wahrscheinlichkeit innerhalb des Horizonts \(H\) ist
+
+\[
+p(b,H) = \mathrm{P}(h \le H \mid \text{Episode})
+\]
+
+\(b\) und \(H\) sind Argumente der Studie. Sie werden nicht aus einer Trefferquote gewählt und nicht in eine Ampel oder einen Score geschrieben. Philips geschätzte 15 % und >30 % bleiben beim Infra-Fallvergleich; dieser Schätzer sucht sie nicht.
+
+Zensierung nur administrativ: \(L_i\) ist die Zahl der Tagesschlüsse nach Tag 0 bis zum letzten vorhandenen Schluss. Ein Gegen-Cross zensiert nicht. Wer am Gegen-Cross abbricht, schneidet genau die Pfade ab, die die Barriere oft schon berührt haben, und drückt \(p\) nach unten. Das wäre Lookahead über ein späteres Ereignis in die Zensurregel.
+
+Kaplan–Meier auf den Episoden. \(c_i = h_i\), wenn der Treffer vor dem Probenende liegt, sonst \(c_i = L_i\). \(\delta_i = 1\) nur beim Treffer.
+
+\[
+\hat S(H) = \prod_{k \le H}\left(1 - \frac{d_k}{n_k}\right), \qquad \hat p(b,H) = 1 - \hat S(H)
+\]
+
+\(n_k\): Episoden mit \(c_i \ge k\). \(d_k\): Treffer genau bei \(k\). Eine Episode, die vor \(H\) endet, ohne getroffen zu haben, ist zensiert. Sie ist kein Nicht-Treffer.
+
+Anzeige: \(\hat p\) und das Band nur, wenn die Risikomenge \(n_H \ge 8\). Darunter null und die Risikomenge als Zahl. Acht ist `DISPLAY_MIN_RISK_SET` im Studien-Skript, keine Kursschwelle. Bei acht Episoden verschiebt ein einzelner Treffer \(\hat p\) um 0,125; das Band ist die Aussage, der Punkt nicht.
+
+Bedingte Passage: dieselbe KM-Rechnung getrennt für Episoden mit `CrowdingHigh` = true am `detectedIndex` und für Episoden mit `CrowdingHigh` = false. Null im Crowding fällt aus beiden Mengen. Keine Renormierung auf „nicht hoch“.
+
+Episoden überlappen nicht. Die nächste Episode derselben Seite beginnt erst nach \(H\) Tagen. Zwei Commits innerhalb von \(H\) sind eine Episode, es zählt der erste `detectedIndex`.
+
+Volatilitätsnormierte Tiefe, nur als begleitende Beschreibung des realisierten Pfads, nicht als zweite Barriere:
+
+\[
+D^\star_k = D_k / (\sigma_{30,\tau} \sqrt{k})
+\]
+
+\(\sigma_{30,\tau}\) ist die Stichproben-Standardabweichung (Teiler \(n-1\)) der 30 Log-Renditen, die an Tag 0 enden. Sie liegt vor dem Pfad. \(\sigma\) vom Messtag selbst mischt die Bewegung, die \(D_k\) erzeugt, in den Nenner und ist nur eine Sensitivität.
+
+### Kurze Historie
+
+Tagesdaten ab etwa 2020 liefern viele Tage und wenige nicht überlappende Cross-Episoden. \(n_{\mathrm{Tage}}\) ist nicht \(n_H\). Ein expandierendes Perzentil behält die frühen Episoden in der Skala. Ein rollierendes 250-Tage-Fenster ist die Sensitivität S1 und wird nicht benutzt, um \(b\) oder \(H\) zu wählen. Die primäre Skala von z und Q90 bleibt expandierend mit Mindestlänge 250.
+
+Konfidenzband: Perzentil-Bootstrap der Episoden, \(B = 2000\), Seed `20261202`, Quantile 0,025 und 0,975 von \(\hat p^\star\). Ziehen mit Zurücklegen aus den Episoden, die einen Tag 0 haben, dann KM neu. Blocklänge 2 Episoden (zirkulär) ist Sensitivität S2 für benachbarte Regime, nicht die Anzeige. Liegt \(n_H\) unter 8, wird kein Band gezeichnet.
+
+Multiple Testing: eine primäre Zelle (eine Seite, ein Paar \((b,H)\), eine Crowding-Bedingung gegen ihr Komplement). Die Kurve über ein Gitter von \(b\) und \(H\) ist Beschreibung. \(K\), die Zahl der im Skript ausgeführten Sensitivitäten, steht als Konstante im Skriptkopf. Eine spätere bestätigende Lesart aller \(K\) Zellen benutzt Holm auf dieser festen \(K\). Der erste Release liest \(\hat p\) nicht in einen Score.
+
+Jede Regel hat die gespiegelte Death-Fassung über `side`. Ein Test, der nur Golden prüft, ist unvollständig.
+
+## Testplan
+
+Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/test-btc-chart-signals.ts`. Kein Netz, keine festen Kurse aus 2022 oder 2026, keine 0,15 und keine 0,30 im Produktionspfad. Die Fixture-Barriere im Passage-Test ist ein Testargument.
+
+`script/test-btc-hysteresis-default.ts`
+
+- `MAD_SCALE === 1.4826`, `VOL_THRESHOLD_K === 0`, `HYSTERESIS_BARS === 3`, `SIGMA_WINDOW === 250`, `SIGMA_LAG === 20`.
+- Handgerechnetes \(\sigma^{\mathrm{MAD}}\) auf einer kurzen Spread-Reihe, inklusive ausgelassener nulls.
+- Bei \(k = 0\) committet eine Dreierfolge mit Spread knapp über 0, eine Folge mit einem Rücksetzer unter 0 committet nicht.
+- Bei einem Test-\(k > 0\) liegt die Schwelle auf \(k \cdot \sigma^{\mathrm{MAD}}\). MAD = 0 ergibt null, der Tag wird übersprungen.
+- Lookahead: Ändern des Bars \(t+1\) lässt Event, Sigma und Status an \(t\) unverändert. Der Freeze-Status an `index+10` ändert sich nicht, wenn Bars nach dem Freeze geändert werden.
+- Eine Lücke in den UTC-Daten macht den Spread null und verhindert den Commit.
+- Death auf der negierten Spread-Reihe ist das Spiegelbild von Golden.
+
+`script/test-btc-first-passage.ts`
+
+- Pfad, der die Fixture-Barriere an einem bekannten \(k\) trifft: \(h\) ist dieser Tag, \(\hat p(b,H) = 1\) für \(H \ge h\) bei einer Episode mit \(L \ge H\).
+- Pfad, der die Barriere nie trifft und \(L \ge H\) hat: Beitrag 0, nicht null.
+- Pfad mit \(L < H\) ohne Treffer: zensiert, kein Nicht-Treffer. KM auf einer Mischung aus Treffer, Überleben und Zensur stimmt mit der Handrechnung überein.
+- Zwei Commits im Abstand \(H/2\) sind eine Episode.
+- \(n_H < 8\): Rückgabe null, Risikomenge gesetzt. \(n_H = 8\): Punkt und Band vorhanden.
+- Bootstrap mit festem Seed und \(B = 200\) auf einer festen Episode-Liste ist bytegleich bei zweimaligem Lauf.
+- \(\sigma_{30}\) am Tag 0 ändert sich nicht, wenn Schlüsse nach Tag 0 geändert werden. \(D^\star\) benutzt dieses \(\sigma\).
+- Ein Gegen-Cross mitten im Fenster zensiert \(h\) nicht.
+
+`script/test-btc-crowding-scale.ts`
+
+- z an \(t\) benutzt nur \(x_1,\ldots,x_{t-1}\). Anhängen eines Extrems lässt alle früheren z gleich.
+- Weniger als 250 Vorwerte oder MAD 0 → null.
+- Q90-Rang \(\lceil 0{,}90 n \rceil\). Der aktuelle Punkt liegt nicht in seiner eigenen Schwelle.
+- Perp- und CME-OI werden nicht addiert. Ein USD-OI, das nur wegen des Preises steigt, ändert den Coin-OI-Zustand nicht.
+- Fehlende Funding-, OI- oder Crowding-Felder bleiben null und werden nicht zu false oder 0.
+- Invertieren von Funding-Vorzeichen, Long/Short (Kehrwert) und der Preisänderungen spiegelt `CONFIRMED` und `CONFLICTED`.
+
+Akzeptanz, bevor irgendetwas davon eine Anzeige verlässt: die drei Skripte exit 0, und kein Aufruf schreibt ein Score-Feld, ein Gate oder `bullConditions`.
