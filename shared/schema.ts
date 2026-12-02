@@ -82,6 +82,20 @@ export interface TAMAnalysis {
   /** Follow-up #271: 'no-revenue' = kein Konzernumsatz (z.B. Yahoo-only). tamTotal, companyGrowth, companyRevenue,
    *  marketShare, outperforming sind dann null (n/a), nie 0/Sektor-Default. */
   companyDataMissing?: 'no-revenue';
+  /**
+   * Formel aus FMP, nur wenn tamCAGR fehlt. Fact-Felder und der DCF lesen das nicht.
+   * label ist „KI-Schätzung“. Quelle und Formel stehen am Wert.
+   */
+  kiEstimate?: {
+    label: 'KI-Schätzung';
+    tamCagrPct: number | null;
+    tamTotalBn: number | null;
+    marketSharePct: number | null;
+    source: string;
+    formula: string;
+    naReason: string | null;
+    peerCount: number;
+  };
 }
 
 export interface PeerCompany {

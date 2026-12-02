@@ -5,6 +5,9 @@
  */
 
 import type { Risk } from "../shared/schema";
+import { TAM_UNSOURCED_REASON } from "../shared/tam-fmp-estimate";
+
+export { TAM_UNSOURCED_REASON };
 
 // === Effective Sector Classification ===
 export function getEffectiveSector(
@@ -455,9 +458,6 @@ export function dcfGrowthCapFromTam(tam: {
   }
   return { useSegmentCagr: true, note: 'g1 ≤ max(companyGrowth, tamCAGR + share-shift Begründung)' };
 }
-
-/** Grund, wenn kein Sektorzweig trifft. Kein erfundener CAGR und kein „Global Market“. */
-export const TAM_UNSOURCED_REASON = 'keine belegte Branchenquelle';
 
 export function generateTAMAnalysis(
   sector: string, industry: string, description: string,

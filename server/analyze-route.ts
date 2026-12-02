@@ -44,6 +44,7 @@ import {
   generateTAMAnalysis,
   dcfGrowthCapFromTam,
 } from "./sector-data";
+import { withIndustryKiEstimate } from "./tam-fmp-estimate";
 import { generateMacroCorrelations } from "./macro-correlations";
 import { normalizeDividendYieldPct } from "./dividend-yield-normalize";
 import { liveBetaForCloses } from "./live-beta";
@@ -2048,6 +2049,21 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // schema fields. shared/schema.ts:StockAnalysis is the source of truth
       // for what the frontend actually reads.
       const betaLive = await liveBetaForCloses(historicalPrices);
+      // Nach DCF und Scoring. tamCAGR bleibt die Katalogzahl. Die Formel hängt nur an,
+      // wenn diese Zahl fehlt, und ändert revenue, Peers und den Fair Value nicht.
+      const peerRows = Array.isArray(peerComparison?.peers) ? peerComparison.peers as Array<{ ticker?: string; revenueGrowth?: number | null }> : [];
+      const segmentRevenueUsd = Array.isArray(revenueSegments)
+        ? revenueSegments.map((seg) => Number(seg?.revenue)).filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      const companyRevenueUsd = statementFxMissing || !(revenue > 0) ? null : revenue;
+      const tamAnalysisOut = await withIndustryKiEstimate(tamAnalysis, {
+        companyRevenueUsd,
+        segmentRevenueUsd,
+        peers: peerRows.map((peer) => ({
+          ticker: typeof peer?.ticker === "string" ? peer.ticker : null,
+          revenueYoyPct: typeof peer?.revenueGrowth === "number" && Number.isFinite(peer.revenueGrowth) ? peer.revenueGrowth : null,
+        })),
+      });
       const analysis = {
         // ─── Section 1: Datenaktualität (Section1.tsx) ───
         ticker: upperTicker,
@@ -2144,7 +2160,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         sectorAvgPEG: sectorDefaults.sectorAvgPEG,
 
         financialStatements,
-        tamAnalysis,
+        tamAnalysis: tamAnalysisOut,
         scoring,
 
         // Investment thesis (Section 2)
