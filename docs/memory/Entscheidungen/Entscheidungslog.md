@@ -67,3 +67,10 @@ Siehe [[Regeln/CloudAgent-Budget zuerst]].
 ## 2026-12-02 — ETF-Sperre auf dem Aktien-Dashboard bleibt
 
 - 21:18 Europe/Madrid, Philip (Antwort „Beide bleiben“): Regel bleibt, Philip 02.12.2026 21:18 Europe/Madrid. ETF-Sperre im Code bleibt, kein Code-Ticket. „ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.“ steht in [[Regeln/Hard Limits]] und in `.cursor/rules/project-memory.mdc` byte-gleich zu main `0f9335e8`. Die Zeile auf main nennt nicht „Quelle Philip 25.10.2026“; diese Angabe wurde nicht eingesetzt.
+
+## 2026-12-02 — Team Ideengenerierung 2
+
+- 22:42 Europe/Madrid, Philip: Team Ideengenerierung 2 ist die 1:1-Kopie von Team 1 (Ideengenerierung) mit denselben Rollen. Gruppe `33e38892-f2e5-4f14-b96f-8083fb1be3bd`. Mitglieder: Analyse-Analyst 2 `348c12ec-2bc7-4d13-b8dc-84813f2c29db`, Infrastruktur-Engineer 2 `203571b7-28e0-484c-86f8-d5dd40fa9a43`, Idea-Inverter 2 `b742911d-43dc-4d37-9a49-3bc39d4d01b2`, Stochastik-Professor 2 `56aa95b7-151b-458c-943b-0c5aa71644ba`.
+- Delegationsregel, Wortlaut an die Team-1-Profile: Team 1 darf Aufgaben an Team Ideengenerierung 2 delegieren, wenn eigene Kapazität fehlt oder Arbeit parallel laufen kann. Bei Delegation einen klaren Auftrag mit Kontext, Soll, Akzeptanzkriterien und Abgrenzung schicken, Stabschef in Kenntnis setzen, Doppelarbeit vermeiden. Team 2 meldet an Stabschef und an den Delegierenden zurück. Verantwortung für die Gesamtlösung bleibt bei Team 1.
+- Stabschef-Präzisierung: Team 2 arbeitet im selben TEAM-ABLAUF vom 25.11.2026, prüft vor Arbeit main, offene PRs und den Stand von Team 1. Cursor-Plätze von Team 2 zählen zu den teamweit 5 parallelen Cursor-CloudAgents. Der Ablauf vom 25.11.2026 bleibt unverändert gültig.
+- Siehe [[Team/Rollen und Ablauf]].

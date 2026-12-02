@@ -90,3 +90,38 @@ Bei Design, Score-, Rating-, Entry- und Peer-Änderungen, neuem Tool-Zugang, Sec
 ### 6) Routinen
 
 Jede Lane hält ihre eigenen Routinen aktiv (ListRoutines prüfen). Fehlt eine nach einem Update, legt die Lane sie sofort selbst wieder an und meldet das Stabschef. Bestand der Sicherung: [[Routinen]].
+
+## Nachtrag 02.12.2026 22:42 Europe/Madrid: Team Ideengenerierung 2
+
+Quelle: Philip, 02.12.2026 22:42 Europe/Madrid. Auftrag: Team 1 eins zu eins duplizieren, mit dem aktuellen Wissensstand, denselben Rollen, damit das Ideengenerierung-Team 1 andere Aufgaben delegieren kann. Der TEAM-ABLAUF vom 25.11.2026 16:19 Europe/Madrid bleibt unverändert gültig. Die Punkte 1)–6) im Verbatim-Block oben sind nicht geändert.
+
+**Ideengenerierung 2** ist eine 1:1-Kopie von Team 1 (Ideengenerierung) mit denselben Rollen: Implementierungsvorschläge und Code-Review gegen Philips Anweisung.
+
+| Rolle | Mitglied | Id | Rollenbeschreibung (Team 1) |
+| --- | --- | --- | --- |
+| Analyse-Analyst 2 | Analyse-Analyst 2 | `348c12ec-2bc7-4d13-b8dc-84813f2c29db` | [[Team/Bots/Analyse-Analyst]] |
+| Infrastruktur-Engineer 2 | Infrastruktur-Engineer 2 | `203571b7-28e0-484c-86f8-d5dd40fa9a43` | [[Team/Bots/Infrastruktur-Engineer]] |
+| Idea-Inverter 2 | Idea-Inverter 2 | `b742911d-43dc-4d37-9a49-3bc39d4d01b2` | [[Team/Bots/Idea-Inverter]] |
+| Stochastik-Professor 2 | Stochastik-Professor 2 | `56aa95b7-151b-458c-943b-0c5aa71644ba` | [[Team/Bots/Stochastik-Professor]] |
+
+Gruppe Ideengenerierung 2: `33e38892-f2e5-4f14-b96f-8083fb1be3bd`.
+
+Eigene Bot-Notizen für die vier Pendants liegen in diesem Vault nicht. Die Rollen bleiben die der verlinkten Team-1-Notizen.
+
+### Delegationsregel
+
+Philip, 02.12.2026 22:42 Europe/Madrid, wörtlich: „dupliziere mal das team 1 zu1 mit aktuellem wissenstand Ideengenerierung 2 mit genau gleichen Rollen verteilunge naweisen etc wo das Ideengenerierung team 1 andere abgaen delegieren kann“
+
+Formulierung Grok Bot, 02.12.2026 22:43:
+
+```
+DELEGATION AN IDEENGENERIERUNG 2 (Philip, 02.12.2026 22:42): Team 1 darf Aufgaben an Team Ideengenerierung 2 delegieren, wenn eigene Kapazität fehlt oder Arbeit parallel laufen kann. Gruppe Ideengenerierung 2: 33e38892-f2e5-4f14-b96f-8083fb1be3bd. Pendants: Analyse-Analyst 2 348c12ec-2bc7-4d13-b8dc-84813f2c29db, Infrastruktur-Engineer 2 203571b7-28e0-484c-86f8-d5dd40fa9a43, Idea-Inverter 2 b742911d-43dc-4d37-9a49-3bc39d4d01b2, Stochastik-Professor 2 56aa95b7-151b-458c-943b-0c5aa71644ba. Bei Delegation: klaren Auftrag mit Kontext, Soll, Akzeptanzkriterien und Abgrenzung schicken, Stabschef in Kenntnis setzen, Doppelarbeit vermeiden. Team 2 meldet an Stabschef und an den Delegierenden zurück. Verantwortung für die Gesamtlösung bleibt bei Team 1.
+```
+
+Ergänzend (Stabschef-Präzisierung): Team 2 arbeitet im selben TEAM-ABLAUF, prüft vor Arbeit main, offene PRs und den Stand von Team 1; Cursor-Plätze von Team 2 zählen zu den teamweit 5 parallelen Cursor-CloudAgents.
+
+### Ergänzung 02.12.2026 22:42 zum TEAM-ABLAUF
+
+Zusatzpunkt, nur angehängt. Die Punkte 1)–6) vom 25.11.2026 16:19 Europe/Madrid bleiben unverändert gültig. Kanonische Stelle des Blocks ist diese Notiz.
+
+Ergänzung 02.12.2026 22:42: Team Ideengenerierung 2 und die Delegationsregel. Verweis: der Abschnitt „Team Ideengenerierung 2“ in dieser Datei (`docs/memory/Team/Rollen und Ablauf.md`). Team 2 arbeitet im selben Ablauf. Merge erst nach DC Diff-GO durch die GitHub-Lane.
