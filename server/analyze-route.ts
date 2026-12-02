@@ -123,6 +123,13 @@ import {
   fmpQuote,
   fmpEarningsCalendar,
   convertFmpRowsToUsd,
+  FX_RATE_UNAVAILABLE_REASON,
+  statementFxMissingMark,
+  readStatementFxSource,
+  reportedAmount,
+  reportedGrowthPct,
+  reportedSharePct,
+  reportedCrossSharePct,
   dedupeSegmentsByName,
   filterGeographicDuplicates,
   dropAliasRevenueDuplicates,
@@ -717,6 +724,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // geoSegments was added in commit cd79678 (fmp.ts:fmpGeoSegments +
       // analyze-helpers.ts wiring). fmpData carries it through to us.
       const { quote, profile, financials, analyst, ohlcv, segments, geoSegments, peers, ratios } = fmpData as any;
+      const statementFxMark = statementFxMissingMark(financials, analyst?.estimates);
+      const statementFxMissing = statementFxMark != null;
       // C1 (#252): FMP 402 → Yahoo-Fallback ohne Statements. Dann keine Bewertung (DCF/Score/Rating null).
       const yahooOnly = (fmpData as any).source === "yahoo";
       // FMP-ADR: 402-Listing mit Fundamentaldaten über das US-/ADR-Symbol (analyze-helpers fmpViaAdrData). Volle
@@ -745,7 +754,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const incomeY1 = financials.income[1] ?? {};
       const revenue = parseNumber(String(incomeLatest.revenue ?? incomeLatest.totalRevenue ?? 0));
       const revenueY1 = parseNumber(String(incomeY1.revenue ?? incomeY1.totalRevenue ?? 0));
-      const revenueGrowth = revenueY1 > 0 ? ((revenue - revenueY1) / revenueY1) * 100 : 0;
+      const revenueGrowth = statementFxMissing
+        ? (reportedGrowthPct(incomeLatest, incomeY1, "revenue") ?? 0)
+        : (revenueY1 > 0 ? ((revenue - revenueY1) / revenueY1) * 100 : 0);
       const netIncome = parseNumber(String(incomeLatest.netIncome ?? 0));
       const ebitda = parseNumber(String(incomeLatest.ebitda ?? 0));
       const grossProfit = parseNumber(String(incomeLatest.grossProfit ?? 0));
@@ -783,6 +794,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const totalEquity = parseNumber(String(bsLatest.totalStockholdersEquity ?? bsLatest.totalEquity ?? 0));
       const totalAssets = parseNumber(String(bsLatest.totalAssets ?? 0));
       const netDebt = totalDebt - cashEquivalents;
+      const fxOut = (value: number, rawMissing: boolean): number | null =>
+        statementFxMissing && rawMissing ? null : value;
 
       // Ratios
       const ratioLatest = ratios[0] ?? {};
@@ -828,10 +841,18 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const yearLow = parseNumber(String(quote?.yearLow ?? 0));
 
       // Derived margins
-      const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
-      const operatingMargin = revenue > 0 ? (operatingIncome / revenue) * 100 : 0;
-      const netMargin = revenue > 0 ? (netIncome / revenue) * 100 : 0;
-      const fcfMargin = fcfAvailable && revenue > 0 ? (fcfTTM / revenue) * 100 : 0;
+      const grossMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "grossProfit", "revenue") ?? 0)
+        : (revenue > 0 ? (grossProfit / revenue) * 100 : 0);
+      const operatingMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "operatingIncome", "revenue") ?? 0)
+        : (revenue > 0 ? (operatingIncome / revenue) * 100 : 0);
+      const netMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "netIncome", "revenue") ?? 0)
+        : (revenue > 0 ? (netIncome / revenue) * 100 : 0);
+      const fcfMargin = statementFxMissing
+        ? (reportedCrossSharePct(cfLatest, "freeCashFlow", incomeLatest, "revenue") ?? 0)
+        : (fcfAvailable && revenue > 0 ? (fcfTTM / revenue) * 100 : 0);
 
       // FX (non-USD stocks)
       let fxRate = 1;
@@ -1020,10 +1041,15 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       let epsCagrFromIncome = false;
       if (financials.income.length >= 3) {
         const oldest = financials.income[financials.income.length - 1] ?? {};
-        const oldEps = parseNumber(String((oldest as any).epsDiluted ?? (oldest as any).eps ?? 0));
-        if (oldEps > 0 && _rawEpsFY > 0) {
+        const oldEps = statementFxMissing
+          ? (reportedAmount(oldest, "epsDiluted") ?? reportedAmount(oldest, "eps") ?? 0)
+          : parseNumber(String((oldest as any).epsDiluted ?? (oldest as any).eps ?? 0));
+        const newEps = statementFxMissing
+          ? (reportedAmount(incomeLatest, "epsDiluted") ?? reportedAmount(incomeLatest, "eps") ?? 0)
+          : _rawEpsFY;
+        if (oldEps > 0 && newEps > 0) {
           const n = financials.income.length - 1;
-          epsGrowth5Y = ((Math.pow(_rawEpsFY / oldEps, 1 / n) - 1) * 100);
+          epsGrowth5Y = ((Math.pow(newEps / oldEps, 1 / n) - 1) * 100);
           epsCagrFromIncome = true;
         }
       }
@@ -1700,9 +1726,14 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // history (income is sorted newest-first). Fallback null if no prior FY.
       // NOTE: use _rawEpsFY (declared in step 6) — the alias `rawEpsFY` is
       // defined later in the flow, referencing it here would trip the TDZ.
-      const _priorFyEps = parseNumber(String((financials.income[1] as any)?.epsDiluted ?? (financials.income[1] as any)?.eps ?? 0));
-      const subjectEpsGrowth1Y = _priorFyEps > 0 && _rawEpsFY > 0
-        ? +(((_rawEpsFY / _priorFyEps) - 1) * 100).toFixed(1)
+      const _priorFyEps = statementFxMissing
+        ? (reportedAmount(financials.income[1], "epsDiluted") ?? reportedAmount(financials.income[1], "eps") ?? 0)
+        : parseNumber(String((financials.income[1] as any)?.epsDiluted ?? (financials.income[1] as any)?.eps ?? 0));
+      const _epsNowForGrowth = statementFxMissing
+        ? (reportedAmount(incomeLatest, "epsDiluted") ?? reportedAmount(incomeLatest, "eps") ?? 0)
+        : _rawEpsFY;
+      const subjectEpsGrowth1Y = _priorFyEps > 0 && _epsNowForGrowth > 0
+        ? +(((_epsNowForGrowth / _priorFyEps) - 1) * 100).toFixed(1)
         : null;
 
       // Quartalsumsaetze fuer Realized-8Q (Scoring-Pipeline, §17.8) — 16 Quartale,
@@ -1770,8 +1801,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // #326: Ohne berechenbaren FCF-DCF bleibt der Wert null (n/a) statt einer erfundenen 0.
       // Negativer FCF bekommt den Grund 'negativer FCF' (gleiche Regel wie dcfApplicable §3.3).
       let dcfFairValue: number | null = null;
-      const dcfNaReason: "negativer FCF" | null = fcfTTM < 0 ? "negativer FCF" : null;
-      if (fcfTTM > 0 && sharesOutstanding > 0 && dcfWacc > dcfTerminalGrowth) {
+      const dcfNaReason: "negativer FCF" | typeof FX_RATE_UNAVAILABLE_REASON | null = statementFxMissing
+        ? FX_RATE_UNAVAILABLE_REASON
+        : (fcfTTM < 0 ? "negativer FCF" : null);
+      if (!statementFxMissing && fcfTTM > 0 && sharesOutstanding > 0 && dcfWacc > dcfTerminalGrowth) {
         let pvFCF = 0;
         for (let y = 1; y <= dcfYears; y++) {
           pvFCF += fcfTTM * Math.pow(1 + dcfGrowthRate, y) / Math.pow(1 + dcfWacc, y);
@@ -1850,7 +1883,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const currentLiab = parseNumber(String(bsLatest.totalCurrentLiabilities ?? 0));
       const currentRatio = currentLiab > 0 ? currentAssets / currentLiab : 0;
       const totalLiab = parseNumber(String(bsLatest.totalLiabilities ?? Math.max(0, totalAssets - totalEquity)));
-      const ebitdaMargin = revenue > 0 ? (ebitda / revenue) * 100 : 0;
+      const ebitdaMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "ebitda", "revenue") ?? 0)
+        : (revenue > 0 ? (ebitda / revenue) * 100 : 0);
       const fcfPerShare = sharesOutstanding > 0 ? fcfTTM / sharesOutstanding : 0;
       const healthReasons: string[] = [];
       if (fcfMargin > 15) healthReasons.push("Starke FCF-Marge > 15%");
@@ -1867,20 +1902,31 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       const financialStatements = {
         incomeStatement: {
-          revenue, revenueGrowth,
-          grossProfit, grossMargin,
-          operatingIncome, operatingMargin,
-          netIncome, netMargin,
-          ebitda, ebitdaMargin,
+          revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+          revenueGrowth,
+          grossProfit: fxOut(grossProfit, incomeLatest.grossProfit == null),
+          grossMargin,
+          operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+          operatingMargin,
+          netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+          netMargin,
+          ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+          ebitdaMargin,
           eps: epsTTM, epsGrowth: epsGrowth5Y,
         },
         balanceSheet: {
-          totalAssets, totalLiabilities: totalLiab, totalEquity,
-          cashEquivalents, totalDebt, netDebt,
+          totalAssets: fxOut(totalAssets, bsLatest.totalAssets == null),
+          totalLiabilities: totalLiab, 
+          totalEquity: fxOut(totalEquity, bsLatest.totalStockholdersEquity == null && bsLatest.totalEquity == null),
+          cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
+          totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+          netDebt: fxOut(netDebt, bsLatest.totalDebt == null && bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
           debtToEquity, currentRatio,
         },
         cashFlow: {
-          operatingCashFlow: operatingCF, capex, fcf: fcfTTM,
+          operatingCashFlow: fxOut(operatingCF, cfLatest.operatingCashFlow == null && cfLatest.netCashProvidedByOperatingActivities == null),
+          capex: fxOut(capex, cfLatest.capitalExpenditure == null && cfLatest.capitalExpenditures == null),
+          fcf: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
           fcfMargin, fcfPerShare,
         },
         health,
@@ -1918,7 +1964,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       let scoring: StockAnalysis["scoring"] = undefined;
       try {
-        scoring = yahooOnly ? undefined : buildScoringForAnalysis({
+        scoring = yahooOnly || statementFxMissing ? undefined : buildScoringForAnalysis({
           ctx: {
             impliedGStar,
             quarterlyRevenueChronological,
@@ -2055,7 +2101,20 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         marketCap: yahooOnly && !(marketCap > 0) ? null : marketCap,
         sharesOutstanding,
         // DCF-FX: Umrechnungs-Transparenz (Section1-Hinweis). Nur bei Nicht-USD-Listings gesetzt, USD-Titel unverändert.
-        ...(listingCurrencyInfo ? { currencyInfo: listingCurrencyInfo } : {}),
+        ...(listingCurrencyInfo
+          ? { currencyInfo: listingCurrencyInfo }
+          : statementFxMark
+            ? {
+                currencyInfo: currencyInfoFromListingFx({
+                  from: statementFxMark.from,
+                  major: statementFxMark.from,
+                  factor: 1,
+                  rate: null,
+                  converted: false,
+                  warning: statementFxMark.reason,
+                }) ?? undefined,
+              }
+            : {}),
 
         // Analyst data (schema: analystPT + ratings objects, NOT flat fields)
         analystPT: {
@@ -2089,7 +2148,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         beta5Y: beta,
         beta,
         betaLive,
-        fcfTTM,
+        fcfTTM: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
         fcfMargin,
         fcfAvailable,
         ...(fcfCapexHint ? { fcfCapexHint } : {}),
@@ -2103,12 +2162,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         fcfYieldYoyAvailable,
         fcfMarginYoyPp,
         fcfMarginYoyAvailable,
-        revenue,
-        ebitda,
-        operatingIncome,
-        netIncome,
-        totalDebt,
-        cashEquivalents,
+        revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+        ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+        operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+        netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+        totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+        cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
         enterpriseValue: marketCap + Math.max(0, netDebt),
 
         // Section 10: TechnicalChart reads historicalPrices[]
@@ -2223,6 +2282,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         llmModelUsed,
         dataSource: yahooOnly ? "yahoo" as const : "fmp" as const,
         ...(yahooOnly ? { valuationNotice: YAHOO_NO_VALUATION_NOTICE } : {}),
+        ...(!yahooOnly && statementFxMissing ? { valuationNotice: FX_RATE_UNAVAILABLE_REASON } : {}),
+        fxSource: statementFxMissing ? null : readStatementFxSource(financials, analyst?.estimates),
         ...(adrInfo ? { adrSource: adrInfo } : {}),
         dataTimestamp: new Date().toISOString(),
         _useLLM: useLLM,
@@ -2237,10 +2298,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         dividendYield,
         returnOnEquity,
         wacc,
-        dcfFairValue: yahooOnly ? null : dcfFairValue,
+        dcfFairValue: yahooOnly || statementFxMissing ? null : dcfFairValue,
         ...(!yahooOnly && dcfNaReason ? { dcfNaReason } : {}),
         upsidePotential: yahooOnly ? null : upsidePotential,
-        impliedGStar: yahooOnly ? null : (impliedGStar ?? 0),
+        impliedGStar: yahooOnly || statementFxMissing ? null : (impliedGStar ?? 0),
         pbRatio,
         yearHigh,
         yearLow,
@@ -2346,7 +2407,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // dem kritischen Antwortpfad: try/catch, kein Effekt auf `analysis`
       // oder die Response, falls SQLite/Scoring hier fehlschlaegt.
       // C1 (#252): bei Yahoo-Daten weder Server-CRV noch Backtest-Snapshot (keine 0-Werte ins Scoring).
-      if (!yahooOnly) try {
+      if (!yahooOnly && !statementFxMissing) try {
         // Sprint B3 Phase 1b (Ticket: tickets/SPRINT_B3_PHASE1B_SHARED_CRV.md;
         // Nutzer-Praezisierung 30.08.2026): invDcf/CRV jetzt ECHT serverseitig
         // berechnen — ueber dieselben reinen Funktionen wie die Live-UI
@@ -2495,7 +2556,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         console.warn(`[ANALYZE] Scoring-Snapshot (Backtest) fehlgeschlagen fuer ${upperTicker}: ${snapErr?.message?.substring(0, 150)}`);
       }
 
-      if (!yahooOnly) {
+      if (!yahooOnly && !statementFxMissing) {
         applyBiasFix(analysis);
         attachExecSummary(analysis);
       }
