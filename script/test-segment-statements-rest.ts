@@ -651,7 +651,7 @@ const missingHtml = htmlOf(React.createElement(AnnualFinancialsView, {
 }));
 assert.match(missingHtml, /Währung n\/a/);
 function curatedFallbackFromAnalyze(): Record<string, { name: string; pct: number }[]> {
-  const src = readFileSync("server/analyze-route.ts", "utf8");
+  const src = readFileSync("server/section9-live-path.ts", "utf8");
   const marker = "const productFallback: Record<string, Array<{ name: string; pct: number }>> = ";
   const start = src.indexOf(marker);
   assert.notEqual(start, -1);

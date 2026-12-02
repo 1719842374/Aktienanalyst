@@ -1,5 +1,5 @@
 /**
- * Dieselbe kuratierte Produktliste wie das Inline-Objekt in server/analyze-route.ts.
+ * Dieselbe kuratierte Produktliste wie productFallback in server/section9-live-path.ts.
  * Die Analyze-Route importiert diese Datei nicht. Die Segment-Routen lesen sie hier.
  * script/test-segment-statements-rest.ts prüft die Gleichheit beider Kopien.
  */
@@ -70,24 +70,4 @@ export const CURATED_PRODUCT_SEGMENTS: Record<string, Array<{ name: string; pct:
 
 export function curatedSegmentNames(ticker: string): string[] {
   return (CURATED_PRODUCT_SEGMENTS[ticker.trim().toUpperCase()] ?? []).map((row) => row.name);
-}
-
-export interface CuratedRevenueSegment {
-  name: string;
-  revenue: number;
-  percentage: number;
-}
-
-/** Dieselbe Aufteilung wie productFallback in analyze-route.ts. null ohne Umsatz oder ohne Eintrag. */
-export function curatedRevenueSegments(ticker: string, revenue: number, adrSymbol?: string): CuratedRevenueSegment[] | null {
-  if (!(revenue > 0)) return null;
-  const key = ticker.trim().toUpperCase();
-  const adr = adrSymbol?.trim().toUpperCase();
-  const split = CURATED_PRODUCT_SEGMENTS[key] ?? (adr ? CURATED_PRODUCT_SEGMENTS[adr] : undefined);
-  if (!split) return null;
-  return split.map((row) => ({
-    name: row.name,
-    revenue: Math.round(revenue * row.pct / 100),
-    percentage: row.pct,
-  }));
 }
