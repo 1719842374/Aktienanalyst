@@ -163,6 +163,8 @@ export interface Section9LiveStart {
 }
 
 function prettifyProduct(raw: string): string {
+  // FMP normalises product names to Title Case; some come out awkwardly
+  // long. Trim common prefixes/suffixes so the bar-chart labels fit.
   return raw
     .replace(/^Microsoft Three Six Five/, "Microsoft 365")
     .replace(/\s+And\s+/g, " & ")
@@ -199,12 +201,22 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
           revenue: Number(s.revenue),
           percentage: typeof s.percentage === "number" ? s.percentage : 0,
           // Echte YoY-Segment-Wachstumsrate aus fmpSegments() durchreichen.
+          // Ohne dieses Feld sah generateTAMAnalysis() nur `undefined` und
+          // die Spalte "Wachstum" der Segment-TAM-Analyse zeigte 0.0 %.
           // null bleibt null (keine Vorjahreszahl) — kein 0-Default.
           growth: typeof s.growth === "number" && isFinite(s.growth) ? s.growth : null,
           ...(typeof s.prevRevenue === "number" ? { prevRevenue: s.prevRevenue } : {}),
-          // prevPercentage aus fmpSegments()/normaliseSegmentRows() durchreichen.
+          // Management-Score-Fix (05.08.2026): prevPercentage aus
+          // fmpSegments()/normaliseSegmentRows() durchreichen — vorher
+          // wurde dieses Feld an dieser Stelle verworfen, obwohl es
+          // bereits berechnet wurde. Noetig fuer ΔSegment-Anteil.
           ...(typeof s.prevPercentage === "number" ? { prevPercentage: s.prevPercentage } : {}),
-          // fiscalYear nur aus einem echten Datum, nie erfunden.
+          // Auftrag 06.08.2026 ("Segment-FY durchreichen"): derselbe
+          // Fehlertyp wie beim prevPercentage-Bug — normaliseSegmentRows()
+          // in fmp.ts setzt bereits s.date (das reale Berichtsdatum der
+          // Segmentzeile, z.B. "2025-06-30"), aber dieses Mapping hat es
+          // nie nach RevenueSegment.fiscalYear uebernommen. Jahr wird
+          // NUR aus einem echten Datum extrahiert -- nie erfunden.
           ...(typeof s.date === "string" && /^\d{4}/.test(s.date)
             ? { fiscalYear: s.date.slice(0, 4) }
             : {}),
@@ -212,6 +224,16 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
         .slice(0, 8)
     : [];
 
+  // FMP has NO product-segmentation data for many ADRs (NVO, ASML, TSM,
+  // NESN, etc.) — the endpoint returns []. For a curated set of the most
+  // frequently-analysed foreign filers, derive segments proportionally from
+  // their reported total revenue using the split from each company's
+  // latest annual report. Percentages match published FY figures; revenue
+  // is scaled to the current-year total so it stays consistent.
+  //
+  // ONLY used as a fallback when FMP returns 0 rows. NEVER overrides live
+  // FMP data. Extend cautiously — numbers here must be sourced from an
+  // official filing and dated in the comment.
   if (revenueSegments.length === 0 && revenue > 0) {
     const fb = productFallback[upperTicker] ?? (adrInfo ? productFallback[fmpSymbol] : undefined);
     if (fb) {
@@ -224,12 +246,49 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
     }
   }
 
+  // ── 7b. SEC EDGAR fallback for business segments (Segment-Fallback-Pipeline, 2026-08) ──
+  // ROOT CAUSE this fixes: FMP's /revenue-product-segmentation returns []
+  // for a meaningful number of tickers (verified live for IREN: FMP HAS
+  // geographic data — Australia/Canada — but NO business-segment split).
+  // Until now the ONLY fallback was the curated hardcoded map above, which
+  // only covers a handful of well-known ADRs (NVO, ASML, TSM, ...) — every
+  // other ticker with empty FMP segments (e.g. IREN) silently showed only
+  // the geographic block, which looked like "the feature is broken" rather
+  // than "this data source doesn't have it".
+  //
+  // Fallback order (ticker-agnostic, no IREN special-case):
+  //   (a) FMP fmpSegments() — already tried above, fastest & free
+  //   (b) curated static map — already tried above, covers foreign ADRs
+  //       FMP structurally never reports on
+  //   (c) THIS BLOCK: SEC EDGAR full-text 10-K/20-F extraction via LLM —
+  //       ticker-agnostic, works for any SEC-registered filer (US listing
+  //       OR foreign private issuer filing 20-F)
+  //   (d) if all three fail: revenueSegmentsSource = "none" +
+  //       revenueSegmentsMessage set below — NEVER a generic/fake fallback.
+  //
+  // Cached per ticker (disk-cache.ts researcher_cache table, 24h TTL) since
+  // SEC filings only change ~once per quarter — avoids re-fetching/re-LLM'ing
+  // a multi-MB filing on every analysis request for the same ticker.
   let revenueSegmentsSource: "fmp" | "sec" | "curated" | "none" = "none";
   let revenueSegmentsMessage: string | undefined;
   let secFiscalYearLabel: string | undefined;
 
   if (revenueSegments.length > 0) {
+    // Rows already came from fmpSegments() (step 7 above) or the curated
+    // map. Distinguish which one so the UI can show the right "Quelle:".
     revenueSegmentsSource = Array.isArray(segments) && segments.length > 0 ? "fmp" : "curated";
+
+    // Auftrag 09.08.2026 ("Segment-Wachstum aus SEC-/Geschäftsberichten
+    // extrahieren"): der curated Fallback (NVO, ASML, TSM, ...) liefert nur
+    // { name, revenue, percentage } -- KEIN growth/prevRevenue, weil er aus
+    // einer statischen Prozent-Aufteilung ohne Vorjahresbezug abgeleitet
+    // wird. Ohne diese Anreicherung zeigt die UI dauerhaft "n/a" und der
+    // Thesis-Score-Segment-Score bleibt bei 0, obwohl echte YoY-Zahlen im
+    // 10-K/20-F stehen. Additiv, ticker-agnostisch: ruft die bestehende
+    // SEC-EDGAR-Pipeline zusaetzlich auf, WENN der curated Fallback aktiv
+    // ist UND kein Segment bereits ein growth-Feld hat -- matched per
+    // normalisiertem Namens-Substring, ueberschreibt NIE die curated
+    // Prozente/Revenue-Werte, ergaenzt nur growth/prevRevenue additiv.
     const needsGrowthEnrichment = revenueSegmentsSource === "curated" && revenueSegments.every(s => s.growth == null);
     if (needsGrowthEnrichment) {
       try {
@@ -253,6 +312,11 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
             });
             if (secMatch && typeof secMatch.prevRevenue === "number" && secMatch.prevRevenue > 0) {
               matchedCount++;
+              // WICHTIG: growth wird auf Basis des CURATED revenue (nicht des
+              // SEC-revenue, das evtl. anders skaliert ist) mit dem SEC-
+              // prevRevenue berechnet -- vermeidet Skalen-Inkonsistenzen
+              // zwischen der prozentual abgeleiteten curated Revenue und der
+              // absoluten SEC-Revenue.
               const impliedPrevRevenue = curatedSeg.revenue / (secMatch.revenue / secMatch.prevRevenue);
               const growth = ((curatedSeg.revenue / impliedPrevRevenue) - 1) * 100;
               return { ...curatedSeg, growth, prevRevenue: Math.round(impliedPrevRevenue) };
@@ -265,6 +329,8 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
         }
       } catch (enrichErr) {
         console.warn(`[SEGMENTS] Growth-Anreicherung fehlgeschlagen fuer ${upperTicker}:`, enrichErr);
+        // Fehler hier ist NIE fatal -- curated Segmente ohne growth sind
+        // weiterhin besser als kein Ergebnis; die UI zeigt dann weiterhin n/a.
       }
     }
   } else {
@@ -279,6 +345,12 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
         const total = fetched.segments.reduce((sum, s) => sum + s.revenue, 0);
         secResult = {
           segments: fetched.segments.map(s => {
+            // Auftrag 09.08.2026 ("Segment-Wachstum aus SEC-Berichten"):
+            // growth wird HIER aus prevRevenue berechnet -- niemals vom LLM
+            // selbst geschaetzt. Nur wenn eine plausible Vorjahreszahl
+            // vorliegt (prevRevenue > 0, kein noPriorYearMatch); sonst
+            // bleibt growth null (NIEMALS 0 als Platzhalter, analog zur
+            // bestehenden FMP-Pipeline weiter oben in dieser Datei).
             const priorYearRevenue: number | undefined = (typeof s.prevRevenue === "number" && isFinite(s.prevRevenue) && s.prevRevenue > 0 && !s.noPriorYearMatch) ? s.prevRevenue : undefined;
             const growth = priorYearRevenue != null ? ((s.revenue / priorYearRevenue) - 1) * 100 : null;
             return {
@@ -296,10 +368,16 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
           filingUrl: fetched.filingUrl,
         };
       } else {
+        // Cache the "nothing found" result too — otherwise every request
+        // for a ticker with no segment reporting re-triggers a full SEC
+        // filing fetch + LLM call for nothing.
         secResult = { segments: [], _empty: true };
       }
       writeCache(secCacheKey, secResult);
     }
+    // secResult ist nach dem obigen Block garantiert gesetzt (entweder aus
+    // dem Disk-Cache oder frisch befuellt) -- non-null Assertion statt einer
+    // strukturellen Aenderung an der bestehenden if(!secResult)-Neubefuellung.
     const secResultFinal = secResult!;
 
     if (secResultFinal.segments.length > 0) {
@@ -308,6 +386,9 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
       secFiscalYearLabel = secResultFinal.fiscalYear;
       console.log(`[SEGMENTS] SEC EDGAR fallback succeeded for ${upperTicker}: ${secResultFinal.formType ?? "10-K/20-F"} (${secResultFinal.fiscalYear ?? "unknown FY"}), ${secResultFinal.segments.length} segments`);
     } else {
+      // (d) Nothing found in FMP product segmentation, the curated map, or SEC.
+      // A non-geo name sitting in the geographic feed is still business data:
+      // promote it and do not say the company reports only geographically.
       const promoted = promoteNonGeoRowsToBusiness(revenueSegments, geoSegments as any);
       if (promoted.length > 0) {
         revenueSegments = promoted;
@@ -333,11 +414,21 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
   }
 
   revenueSegments = dedupeSegmentsByName(revenueSegments);
+
+  // ── 8. TAM analysis ──
   const tamAnalysis = section9TamAnalysis(sector, industry, description, revenue, revenueGrowth, revenueSegments);
 
+  // ── 9. Peers ──
+  // Offen_WORK_PEER_ADAPTIVE.md: Seeds = fmpPeers aus dem Analyze-Bundle.
+  // Die ersten 5 Seeds werden höchstens alle 7 Tage gehopt (peers2hop:{TICKER}).
+  // D: gleiche Industry oder gleicher Sector, Cap-Band 5 %–20×, bestehende
+  // Luxury-vs-Auto-Regel. Rang: exakte Industry, dann |log Cap|, dann
+  // Token-Überlapp aus Beschreibung und Segmentnamen. Take 5.
+  // CURATED_PEER_FALLBACK nur wenn F leer ist, die Map wächst nicht.
+  // +/- Overrides bleiben danach, Deckel 8.
   const rawPeerTickers: string[] = Array.isArray(rawPeers) ? rawPeers.map((p: any) => String(p.symbol ?? p ?? "")).filter(Boolean) : [];
   let peerTickers: string[] = rawPeerTickers.slice(0, 5);
-  let peerProfiles: Awaited<ReturnType<typeof resolveAdaptivePeerTickers>>["profiles"];
+  let peerProfiles: Awaited<ReturnType<typeof resolveAdaptivePeerTickers>>["profiles"]; // PR B: nur Anzeige/Filter
   try {
     const resolved = await resolvePeers({
       subject: upperTicker,
@@ -357,8 +448,16 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
     console.warn(`[ANALYZE] Peer-Filter fehlgeschlagen fuer ${upperTicker}, verwende ungefilterte FMP-Peers: ${peerFilterErr?.message?.substring(0, 100)}`);
   }
 
+  // Auftrag 09.08.2026 ("Peer-Liste nachziehbar"): User-Override NACH der
+  // Auto-Auswahl/Filterung anwenden -- remove zuerst (falls ein User einen
+  // Auto-Peer aktiv ausschliessen will), dann add (z.B. LLY bei NVO, das
+  // FMPs Kursbewegungs-Aehnlichkeits-Heuristik nicht automatisch findet).
+  // Max. 8 Peers gesamt, damit Sektor-Median/Peer-Tabelle stabil bleiben
+  // (Ticket-Vorgabe "Max. Anzahl Peers begrenzen").
   if (hasPeerOverrides) {
     peerTickers = applyPeerOverrides(peerTickers, upperTicker, peerAddList, peerRemoveList, 8);
+    // Ticket-Pflichtformat (10.08.2026, "Peer-Add/Remove zuverlaessig"):
+    // [PEERS] ticker=... incoming overrides=[...] effective=[...] cacheKey=... cacheHit=...
     console.log(`[PEERS] ticker=${upperTicker} incoming overrides=[${[...peerAddList.map(t => `+${t}`), ...peerRemoveList.map(t => `-${t}`)].join(",")}] effective=[${peerTickers.join(",")}] cacheKey=${cacheKey}`);
   }
 
@@ -371,8 +470,21 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
     peerTickers,
     peerProfiles,
     async loadPeerComparison() {
+      // ── 17. Peer comparison ──
+      // Fills every column of the Rel. Bewertung section: pe, peg, ps, pb,
+      // epsGrowth1Y, epsGrowth5Y for BOTH subject and each peer, plus a peer
+      // average and a sector median. Values missing from FMP's /ratios /quote
+      // endpoints are computed on the fly (5Y EPS CAGR, revenue YoY per share).
+      //
+      // Subject-side pb + epsGrowth1Y are computed here because
+      // fetchPeerComparisonFromTickers only has the peers' /ratios rows in
+      // scope; the subject's TTM figures live on the /api/analyze call chain.
       const subjectPB = pbRatio > 0 ? pbRatio : null;
       const _rawEpsFY = parseNumber(String(incomeLatest.epsDiluted ?? incomeLatest.eps ?? 0));
+      // 1Y EPS YoY: rawEpsFY vs the prior-FY EPS from the income-statement
+      // history (income is sorted newest-first). Fallback null if no prior FY.
+      // NOTE: use _rawEpsFY (declared in step 6) — the alias `rawEpsFY` is
+      // defined later in the flow, referencing it here would trip the TDZ.
       const priorRow = financialsIncome[1];
       const _priorFyEps = statementFxMissing
         ? (reportedAmount(priorRow, "epsDiluted") ?? reportedAmount(priorRow, "eps") ?? 0)

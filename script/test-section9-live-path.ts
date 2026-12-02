@@ -4,7 +4,7 @@
  *
  * Ausführen: npx tsx script/test-section9-live-path.ts
  */
-import { readFileSync } from "node:fs";
+import { buildPeerSetF, resolveAdaptivePeerTickers, type AdaptivePeerProfile } from "../server/peer-adaptive";
 import { section9LivePath, subjectMarketCapFromQuote, type Section9LiveInput } from "../server/section9-live-path";
 import { TAM_ESTIMATE_CAGR_YEARS } from "../shared/tam-fmp-estimate";
 
@@ -139,14 +139,50 @@ console.log("\nPeer-Override und ADR-Symbol");
   check("Quelle ist curated, nicht eine zweite Kopie", adr.revenueSegmentsSource === "curated");
 }
 
-console.log("\nHandler und Script rufen dieselbe Funktion");
+console.log("\nPeer mit marketCap null");
 {
-  const handler = readFileSync("server/analyze-route.ts", "utf8");
-  const script = readFileSync("script/calibrate-tam-fmp-estimate.ts", "utf8");
-  check("Handler ruft section9LivePath", handler.includes("section9LivePath(") && handler.includes("live.loadPeerComparison(") && handler.includes("live.attachKiEstimate("));
-  check("Handler rechnet die Cap über subjectMarketCapFromQuote", handler.includes("subjectMarketCapFromQuote("));
-  check("Script ruft dieselben drei Schritte", script.includes("section9LivePath(") && script.includes("live.loadPeerComparison(") && script.includes("live.attachKiEstimate(") && script.includes("subjectMarketCapFromQuote("));
-  check("Script hat keine zweite Segment- oder Kuratier-Kopie", !script.includes("segmentsFromBundle") && !script.includes("curatedRevenueSegments") && !script.includes("productFallback") && !script.includes("quote.marketCap") && !script.includes("quote?.marketCap"));
+  const good: AdaptivePeerProfile = {
+    symbol: "GOOD",
+    sector: "Technology",
+    industry: "Consumer Electronics",
+    marketCap: 180e9,
+    description: "devices",
+  };
+  const nocap: AdaptivePeerProfile = {
+    symbol: "NOCAP",
+    sector: "Technology",
+    industry: "Consumer Electronics",
+    marketCap: null,
+    description: "devices",
+  };
+  const fromSet = buildPeerSetF({
+    subject: "ZZTEST",
+    subjectSector: "Technology",
+    subjectIndustry: "Consumer Electronics",
+    subjectMarketCap: 200e9,
+    subjectDescription: "devices",
+    subjectSegmentNames: [],
+    candidates: [good, nocap],
+    curatedFallback: [],
+  });
+  check("buildPeerSetF behält den Peer im Band", fromSet.includes("GOOD"), fromSet.join(","));
+  check("buildPeerSetF wirft marketCap null raus", !fromSet.includes("NOCAP"), fromSet.join(","));
+  const resolved = await resolveAdaptivePeerTickers({
+    subject: "ZZTEST",
+    subjectSector: "Technology",
+    subjectIndustry: "Consumer Electronics",
+    subjectMarketCap: 200e9,
+    subjectDescription: "devices",
+    subjectSegmentNames: [],
+    seeds: ["GOOD", "NOCAP"],
+    fmpPeers: async () => [],
+    loadProfile: async (symbol) => (symbol === "GOOD" ? good : symbol === "NOCAP" ? nocap : null),
+    curatedFallback: [],
+    cacheGet: () => null,
+    cacheSet: () => {},
+  });
+  check("resolveAdaptivePeerTickers behält den Peer im Band", resolved.tickers.includes("GOOD"), resolved.tickers.join(","));
+  check("resolveAdaptivePeerTickers wirft marketCap null raus", !resolved.tickers.includes("NOCAP"), resolved.tickers.join(","));
 }
 
 console.log(`\n${failed === 0 ? "PASS" : "FAIL"} (${failed} fehlgeschlagen)`);

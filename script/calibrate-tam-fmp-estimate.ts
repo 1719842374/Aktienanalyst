@@ -68,7 +68,7 @@ async function oneTicker(ticker: string): Promise<Row> {
     cacheKey: `calibrate:${ticker}`,
     statementFxMissing,
     pe: 0,
-    peg: 0,
+    peg: null,
     epsGrowth5Y: 0,
     pbRatio: 0,
     incomeLatest,

@@ -3,11 +3,8 @@ name: TAM Section 9 Regression Test
 # Offline-Tests für TAM, Section 7 (Sektion 9) und sector-data.
 # Keine Secrets, keine API-Keys, keine Netzwerk-Abrufe.
 #
-# Auf main d1a17dd6f5c4aa931aa81f0a4bebca5237a8d065 fehlen
-# script/test-tam-fmp-estimate.ts und script/test-sector-data-null.ts.
-# Die liegen auf #540 (cursor/sector-placeholder-null-850e) und werden
-# hier nicht ausgeführt. Ihre Pfade stehen im Filter, damit ein späterer
-# Stand, der sie anfasst, diesen Workflow auslöst.
+# test-tam-fmp-estimate, test-sector-data-null, test-s9-ki-sector-cell
+# und test-section9-live-path laufen in den Steps unten.
 # test-segment-mapping ist auf main script/test-tam-segment-mapping.ts.
 # test-s9-* ist auf main nur script/test-s9-yahoo-only-na.ts.
 #
@@ -37,6 +34,11 @@ on:
       - "script/test-tam-fmp-estimate.ts"
       - "script/test-s9-*.ts"
       - "script/test-sector-data-null.ts"
+      - "server/section9-live-path.ts"
+      - "server/curated-product-segments.ts"
+      - "script/test-section9-live-path.ts"
+      - "script/test-segment-statements-rest.ts"
+      - "shared/schema.ts"
       - ".github/workflows/tam-section9-test.yml"
   pull_request:
     branches: [main]
@@ -54,6 +56,11 @@ on:
       - "script/test-tam-fmp-estimate.ts"
       - "script/test-s9-*.ts"
       - "script/test-sector-data-null.ts"
+      - "server/section9-live-path.ts"
+      - "server/curated-product-segments.ts"
+      - "script/test-section9-live-path.ts"
+      - "script/test-segment-statements-rest.ts"
+      - "shared/schema.ts"
       - ".github/workflows/tam-section9-test.yml"
   workflow_dispatch: {}
 
@@ -90,3 +97,15 @@ jobs:
 
       - name: Run S9 Yahoo-only n/a test
         run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx --tsconfig script/tsconfig.jsx.json script/test-s9-yahoo-only-na.ts
+
+      - name: Run TAM FMP estimate test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx script/test-tam-fmp-estimate.ts
+
+      - name: Run sector-data null test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx script/test-sector-data-null.ts
+
+      - name: Run S9 KI sector cell test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx --tsconfig script/tsconfig.jsx.json script/test-s9-ki-sector-cell.ts
+
+      - name: Run section 9 live path test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx script/test-section9-live-path.ts
