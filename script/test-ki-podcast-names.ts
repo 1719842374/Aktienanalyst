@@ -34,7 +34,7 @@ function pack(analysis: Record<string, unknown>): FullAiPack {
 }
 
 function facts(analysis: Record<string, unknown>) {
-  return buildPodcastFacts(pack(analysis), new Date("2026-11-26T12:00:00.000Z"));
+  return buildPodcastFacts(pack(analysis), new Date("2026-11-26T12:00:00.000Z"), null);
 }
 
 function listed(ticker: string, company: string, extra: Record<string, unknown> = {}) {
@@ -551,7 +551,7 @@ async function main() {
       }],
       gate: { id: "REGULATORY_EXPOSURE", rationale: "Materielles Risiko bei der Erstattung." },
     },
-  } as FullAiPack);
+  } as FullAiPack, new Date("2026-11-26T12:00:00.000Z"), null);
   const regPrompt = buildPodcastLlmPrompt("ki", regulated).prompt;
   assert.match(regPrompt, /Erstattungsregeln drücken die Marge/);
   assert.match(regPrompt, /Materielles Risiko bei der Erstattung/);

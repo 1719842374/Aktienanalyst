@@ -9,7 +9,7 @@ import {
 } from "../../lib/calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, formatLargeNumber, formatRatio, getCRVColor, formatTarget, statementCurrency, targetUpsidePct } from "../../lib/formatters";
 import { buildFazitSignal } from "../../lib/fazit-signal";
-import { useSection10Target } from "../../lib/section10TargetBus";
+import type { ShownCardTarget } from "../../../../shared/risk-adjusted-target";
 import { buildBiasDecision, isNegativeCatalyst } from "../../../../shared/bias-fixes";
 import { useMemo } from "react";
 import { catalystDisplayName } from "../../../../shared/catalyst-event";
@@ -18,10 +18,14 @@ import { ConflictMatrixPanel } from "./ConflictMatrixPanel";
 import { safeCompanyDcfWaccPct, waccSuffix } from "../../../../shared/valuation-signal";
 import { DividendNotableHint } from "./DividendYieldContext";
 
-interface Props { data: StockAnalysis; sharedMonteCarlo?: GBMMonteCarloResult | null }
+interface Props {
+  data: StockAnalysis;
+  sharedMonteCarlo?: GBMMonteCarloResult | null;
+  /** Von Karte 10 gemeldet. undefined = noch nicht gemeldet, dann rechnet das Fazit aus data. */
+  cardTarget?: ShownCardTarget | null;
+}
 
-export function SummarySection({ data, sharedMonteCarlo }: Props) {
-  const section10Target = useSection10Target(data.ticker);
+export function SummarySection({ data, sharedMonteCarlo, cardTarget }: Props) {
   const netDebt = data.totalDebt - data.cashEquivalents;
   const sp = data.sectorProfile;
   const haircut = data.fcfHaircut;
@@ -427,7 +431,7 @@ export function SummarySection({ data, sharedMonteCarlo }: Props) {
           totalExpDmg,
           worstCase,
           bias,
-          section10Target,
+          cardTarget,
         });
 
         return (

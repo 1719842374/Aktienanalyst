@@ -42,6 +42,7 @@ export const KI_PODCAST_CHAPTERS: ChapterDef[] = [
   { id: "s17", title: "Katalysatoren", llmOwned: false },
   { id: "s13", title: "Moat und Porter", llmOwned: false },
   { id: "s14", title: "PESTEL", llmOwned: false },
+  { id: "these", title: "These", llmOwned: false },
   { id: "umsatz", title: "Umsatz", llmOwned: false },
   { id: "inversion", title: "Inversion", llmOwned: false },
   { id: "earnings", title: "Earnings Call", llmOwned: false },
@@ -484,12 +485,6 @@ function fallbackSentences(id: string, facts: PodcastFacts, labels: Record<strin
       if (v.fcf_margin) add("Die FCF-Marge liegt bei {fcf_margin}.");
       break;
     case "dcf":
-      if (v.dcf_fair) add("Der faire Wert liegt bei {dcf_fair}.");
-      else out.push("Der faire Wert liegt nicht vor.");
-      if (v.g_star) add("Das implizite Wachstum liegt bei {g_star}.");
-      else out.push("Das implizite Wachstum liegt nicht vor.");
-      if (v.wacc) add("Der Kapitalkostensatz liegt bei {wacc}.");
-      else out.push("Der Kapitalkostensatz liegt nicht vor.");
       if (v.entry && facts.rankOk) add("Der rechnerische Einstieg liegt bei {entry}.");
       else if (!v.entry) out.push("Der rechnerische Einstieg liegt nicht vor.");
       if (v.crv) add("Das Chance-Risiko-Verhältnis liegt bei {crv}.");

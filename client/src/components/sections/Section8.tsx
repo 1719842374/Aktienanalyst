@@ -2,7 +2,6 @@ import React from "react";
 import { SectionCard } from "../SectionCard";
 import { RechenWeg } from "../RechenWeg";
 import type { StockAnalysis, Risk } from "../../../../shared/schema";
-import { section10RiskAdjustedTarget } from "../../../../shared/section10-risk-target";
 import { calculateDCF, invertedDcf } from "../../lib/calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, formatTarget, statementCurrency } from "../../lib/formatters";
 import { useMemo, useState, useEffect, useRef } from "react";
@@ -12,7 +11,6 @@ import {
   Sparkles, Loader2,
 } from "lucide-react";
 import { apiRequest } from "../../lib/queryClient";
-import { publishSection10Target } from "../../lib/section10TargetBus";
 import { usePublishChatSection } from "@/lib/chatSectionData";
 import { useMarketCreditSpread } from "../../lib/useMarketCreditSpread";
 import { useCreditFundamentals } from "../../lib/useCreditFundamentals";
@@ -23,13 +21,17 @@ import {
   type CreditLevelReading,
   type CreditMetricReading,
 } from "../../../../shared/credit";
+import { CARD_REFRESH_WAIT_MS, cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, shownCardTarget, type PodcastCardValuation, type ShownCardTarget } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
   useLLM?: boolean; // Globaler KI-Toggle aus Dashboard
+  onCardValuation?: (ticker: string, card: PodcastCardValuation | null, refreshPending?: boolean) => void;
+  /** Angezeigter Risk-Adjusted Target (gleiche Inputs wie cardRa). Läuft im Effect, nicht im Render. */
+  onShownTarget?: (ticker: string, shown: ShownCardTarget | null) => void;
 }
 
-export function Section8({ data, useLLM = false }: Props) {
+export function Section8({ data, useLLM = false, onCardValuation, onShownTarget }: Props) {
   const GENERIC_RISK_NAMES = new Set([
     "Macro Recession / Demand Shock", "Earnings Miss / Guidance Cut",
     "Multiple Compression (Rising Rates)", "Regulatory / Antitrust Action",
@@ -50,20 +52,54 @@ export function Section8({ data, useLLM = false }: Props) {
   const prevLLMRef = useRef(useLLM);
   const autoTriggeredRef = useRef(false);
   const riskRefreshTriggeredRef = useRef<string | null>(null);
+  const refreshPendingRef = useRef(false);
+  const gateSeq = useRef(0);
+  const gateHolds = useRef(0);
+  const refreshTimedOut = useRef(false);
+  const [gateTick, setGateTick] = useState(0);
 
   // Auto-refresh generic template risks with company-specific LLM risks
   useEffect(() => {
+    const seq = ++gateSeq.current;
+    gateHolds.current = 0;
+    refreshTimedOut.current = false;
+    const ticker = data.ticker;
     const allGeneric = data.risks.length > 0 && data.risks.every(r => GENERIC_RISK_NAMES.has(r.name));
-    const alreadyTriggered = riskRefreshTriggeredRef.current === data.ticker;
-    if (!allGeneric || alreadyTriggered || refreshingRisks) return;
-    if (!data.description || !data.catalysts?.length) return;
+    const alreadyTriggered = riskRefreshTriggeredRef.current === ticker;
+    if (!allGeneric || alreadyTriggered || refreshingRisks || !data.description || !data.catalysts?.length) {
+      if (!alreadyTriggered) {
+        riskRefreshTriggeredRef.current = ticker;
+        refreshPendingRef.current = false;
+        if (refreshingRisks) setRefreshingRisks(false);
+      }
+      setGateTick((n) => n + 1);
+      return;
+    }
 
-    riskRefreshTriggeredRef.current = data.ticker;
+    riskRefreshTriggeredRef.current = ticker;
+    refreshPendingRef.current = true;
+    gateHolds.current = 1;
     setRefreshingRisks(true);
+    setGateTick((n) => n + 1);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CARD_REFRESH_WAIT_MS);
+    let closed = false;
+    const release = (timedOut: boolean) => {
+      if (closed || gateSeq.current !== seq) return;
+      closed = true;
+      clearTimeout(timer);
+      if (timedOut) refreshTimedOut.current = true;
+      refreshPendingRef.current = gateHolds.current > 1;
+      gateHolds.current = Math.max(0, gateHolds.current - 1);
+      if (gateHolds.current === 0) refreshPendingRef.current = false;
+      setRefreshingRisks(false);
+      setGateTick((n) => n + 1);
+    };
 
     fetch("/api/refresh-risks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         ticker: data.ticker,
         companyName: data.companyName,
@@ -82,13 +118,26 @@ export function Section8({ data, useLLM = false }: Props) {
     })
       .then(r => r.json())
       .then(json => {
+        if (gateSeq.current !== seq) return;
         if (json.risks && Array.isArray(json.risks) && json.risks.length >= 3) {
           setRisks(json.risks);
-          console.log(`[Section8] Refreshed risks for ${data.ticker}:`, json.risks.map((r: Risk) => r.name));
+          console.log(`[Section8] Refreshed risks for ${ticker}:`, json.risks.map((r: Risk) => r.name));
         }
       })
-      .catch(() => {})
-      .finally(() => setRefreshingRisks(false));
+      .catch((err: unknown) => {
+        if (gateSeq.current !== seq) return;
+        const aborted = err instanceof Error && err.name === "AbortError";
+        if (aborted) refreshTimedOut.current = true;
+        const name = err instanceof Error ? err.name : "NonError";
+        const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+        console.error(`[Section8] refresh-risks ticker=${ticker} class=${name} message=${message}`);
+      })
+      .finally(() => release(refreshTimedOut.current));
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [data.ticker]);
 
   // Wenn KI beim ersten Mount aktiv ist und noch keine Erklärungen vorhanden
@@ -167,18 +216,27 @@ export function Section8({ data, useLLM = false }: Props) {
   const hasPT = analystPT > 0;
 
   // === Primärer Risiko-adjustierter Zielkurs ===
-  // Dieselbe Funktion wie die Entscheidungsbasis im Fazit (shared/section10-risk-target.ts).
-  // Ohne Analyst-PT bleibt die Karte auf dem bestehenden Inverted-DCF-Fallback;
-  // das Fazit übernimmt diesen Fallback nicht und sagt dann n/a.
-  const rat = section10RiskAdjustedTarget(analystPT, totalExpectedDamage);
-  const shownDamage = rat.status === "value" ? rat.damagePct : totalExpectedDamage;
-  const shownFactor = rat.status === "value" ? rat.factor : (1 - totalExpectedDamage / 100);
-  const riskAdjTarget = rat.status === "value"
-    ? rat.value
-    : (hasPT ? analystPT * shownFactor : invertedDCF.perShare);
-  publishSection10Target(data.ticker, rat);
-  const riskAdjVsPrice = (riskAdjTarget / data.currentPrice - 1) * 100;
-  const riskAdjVsPT = hasPT ? (riskAdjTarget / analystPT - 1) * 100 : 0;
+  // Dieselbe Funktion wie der Podcast. Die Anzeige rundet danach wie bisher.
+  const cardRa = hasPT ? riskAdjustedTarget(analystPT, totalExpectedDamage, data.currentPrice) : null;
+  const riskAdjTarget = cardRa ? cardRa.target : invertedDCF.perShare;
+  const riskAdjVsPrice = cardRa ? cardRa.vsPricePct : (invertedDCF.perShare / data.currentPrice - 1) * 100;
+  const riskAdjVsPT = cardRa ? cardRa.vsPtPct : 0;
+  useEffect(() => {
+    const card = refreshTimedOut.current || !hasPT
+      ? null
+      : parsePodcastCard({
+        analystPt: analystPT,
+        price: data.currentPrice,
+        totalDamagePct: totalExpectedDamage,
+        currency: data.currency,
+      });
+    onCardValuation?.(data.ticker, card, gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks);
+    onShownTarget?.(
+      data.ticker,
+      shownCardTarget(analystPT, totalExpectedDamage, data.currentPrice, data.currency),
+    );
+    return () => onCardValuation?.(data.ticker, null, false);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, onShownTarget, refreshingRisks, gateTick]);
   const belowReference = riskAdjTarget < data.currentPrice;
   // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
   const dcfCcy = statementCurrency(data);
@@ -191,6 +249,10 @@ export function Section8({ data, useLLM = false }: Props) {
 
   // === KI Analyse Trigger (analog Katalysatoren – via Claude 3.5 Haiku) ===
   async function triggerKI() {
+    const seq = gateSeq.current;
+    gateHolds.current += 1;
+    refreshPendingRef.current = true;
+    setGateTick((n) => n + 1);
     setLlmLoading(true);
     setLlmError(null);
     try {
@@ -227,6 +289,9 @@ export function Section8({ data, useLLM = false }: Props) {
         setLlmError("Keine Erklärungen erhalten.");
       }
     } catch (err: any) {
+      const name = err instanceof Error ? err.name : "NonError";
+      const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+      console.error(`[Section8] risk-explanations ticker=${data.ticker} class=${name} message=${message}`);
       const msg = err?.message || "";
       if (/503|402/.test(msg)) {
         setLlmError("KI-Analyse nicht verfügbar (Token-Budget erschöpft). Basis-Risiken werden angezeigt.");
@@ -235,6 +300,11 @@ export function Section8({ data, useLLM = false }: Props) {
       }
     } finally {
       setLlmLoading(false);
+      if (gateSeq.current === seq) {
+        gateHolds.current = Math.max(0, gateHolds.current - 1);
+        refreshPendingRef.current = gateHolds.current > 0;
+        setGateTick((n) => n + 1);
+      }
     }
   }
 
@@ -270,7 +340,7 @@ export function Section8({ data, useLLM = false }: Props) {
             </div>
             <div className="text-[11px] text-red-400 mt-0.5">
               {hasPT
-                ? `Analyst PT (${formatCurrency(analystPT, 2, data.currency)}) × (1−${shownDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget, 2, targetCcy)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
+                ? `Analyst PT (${formatCurrency(analystPT, 2, data.currency)}) × (1−${totalExpectedDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget, 2, targetCcy)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
                 : `Risikoadjustierter Fair Value (${formatCurrency(riskAdjTarget, 2, targetCcy)}) unter Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}).`
               } Anti-Bias: Erhöhte Vorsicht geboten.
             </div>
@@ -483,13 +553,13 @@ export function Section8({ data, useLLM = false }: Props) {
             </div>
             <div className="text-[10px] text-muted-foreground mt-0.5">
               {hasPT
-                ? `Analyst PT × (1 − ${shownDamage.toFixed(1)}% Risikoabschlag)`
+                ? `Analyst PT × (1 − ${totalExpectedDamage.toFixed(1)}% Risikoabschlag)`
                 : 'Basiert auf WACC_adj und Growth_adj'}
             </div>
             {hasPT && (
               <>
                 <div className="text-[10px] text-muted-foreground/60 mt-1 font-mono">
-                  = {formatCurrency(analystPT, 2, data.currency)} × {shownFactor.toFixed(4)} = {formatCurrency(riskAdjTarget, 2, targetCcy)}
+                  = {formatCurrency(analystPT, 2, data.currency)} × {cardRa ? cardRa.factor.toFixed(4) : ""} = {cardMoneyLabel(riskAdjTarget, targetCcy)}
                 </div>
                 <div className="text-[9px] text-amber-500/60 mt-0.5">
                   Hinweis: Basis ist Analysten-Konsensus (potenziell optimistisch) — nicht der unabhängige DCF Fair Value.
@@ -498,15 +568,15 @@ export function Section8({ data, useLLM = false }: Props) {
             )}
           </div>
           <div className="text-right shrink-0">
-            <div className="text-xl font-bold font-mono tabular-nums">{formatCurrency(riskAdjTarget, 2, targetCcy)}</div>
+            <div className="text-xl font-bold font-mono tabular-nums">{cardMoneyLabel(riskAdjTarget, targetCcy)}</div>
             <div className={`text-sm font-mono tabular-nums font-semibold ${
               riskAdjVsPrice >= 0 ? 'text-emerald-400' : 'text-red-400'
             }`}>
-              {riskAdjVsPrice >= 0 ? '+' : ''}{riskAdjVsPrice.toFixed(1)}% vs Kurs
+              {cardPercentLine(riskAdjVsPrice, true)} vs Kurs
             </div>
             {hasPT && (
               <div className="text-[10px] text-muted-foreground/50 font-mono">
-                {riskAdjVsPT.toFixed(1)}% vs Analyst PT
+                {cardPercentLine(riskAdjVsPT, false)} vs Analyst PT
               </div>
             )}
           </div>
@@ -521,7 +591,7 @@ export function Section8({ data, useLLM = false }: Props) {
               <div className={`font-mono ${
                 analystPT > data.currentPrice ? 'text-emerald-400' : 'text-red-400'
               }`}>
-                {((analystPT / data.currentPrice - 1) * 100).toFixed(1)}% vs Kurs
+                {cardPercentLine((analystPT / data.currentPrice - 1) * 100, false)} vs Kurs
               </div>
             </div>
             <div className="space-y-0.5">
@@ -570,11 +640,11 @@ export function Section8({ data, useLLM = false }: Props) {
           : `WACC_adj = Base WACC + λ × D− = ${formatPercentNoSign(baseWACC)} + 0.02 × ${formatPercentNoSign(invertedDCF.Dminus * 100, 1)} = ${formatPercentNoSign(invertedDCF.waccAdj, 2)} (Growth bleibt Base — nur eine Adjustierung)`,
         `Inverted DCF (konservativ, ${invertedDCF.mode === 'growth' ? 'Growth_adj' : 'WACC_adj'} — einzige Adjustierung) → ${formatCurrency(invertedDCF.perShare, 2, dcfCcy)} per share`,
         hasPT
-          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${shownFactor.toFixed(4)} = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`
+          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${cardRa ? cardRa.factor.toFixed(4) : ""} = ${cardMoneyLabel(riskAdjTarget, targetCcy)}`
           : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`,
         belowReference
-          ? `⚠ WARNUNG: Risk-Adjusted Target (${formatCurrency(riskAdjTarget, 2, targetCcy)}) = ${riskAdjVsPrice.toFixed(1)}% vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`
-          : `✓ Risk-Adjusted Target (${formatCurrency(riskAdjTarget, 2, targetCcy)}) = +${riskAdjVsPrice.toFixed(1)}% vs Kurs → Risiko eingepreist`,
+          ? `⚠ WARNUNG: Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, false)} vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`
+          : `✓ Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, true)} vs Kurs → Risiko eingepreist`,
       ]} />
     </SectionCard>
   );

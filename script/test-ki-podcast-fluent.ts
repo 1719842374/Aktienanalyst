@@ -112,7 +112,7 @@ function toyotaPack(): FullAiPack {
 }
 
 function spokenOf(body: FullAiPack, language: "de" | "en"): string {
-  const facts = buildPodcastFacts(body, NOON);
+  const facts = buildPodcastFacts(body, NOON, null);
   const sheet = buildSpeechSheet(facts, language);
   const parts = chaptersForSource("pdf").map(def => {
     if (def.id === "schluss") return language === "en"
@@ -146,8 +146,8 @@ async function main() {
 
   const nvda = nvdaPack();
   const toyota = toyotaPack();
-  const deSheet = buildSpeechSheet(buildPodcastFacts(nvda, NOON), "de");
-  const enSheet = buildSpeechSheet(buildPodcastFacts(nvda, NOON), "en");
+  const deSheet = buildSpeechSheet(buildPodcastFacts(nvda, NOON, null), "de");
+  const enSheet = buildSpeechSheet(buildPodcastFacts(nvda, NOON, null), "en");
   assert.ok(deSheet.facts.every(fact => fact.source && fact.spoken && !/\d/.test(fact.spoken)));
   assert.equal(deSheet.facts.find(fact => fact.id === "price")?.source, "analysis.currentPrice");
   assert.equal(deSheet.facts.find(fact => fact.id === "company")?.source, "yahoo-chart");
@@ -355,7 +355,7 @@ async function main() {
       { name: "Blackwell", nettoUpside: 10.6 },
     ],
     _podcastInternals: { fxRateToUsd: 1, reportedCurrency: "USD" },
-  }), NOON), "de");
+  }), NOON, null), "de");
   const pairA = ordered.facts.find(fact => fact.id === "pair_a")?.spoken ?? "";
   const pairB = ordered.facts.find(fact => fact.id === "pair_b")?.spoken ?? "";
   assert.match(pairA, /Blackwell/);
@@ -377,7 +377,7 @@ async function main() {
     catalysts: [{ name: "Rubin-Plattform", nettoUpside: 9 }],
     risks: [{ name: "Wettbewerb durch Lilly" }, { name: "APAC-" }],
     _podcastInternals: { revenueY1: 1, fiscalYear: "2026", fxRateToUsd: 1, reportedCurrency: "USD" },
-  }), NOON), "en");
+  }), NOON, null), "en");
   const rawEn = titled.facts.map(fact => fact.spoken).join(" ");
   assert.match(rawEn, /Data Center/);
   assert.equal(/Rubin-Plattform|Wettbewerb|APAC-/.test(rawEn), false, rawEn);
@@ -394,7 +394,7 @@ async function main() {
   assert.equal(/about twenty/.test(titled.facts.find(fact => fact.id === "pair_a")?.spoken ?? ""), false);
   ok("Rohtitel werden übersetzt oder weggelassen, Data Center bleibt Eigenname");
 
-  const deKeep = buildSpeechSheet(buildPodcastFacts(nvda, NOON), "de");
+  const deKeep = buildSpeechSheet(buildPodcastFacts(nvda, NOON, null), "de");
   assert.match(deKeep.facts.find(fact => fact.id === "top_segment")?.spoken ?? "", /Data Center/);
   const absent = verifyChapter("news", "Die These liegt nicht vor und die Aktie bleibt im neuen Jahr der Maßstab für den Markt. Der Umsatz stützt die Bewertung im neuen Jahr.", deSheet);
   assert.equal(absent.ok, false);
@@ -404,7 +404,7 @@ async function main() {
   ok("Die alten Fehlstrings fallen auf dem Live-Pfad");
 
   resetPodcastScriptCache();
-  const plausible = buildSpeechSheet(buildPodcastFacts(nvda, NOON), "de");
+  const plausible = buildSpeechSheet(buildPodcastFacts(nvda, NOON, null), "de");
   const modelChapters = chaptersForSource("pdf")
     .filter(def => def.id !== "schluss" && factsForChapter(plausible, def.id).length)
     .map(def => ({ id: def.id, paragraph: fallbackParagraph(def.id, plausible), entities: ["NVIDIA"] }));
@@ -466,8 +466,8 @@ async function main() {
 
   const gatePack = nvdaPack();
   (gatePack.analysis as any).nextEarningsDate = "2027-02-10";
-  const gateDe = buildSpeechSheet(buildPodcastFacts(gatePack, NOON), "de");
-  const gateEn = buildSpeechSheet(buildPodcastFacts(gatePack, NOON), "en");
+  const gateDe = buildSpeechSheet(buildPodcastFacts(gatePack, NOON, null), "de");
+  const gateEn = buildSpeechSheet(buildPodcastFacts(gatePack, NOON, null), "en");
   const deTail = [
     "Die Katalysatoren stützen die Firma im neuen Jahr.",
     "Der Markt öffnet die Lage und die Nachfrage trägt die Firma.",
@@ -531,31 +531,42 @@ async function main() {
   const aged = buildSpeechSheet(buildPodcastFacts(pack("NVDA", {
     ...gatePack.analysis,
     newsItems: [{ title: "Hinweis", pubDate: "2026-11-21T08:00:00.000Z" }],
-  }), NOON), "de");
+  }), NOON, null), "de");
   assert.equal(/^vor /.test(aged.facts.find(fact => fact.id === "news_age")?.spoken ?? ""), false);
   assert.match(fallbackParagraph("news", aged), /ist .+ Tage alt/);
   const ageSentence = verifyChapter("news", "Die jüngste Meldung ist [[news_age]] alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
   assert.equal(ageSentence.ok, true, ageSentence.notes.join("|"));
   assert.match(ageSentence.spoken, /ist fünf Tage alt/);
   assert.equal(/Du wählst auf den, für den, von oder vor/.test(fluentPrompt(aged, "pdf").prompt), false);
-  assert.match(fluentPrompt(aged, "pdf").prompt, /ist das Alterstoken alt/);
+  assert.match(fluentPrompt(aged, "pdf").prompt, /ist \[\[news_age\]\] alt/);
+  assert.equal(fluentPrompt(aged, "pdf").prompt.includes("Alterstoken"), false);
+  const staleWord = verifyChapter("news", "Die jüngste Meldung ist das Alterstoken alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.equal(staleWord.ok, false);
+  assert.ok(staleWord.reasons.includes("placeholder"), staleWord.notes.join("|"));
+  const bareToken = verifyChapter("news", "Die jüngste Meldung nennt das Token und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.equal(bareToken.reasons.includes("placeholder"), false, bareToken.notes.join("|"));
+  assert.equal(bareToken.ok, true, bareToken.notes.join("|"));
+  const markedToken = verifyChapter("news", "Die jüngste Meldung nennt das token news_age und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.ok(markedToken.reasons.includes("placeholder"), markedToken.notes.join("|"));
+  const mustache = verifyChapter("news", "Die jüngste Meldung ist {{news_age}} alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.ok(mustache.reasons.includes("placeholder"), mustache.notes.join("|"));
   assert.equal(/von vor/.test(fallbackParagraph("news", aged)), false);
   const past = buildSpeechSheet(buildPodcastFacts(pack("NVDA", {
     ...gatePack.analysis,
     nextEarningsDate: "2020-01-01",
-  }), NOON), "de");
+  }), NOON, null), "de");
   assert.equal(past.facts.some(fact => fact.id === "call_date"), false);
   const blank = buildSpeechSheet(buildPodcastFacts(pack("NVDA", {
     ...gatePack.analysis,
     s17Verdict: "n/a",
     companyName: "n/a",
-  }), NOON), "de");
+  }), NOON, null), "de");
   assert.equal(blank.facts.some(fact => fact.id === "ampel" || fact.spoken === "n/a" || fact.spoken === "-"), false);
   assert.equal(speakPriceUsd(1, 3), "ein Dollar");
   assert.equal(speakPriceUsd(1.5, 3), "ein Komma fünf Dollar");
   assert.match(speakPriceUsd(1.5, 3) ?? "", /Dollar/);
   assert.equal((speakPriceUsd(1.5, 3) ?? "").match(/Dollar/g)?.length, 1);
-  const oneEn = buildSpeechSheet(buildPodcastFacts(pack("NVDA", { ...gatePack.analysis, currentPrice: 1 }), NOON), "en");
+  const oneEn = buildSpeechSheet(buildPodcastFacts(pack("NVDA", { ...gatePack.analysis, currentPrice: 1 }), NOON, null), "en");
   assert.equal(oneEn.facts.find(fact => fact.id === "price")?.spoken, "one dollar");
   assert.match(speakPriceUsd(1_500_000, 3) ?? "", /Million/);
   assert.equal(/\d/.test(speakPriceUsd(1_500_000, 3) ?? ""), false);
@@ -610,8 +621,8 @@ async function main() {
     nextEarningsDate: "2027-02-24",
     growthThesis: "NVIDIA bleibt der Spezialist für Rechenbeschleuniger und die Nachfrage trägt die Geschichte der Firma.",
   };
-  const probeDe = buildSpeechSheet(buildPodcastFacts(pack("NVDA", probeAnalysis), NOON), "de");
-  const probeEn = buildSpeechSheet(buildPodcastFacts(pack("NVDA", probeAnalysis), NOON), "en");
+  const probeDe = buildSpeechSheet(buildPodcastFacts(pack("NVDA", probeAnalysis), NOON, null), "de");
+  const probeEn = buildSpeechSheet(buildPodcastFacts(pack("NVDA", probeAnalysis), NOON, null), "en");
   const expandLegacy = (text: string, sheet: typeof probeDe) => {
     const spoken = (id: string) => sheet.facts.find(fact => fact.id === id)?.spoken ?? "";
     const name = (id: string) => spoken(id)
@@ -634,6 +645,14 @@ async function main() {
     for (const [id, rows] of Object.entries(pool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, sheet);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) {
+          const verdict = verifyChapter(id, raw, sheet, entitiesFor(raw));
+          if (verdict.ok || !verdict.reasons.includes("forbidden_valuation")) {
+            fallen += 1;
+            names.push(verdict.notes.join(",") || "forbidden-miss");
+          }
+          continue;
+        }
         const verdict = verifyChapter(id, raw, sheet, entitiesFor(raw));
         total += 1;
         if (!verdict.ok) {
@@ -656,6 +675,7 @@ async function main() {
     for (const [id, rows] of Object.entries(dePool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, probeDe);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) continue;
         const verdict = verifyChapter(id, raw, probeDe, ["Zephyr"]);
         total += 1;
         if (!verdict.ok) fallen += 1;
@@ -745,7 +765,7 @@ async function main() {
     ...probeAnalysis,
     newsItems: [{ title: "New Blackwell demand", pubDate: "2026-11-25T08:00:00.000Z" }],
     peerComparison: { peers: [{ name: "Lilly" }] },
-  }), NOON), "de");
+  }), NOON, null), "de");
   const blackLeak = verifyChapter("einstieg", "Die Firma nennt blackwell und der Kurs bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.", blackPack, []);
   assert.equal(blackLeak.ok, false, blackLeak.notes.join("|"));
   const lily = verifyChapter("inversion", "Die Firma sieht Lily und der Kurs bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.", blackPack, []);
@@ -794,13 +814,13 @@ async function main() {
   const oral = buildSpeechSheet(buildPodcastFacts(pack("NVDA", {
     ...probeAnalysis,
     catalysts: [{ name: "Orales Wegovy", nettoUpside: 9 }, { name: "Rechenzentren", nettoUpside: 4 }],
-  }), NOON), "en");
+  }), NOON, null), "en");
   const oralSpoken = fallbackParagraph("s17", oral);
   assert.equal(/Orales|Wegovy|Rechenzentren/.test(oralSpoken), false, oralSpoken);
   assert.equal(/belegte Jahreswert|verified annual figure/.test(fallbackParagraph("umsatz", probeDe) + fallbackParagraph("umsatz", probeEn)), false);
   assert.match(fluentPrompt(probeEn, "pdf").systemPrompt, /entities/);
   assert.match(fluentPrompt(probeEn, "pdf").systemPrompt, /titles/);
-  const million = buildSpeechSheet(buildPodcastFacts(pack("NVDA", { ...probeAnalysis, currentPrice: 1_500_000 }), NOON), "en");
+  const million = buildSpeechSheet(buildPodcastFacts(pack("NVDA", { ...probeAnalysis, currentPrice: 1_500_000 }), NOON, null), "en");
   assert.match(million.facts.find(fact => fact.id === "price")?.spoken ?? "", /million/);
   assert.equal(/\d/.test(million.facts.find(fact => fact.id === "price")?.spoken ?? "1"), false);
   const deHost = [
@@ -1010,8 +1030,8 @@ async function main() {
   for (const row of prosePacks) {
     const body = pack(row.ticker, row.analysis);
     if (row.regulatory) body.regulatory = row.regulatory;
-    const deSheet = buildSpeechSheet(buildPodcastFacts(body, NOON), "de");
-    const enSheet = buildSpeechSheet(buildPodcastFacts(body, NOON), "en");
+    const deSheet = buildSpeechSheet(buildPodcastFacts(body, NOON, null), "de");
+    const enSheet = buildSpeechSheet(buildPodcastFacts(body, NOON, null), "en");
     for (const text of row.de) {
       proseN += 1;
       const verdict = verifyChapter("einstieg", text, deSheet, []);
@@ -1031,8 +1051,8 @@ async function main() {
   assert.equal(nvo?.en.length, 9);
   const nvoBody = pack("NVO", nvo?.analysis ?? {});
   nvoBody.regulatory = nvo?.regulatory;
-  const nvoDe = buildSpeechSheet(buildPodcastFacts(nvoBody, NOON), "de");
-  const nvoEn = buildSpeechSheet(buildPodcastFacts(nvoBody, NOON), "en");
+  const nvoDe = buildSpeechSheet(buildPodcastFacts(nvoBody, NOON, null), "de");
+  const nvoEn = buildSpeechSheet(buildPodcastFacts(nvoBody, NOON, null), "en");
   const nvoDeOk = (nvo?.de ?? []).filter(text => verifyChapter("einstieg", text, nvoDe, []).ok).length;
   const nvoEnOk = (nvo?.en ?? []).filter(text => verifyChapter("einstieg", text, nvoEn, []).ok).length;
   assert.equal(nvoDeOk, 11, proseFail.filter(line => line.startsWith("NVO")).join(" || "));
@@ -1052,7 +1072,7 @@ async function main() {
     risks: [{ name: "Phase" }, { name: "Zulassung" }, { name: "Markt" }],
     newsItems: [{ title: "Lilly und Diabetes", pubDate: "2026-11-25T08:00:00.000Z" }],
     growthThesis: "Die Nachfrage trägt die Geschichte der Firma.",
-  }), NOON), "de");
+  }), NOON, null), "de");
   const lilyBare = verifyChapter("einstieg", "Die Firma sieht Lily und der Kurs bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.", bend, []);
   assert.equal(lilyBare.ok, false, lilyBare.notes.join("|"));
   const lillyExact = verifyChapter("einstieg", "Die Firma sieht Lilly und der Kurs bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.", bend, []);
@@ -1072,8 +1092,8 @@ async function main() {
     newsItems: [{ title: "Neue Zulassung", pubDate: "2026-11-25T08:00:00.000Z" }],
     growthThesis: "Die Nachfrage trägt die Geschichte der Firma.",
   };
-  const bareEn = buildSpeechSheet(buildPodcastFacts(pack("NVO", bare), NOON), "en");
-  const bareDe = buildSpeechSheet(buildPodcastFacts(pack("NVO", bare), NOON), "de");
+  const bareEn = buildSpeechSheet(buildPodcastFacts(pack("NVO", bare), NOON, null), "en");
+  const bareDe = buildSpeechSheet(buildPodcastFacts(pack("NVO", bare), NOON, null), "de");
   const kingdom = verifyChapter("einstieg", "The firm sells in the United Kingdom and demand remains the verified view this year. Competition holds the market.", bareEn, []);
   assert.equal(kingdom.ok, true, kingdom.notes.join("|"));
   const states = verifyChapter("einstieg", "Vereinigte Staaten bleiben der größte Markt der Firma im neuen Jahr. Der Kurs stützt die Bewertung.", bareDe, []);
@@ -1093,10 +1113,10 @@ async function main() {
     newsItems: [{ title: "Neue Zulassung", pubDate: "2026-11-25T08:00:00.000Z" }],
     growthThesis: "Die Nachfrage trägt die Geschichte der Firma.",
   });
-  const lillyDe = buildSpeechSheet(buildPodcastFacts(lillyBody, NOON), "de");
+  const lillyDe = buildSpeechSheet(buildPodcastFacts(lillyBody, NOON, null), "de");
   const lillyLiteral = verifyChapter("einstieg", "Wir sprechen heute über Eli Lilly und der Kurs bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.", lillyDe, ["Eli Lilly"]);
   assert.equal(lillyLiteral.ok, true, lillyLiteral.notes.join("|"));
-  const lillyEn = buildSpeechSheet(buildPodcastFacts(lillyBody, NOON), "en");
+  const lillyEn = buildSpeechSheet(buildPodcastFacts(lillyBody, NOON, null), "en");
   const allowedPossessives: Array<[string, typeof bareEn, string[] | null]> = [
     ["We look at Novo Nordisk's stock and demand remains the verified view this year. The firm holds the market.", bareEn, null],
     ["We look at Novo Nordisk's stock and demand remains the verified view this year. The firm holds the market.", bareEn, []],
@@ -1132,7 +1152,7 @@ async function main() {
     risks: [{ name: "Wettbewerb durch Lilly" }],
     newsItems: [{ title: "Neue Zulassung", pubDate: "2026-11-25T08:00:00.000Z" }],
     growthThesis: "Die Nachfrage trägt die Geschichte der Firma.",
-  }), NOON), "en");
+  }), NOON, null), "en");
   for (const entities of [null, [], ["Lilly"]] as Array<string[] | null>) {
     for (const sentence of [
       "We look at Lilly's drug and demand remains the verified view this year. The firm holds the market.",
@@ -1176,7 +1196,7 @@ async function main() {
     risks: [{ name: "Wettbewerb durch Lilly" }],
     newsItems: [{ title: "Ozempic", pubDate: "2026-11-25T08:00:00.000Z" }],
     growthThesis: "Die Nachfrage trägt die Geschichte der Firma.",
-  }), NOON), "de");
+  }), NOON, null), "de");
   const atStart = (name: string) => `${name} bleibt in diesem Jahr der Vergleich für die Firma und der Kurs stützt die Bewertung. Die Aktie trägt die Nachfrage.`;
   const inMiddle = (name: string) => `Die Firma sieht ${name} und der Kurs bleibt der Maßstab für den Markt im neuen Jahr. Die Aktie stützt die Bewertung.`;
   for (const name of ["Toyota", "Apple", "Pfizer", "Zepbound", "Mounjaro", "Lily"]) {
@@ -1467,6 +1487,12 @@ async function main() {
     for (const [id, rows] of Object.entries(pool)) {
       for (const row of rows) {
         const raw = expandLegacy(row, sheet);
+        if (/\[\[(?:dcf_fair|wacc|g_star)\]\]/.test(raw)) {
+          const drafts = seedDrafts(sheet, "pdf", { chapters: [{ id, paragraph: raw, entities: [], none: true }] }, new Map([[id, []]]), new Set(), new Set([id]));
+          const draft = drafts.find(item => item.id === id);
+          if (!draft?.reasons.includes("forbidden_valuation")) fallen += 1;
+          continue;
+        }
         total += 1;
         const drafts = seedDrafts(sheet, "pdf", { chapters: [{ id, paragraph: raw, entities: [], none: true }] }, new Map([[id, []]]), new Set(), new Set([id]));
         const draft = drafts.find(item => item.id === id);

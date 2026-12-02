@@ -1,24 +1,17 @@
 /**
- * Fazit-Entscheidungsbasis = Risk-Adjusted Target der Karte 10.
- * Score, Rating und Max-Entry (CRV 3:1) bleiben die bestehende Rechnung.
+ * Fazit nennt den Risk-Adjusted Target der Karte 10 zusätzlich.
+ * DCF-Basis, Unadjusted / Extrapolative und „Basis: valuationBaseLabel“ bleiben.
+ * Ohne Analyst-PT kein neuer Satz. Upside, CRV und Max-Entry bleiben.
  * Ausführen: npx tsx script/test-fazit-section10-basis.ts
  *
- * Kein POST /api/analyze. NVO, AAPL, ASML und TM sind Offline-Fixtures
- * (dieselbe Form wie script/test-bias-fixes.ts), plus die gespeicherte MSFT-Payload.
+ * Kein POST /api/analyze. NVO, AAPL, ASML, TM und MSFT: Offline-Fixtures.
  */
 import { readFileSync } from "node:fs";
 import type { StockAnalysis } from "../shared/schema";
 import { buildBiasDecision } from "../shared/bias-fixes";
-import { computeFazitEntry } from "../shared/fazit-entry";
-import { formatCurrency } from "../shared/currency-format";
-import {
-  section10DecisionBasisSentence,
-  section10RiskAdjustedTarget,
-  section10TargetFromAnalysis,
-  sumExpectedDamage,
-} from "../shared/section10-risk-target";
+import { cardMoneyLabel, riskAdjustedTarget, shownCardTargetFromAnalysis } from "../shared/risk-adjusted-target";
+import { formatCurrency, statementCurrency } from "../shared/currency-format";
 import { buildFazitSignal, prepareFazitMetrics } from "../client/src/lib/fazit-signal";
-import { publishSection10Target, readSection10Target, resetSection10Target } from "../client/src/lib/section10TargetBus";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -146,30 +139,30 @@ function run(data: StockAnalysis) {
     const fazit = buildFazitSignal({ data, ...metrics });
     const again = buildFazitSignal({ data, ...metrics });
     const bias = buildBiasDecision(data);
-    const entry = computeFazitEntry(data);
-    return { metrics, fazit, again, bias, entry };
+    return { metrics, fazit, again, bias };
   });
 }
 
-console.log("\n=== Formel wie Karte 10 (Screenshot NVO: PT 40, Abschlag 44,6 %) ===");
-{
-  const damage = 44.59;
-  const target = section10RiskAdjustedTarget(40, damage);
-  check("44,59 % ergibt Faktor 0,5541 und Label 44.6", target.status === "value" && target.factor.toFixed(4) === "0.5541" && damage.toFixed(1) === "44.6");
-  check("40 × 0,5541 = 22,164", target.status === "value" && Math.abs(target.value - 22.164) < 1e-9, target.status === "value" ? String(target.value) : target.reason);
-  const sentence = section10DecisionBasisSentence(target, "USD");
-  check("Satz nennt $22.16, $40.00, 44.6% und 0.5541", sentence.includes("$22.16") && sentence.includes("$40.00") && sentence.includes("44.6%") && sentence.includes("0.5541"), sentence);
-  check("Satz ist kein gehärteter Inverse-DCF", !sentence.includes("Gehärteter Inverse-DCF") && !sentence.includes("Unadjusted"));
-  const missing = section10RiskAdjustedTarget(0, damage);
-  check("PT 0 ist n/a mit Grund", missing.status === "na" && missing.reason === "kein Analysten-Kursziel");
-  const naSentence = section10DecisionBasisSentence(missing, "USD");
-  check("n/a-Satz nennt den Grund und keinen Ersatzbetrag", naSentence.startsWith("Entscheidungsbasis: n/a — kein Analysten-Kursziel.") && !naSentence.includes("$"), naSentence);
-  check("nicht endlicher Schaden ist n/a", section10RiskAdjustedTarget(40, Number.NaN).status === "na");
-  check("leere Risiken = 0 Schaden", sumExpectedDamage([]) === 0);
-  check("ein NaN-Posten macht die Summe unbrauchbar", sumExpectedDamage([{ expectedDamage: Number.NaN }]) === null);
+function cardSentence(data: StockAnalysis): string | null {
+  const shown = shownCardTargetFromAnalysis(data);
+  if (!shown) return null;
+  const ra = riskAdjustedTarget(shown.analystPt, shown.totalDamagePct, shown.price);
+  const money = (n: number) => cardMoneyLabel(n, shown.currency);
+  return `Entscheidungsbasis: Risk-Adjusted Target (${money(ra.target)}) = Analyst PT (${money(shown.analystPt)}) × (1 − ${shown.totalDamagePct.toFixed(1)}% Risikoabschlag) = ${money(shown.analystPt)} × ${ra.factor.toFixed(4)}.`;
 }
 
-console.log("\n=== NVO, AAPL, ASML, TM und MSFT: Satz folgt der Karte, Score/Rating/Entry bleiben ===");
+console.log("\n=== Formel wie Karte 10 (PT 40, Schaden 44,59) ===");
+{
+  const damage = 44.59;
+  const ra = riskAdjustedTarget(40, damage, 80);
+  check("Faktor 0.5541 und Ziel 22.164", ra.factor.toFixed(4) === "0.5541" && Math.abs(ra.target - 22.164) < 1e-9);
+  check("cardMoneyLabel $22.16 in Listing-Währung", cardMoneyLabel(ra.target, "USD") === "$22.16");
+  const nanSum = [{ expectedDamage: 10 }, { expectedDamage: Number.NaN }].reduce((s, r) => s + r.expectedDamage, 0);
+  const nanRa = riskAdjustedTarget(40, nanSum, 80);
+  check("nicht endlicher Einzelposten macht die Summe NaN, Betrag wie die Karte $0.00", Number.isNaN(nanSum) && cardMoneyLabel(nanRa.target, "USD") === "$0.00");
+}
+
+console.log("\n=== NVO, AAPL, ASML, TM, MSFT ===");
 const cases: StockAnalysis[] = [
   fixture({
     ...stressed,
@@ -208,38 +201,33 @@ const cases: StockAnalysis[] = [
     analystPT: { low: 0, median: 0, high: 0, consensus: "Hold", count: 0 },
     risks: [{ name: "FX", category: "Gradual", ew: 20, impact: 15, expectedDamage: 8 }],
   }),
+  JSON.parse(readFileSync(new URL("./fixtures/analysis-MSFT.json", import.meta.url), "utf8")) as StockAnalysis,
 ];
-
-const msft = JSON.parse(readFileSync(new URL("./fixtures/analysis-MSFT.json", import.meta.url), "utf8")) as StockAnalysis;
-cases.push(msft);
 
 const rows: string[] = [];
 for (const data of cases) {
-  const { metrics, fazit, again, bias, entry } = run(data);
-  const card = section10TargetFromAnalysis(data);
-  const expectedSentence = section10DecisionBasisSentence(card, data.currency);
-  const oldBasis = bias.switched
-    ? `Entscheidungsbasis: ${bias.valuationBaseLabel} (${formatCurrency(bias.decisionPerShare, 2, "USD")}). Unadjusted / Extrapolative: ${formatCurrency(bias.unadjustedPerShare, 2, "USD")}.`
+  const { metrics, fazit, again, bias } = run(data);
+  const againMetrics = seeded(() => prepareFazitMetrics(data));
+  const dcfCcy = statementCurrency(data);
+  const kept = bias.switched
+    ? `Entscheidungsbasis: ${bias.valuationBaseLabel} (${formatCurrency(bias.decisionPerShare, 2, dcfCcy)}). Unadjusted / Extrapolative: ${formatCurrency(bias.unadjustedPerShare, 2, dcfCcy)}.`
     : `Basis: ${bias.valuationBaseLabel}.`;
-  check(`${data.ticker}: Satz enthält die Karten-Herleitung`, fazit.fazitSatz.includes(expectedSentence), fazit.fazitSatz);
-  check(`${data.ticker}: kein gehärteter DCF als Entscheidungsbasis`, !fazit.fazitSatz.includes(`Entscheidungsbasis: ${bias.valuationBaseLabel}`));
-  check(`${data.ticker}: Score zweimal gleich und = Positiv minus Negativ`, fazit.score === again.score && fazit.score === fazit.positive.length - fazit.negative.length, `${fazit.score}`);
-  check(`${data.ticker}: Rating zweimal gleich`, fazit.rating === again.rating, fazit.rating);
-  const metricsAgain = seeded(() => prepareFazitMetrics(data));
-  check(`${data.ticker}: Max-Entry (Fazit, CRV 3:1) ist stabil`, Math.abs(metrics.dcfBeiCRV3 - metricsAgain.dcfBeiCRV3) < 1e-9, `${metrics.dcfBeiCRV3}`);
-  check(`${data.ticker}: PDF-Entry bleibt endlich`, Number.isFinite(entry.dcfBeiCRV3));
-  check(`${data.ticker}: Gesamtscore bleibt buildBiasDecision`, Math.abs(bias.overallScore - buildBiasDecision(data).overallScore) < 1e-12);
+  const card = cardSentence(data);
+  check(`${data.ticker}: DCF-Zeile bleibt`, fazit.fazitSatz.includes(kept), kept);
+  check(`${data.ticker}: Score und Rating stabil`, fazit.score === again.score && fazit.rating === again.rating && fazit.score === fazit.positive.length - fazit.negative.length);
+  check(`${data.ticker}: Max-Entry stabil`, Math.abs(metrics.dcfBeiCRV3 - againMetrics.dcfBeiCRV3) < 1e-9 && Math.abs(metrics.crvConservative - againMetrics.crvConservative) < 1e-9);
   if (fazit.fazitSatz.includes("Abwarten bis")) {
-    // Max-Entry steht in Statement-Währung (hier USD), nicht in der Listing-Währung des Risk-Adjusted Target.
-    const stmtLabel = formatCurrency(metrics.dcfBeiCRV3, 2, "USD");
-    check(`${data.ticker}: Abwarten-bis bleibt der CRV-3:1-Max-Entry`, fazit.fazitSatz.includes(`Abwarten bis ${stmtLabel}`), stmtLabel);
+    const label = formatCurrency(metrics.dcfBeiCRV3, 2, dcfCcy);
+    check(`${data.ticker}: Abwarten-bis bleibt Max-Entry`, fazit.fazitSatz.includes(`Abwarten bis ${label}`), label);
   }
-  if (card.status === "value") {
-    check(`${data.ticker}: Betrag ist PT × (1 − Schaden/100)`, Math.abs(card.value - card.analystPt * (1 - card.damagePct / 100)) < 1e-9);
+  if (card) {
+    check(`${data.ticker}: Karten-Satz mit targetCcy`, fazit.fazitSatz.includes(card), card);
+    const ra = riskAdjustedTarget(data.analystPT.median, data.risks.reduce((s, r) => s + r.expectedDamage, 0), data.currentPrice);
+    check(`${data.ticker}: Betrag ist riskAdjustedTarget`, card.includes(cardMoneyLabel(ra.target, data.currency)));
   } else {
-    check(`${data.ticker}: n/a ohne Ersatzzahl`, expectedSentence.startsWith("Entscheidungsbasis: n/a —") && !/\$\d/.test(expectedSentence));
+    check(`${data.ticker}: ohne PT kein neuer Satz`, !fazit.fazitSatz.includes("Risk-Adjusted Target") && !fazit.fazitSatz.includes("Entscheidungsbasis: n/a"));
   }
-  if (bias.modeLabel) check(`${data.ticker}: Katalysator-Modus bleibt im Satz`, fazit.fazitSatz.includes(bias.modeLabel));
+  if (bias.modeLabel) check(`${data.ticker}: Katalysator-Modus bleibt`, fazit.fazitSatz.includes(bias.modeLabel));
   rows.push([
     data.ticker,
     String(fazit.score),
@@ -247,42 +235,39 @@ for (const data of cases) {
     bias.overallScore.toFixed(4),
     bias.overallRating,
     metrics.dcfBeiCRV3.toFixed(2),
-    card.status === "value" ? card.value.toFixed(4) : "n/a",
-    oldBasis,
-    expectedSentence,
+    metrics.crvConservative.toFixed(2),
+    card ? "Karte + bisherige Basis" : "nur bisherige Basis",
   ].join("\t"));
 }
 
-console.log("\n=== Vorher/Nachher (Score und Entry unverändert, nur der Basis-Satz) ===");
-console.log(["ticker", "fazitScore", "fazitRating", "overallScore", "overallRating", "maxEntry", "s10Target", "basisVorher", "basisNachher"].join("\t"));
+console.log("\n=== Tabelle ===");
+console.log(["ticker", "fazitScore", "fazitRating", "overallScore", "overallRating", "maxEntry", "crv", "satz"].join("\t"));
 for (const row of rows) console.log(row);
 
-console.log("\n=== Karte und Fazit teilen die veröffentlichte Quelle ===");
+console.log("\n=== Live-Prop überschreibt nur den Karten-Satz ===");
 {
-  resetSection10Target();
   const data = cases[0]!;
-  const other = section10RiskAdjustedTarget(40, 10);
-  publishSection10Target(data.ticker, other);
-  check("Bus liefert den veröffentlichten Wert", readSection10Target("NVO")?.status === "value" && readSection10Target("AAPL") === null);
   const metrics = seeded(() => prepareFazitMetrics(data));
   const fromData = seeded(() => buildFazitSignal({ data, ...metrics }));
-  const fromCard = seeded(() => buildFazitSignal({ data, ...metrics, section10Target: readSection10Target(data.ticker) }));
-  check("veröffentlichter Kartenwert steht im Fazit", fromCard.fazitSatz.includes(section10DecisionBasisSentence(other, data.currency)));
-  check("Score und Rating bleiben bei anderem Kartenwert gleich", fromData.score === fromCard.score && fromData.rating === fromCard.rating && fromData.fazitSatz !== fromCard.fazitSatz);
-  check("Max-Entry im Satz bleibt, wenn Abwarten-bis vorkommt", !fromCard.fazitSatz.includes("Abwarten bis") || fromCard.fazitSatz.includes(`Abwarten bis ${formatCurrency(metrics.dcfBeiCRV3, 2, "USD")}`));
-  resetSection10Target();
+  const fromCard = seeded(() => buildFazitSignal({
+    data,
+    ...metrics,
+    cardTarget: { analystPt: 40, totalDamagePct: 10, price: data.currentPrice, currency: data.currency },
+  }));
+  const none = seeded(() => buildFazitSignal({ data, ...metrics, cardTarget: null }));
+  check("Prop ändert den Satz, nicht Score/Rating/Max-Entry", fromData.score === fromCard.score && fromData.rating === fromCard.rating && fromCard.fazitSatz.includes("× 0.9000") && fromData.fazitSatz !== fromCard.fazitSatz);
+  check("Prop null lässt die DCF-Zeile und streicht den Karten-Satz", none.fazitSatz.includes("Unadjusted / Extrapolative") && !none.fazitSatz.includes("Risk-Adjusted Target") && none.score === fromData.score);
 }
 
-console.log("\n=== Quelltext: eine Funktion, kein alter Entscheidungsbasis-Satz ===");
+console.log("\n=== Quelltext ===");
 {
   const section8 = readFileSync(new URL("../client/src/components/sections/Section8.tsx", import.meta.url), "utf8");
   const fazit = readFileSync(new URL("../client/src/lib/fazit-signal.ts", import.meta.url), "utf8");
-  const summary = readFileSync(new URL("../client/src/components/sections/SummarySection.tsx", import.meta.url), "utf8");
-  check("Section8 ruft section10RiskAdjustedTarget", section8.includes("section10RiskAdjustedTarget("));
-  check("Section8 zeigt bei Wert rat.value", /const riskAdjTarget = rat\.status === "value"\s*\?\s*rat\.value/.test(section8));
-  check("Fazit baut den Satz über section10DecisionBasisSentence", fazit.includes("section10DecisionBasisSentence("));
-  check("alter Entscheidungsbasis-Satz ist weg", !fazit.includes("Entscheidungsbasis: ${bias.valuationBaseLabel}"));
-  check("Summary reicht den Kartenwert an buildFazitSignal", summary.includes("section10Target"));
+  check("Section8 behält cardRa, riskAdjustedTarget und onCardValuation", /const cardRa = hasPT \? riskAdjustedTarget\(/.test(section8) && section8.includes("onCardValuation?.("));
+  check("Section8 meldet den Zielwert im Effect", section8.includes("onShownTarget?.(") && !section8.includes("publishSection10Target"));
+  check("Fazit importiert nur risk-adjusted-target", fazit.includes('from "../../../shared/risk-adjusted-target"') && !fazit.includes("section10-risk-target"));
+  check("alte DCF-Zeile steht im Fazit", fazit.includes("Unadjusted / Extrapolative:"));
+  check("Modul-Bus ist weg", !readFileSync(new URL("../client/src/components/sections/SummarySection.tsx", import.meta.url), "utf8").includes("section10TargetBus"));
 }
 
 console.log(failed === 0 ? "\n✅ Fazit-Sektion-10-Basis bestanden" : `\n❌ ${failed} Test(s) fehlgeschlagen`);

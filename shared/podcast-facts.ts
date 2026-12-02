@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { currencyWord } from "../server/exec-summary";
 import { buildExecSummaryInputFromAnalysis } from "../server/exec-summary-attach";
 import type { FullAiPack } from "../server/stock-podcast-full-ai";
+import { parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "./risk-adjusted-target";
 import { keepCompleteSentences, priceLabelDe, rankAfterRounding, speakIsoDate, speakNewsAge, speakNormalize, speakPercent, speakPriceUsd, speakQuarterPhrase, speakYear } from "./podcast-speak";
 
 export const PODCAST_PLACEHOLDERS = [
@@ -115,6 +116,52 @@ export interface PodcastFacts {
   redactedContext: string;
   /** Rohwerte hinter der Sprechform. Gesetzt von buildPodcastFacts, für die englische Sprechform. */
   measures?: PodcastMeasures;
+  /** Geht in den Skript-Cache. Neue S10/S17/S3-Werte ändern den Schlüssel. */
+  narrativeKey: string;
+}
+
+/** Dieselben Eingaben wie Section8: Analyst-PT mal (1 − Total Expected Damage), Inverted DCF daneben. */
+export interface PodcastValuationAnchor {
+  analystPt: number;
+  totalDamagePct: number;
+  target: number;
+  upsideVsPricePct: number;
+  /** Analyst-PT-Median gegen denselben Kurs, wie Section8. */
+  analystVsPricePct: number;
+  /** Kurs in USD, mit dem der Zielkurs verglichen wird. Listing-Währung. */
+  priceUsd: number;
+  invertedPerShare: number | null;
+  invertedVsPtPct: number | null;
+  /** Abstand zum Analysten-Zielkurs ist negativ. Unabhängig vom Betrag. */
+  gapNegative: boolean;
+  wideDivergence: boolean;
+  /** Anzeigewährung der Karte, zum Beispiel USD oder EUR. */
+  currency: string;
+}
+
+export interface PodcastRiskFigure {
+  name: string;
+  ew: number | null;
+  impact: number | null;
+  expectedDamage: number | null;
+}
+
+export interface PodcastRegionShare {
+  name: string;
+  percentage: number;
+  source: string | null;
+}
+
+export interface PodcastAsiaShare {
+  percentage: number;
+  members: string[];
+  source: string;
+}
+
+export interface PodcastChinaGeo {
+  label: string;
+  source: string;
+  kind: "china" | "taiwan" | "geo";
 }
 
 /** Zahlen, die buildPodcastFacts schon geprüft hat. Die Sprechform entsteht daraus, nichts wird geschätzt. */
@@ -130,15 +177,27 @@ export interface PodcastMeasures {
   fiscalYear: number | null;
   wacc: number | null;
   gStar: number | null;
+  /** dcfConservative, dcfFairValue und die übrigen Alt-DCF-Felder. Nicht sprechen. */
+  suppressedMoney: number[];
   segmentName: string | null;
   segmentShare: number | null;
   newsAgeDays: number | null;
   ampel: string | null;
   callDateIso: string | null;
   callQuarterRaw: string | null;
-  upsides: Array<{ name: string; upside: number }>;
+  upsides: Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }>;
   catalystNames: string[];
   riskNames: string[];
+  /** Risk-Adjusted Target und Inverted DCF aus denselben Eingaben wie Sektion 10. */
+  valuation: PodcastValuationAnchor | null;
+  riskRows: PodcastRiskFigure[];
+  /** null, sobald eine Region ohne Prozent dasteht. Sonst jede gemeldete Region. */
+  regions: PodcastRegionShare[] | null;
+  asiaShare: PodcastAsiaShare | null;
+  chinaGeo: PodcastChinaGeo | null;
+  catalystLogic: string | null;
+  /** Englische These, wenn die Analyse eine eigene EN-Quelle mitliefert. */
+  thesisEn: string | null;
 }
 
 function finite(v: unknown): v is number {
@@ -149,6 +208,25 @@ function text(v: unknown): string | null {
   if (typeof v !== "string") return null;
   const t = v.trim();
   return t ? t : null;
+}
+
+function suppressedDcfNumbers(analysis: any, chosen: number | null): number[] {
+  const scoring = analysis?.scoring;
+  const bias = analysis?.biasFix;
+  const raw = [
+    chosen,
+    analysis?.dcfFairValue,
+    analysis?.conservativeDcfPerShare,
+    analysis?.dcfConservative,
+    scoring?.dcfConservative,
+    bias?.decisionPerShare,
+  ];
+  const out: number[] = [];
+  for (const value of raw) {
+    if (!finite(value) || !(value > 0) || out.includes(value)) continue;
+    out.push(value);
+  }
+  return out;
 }
 
 function usd(n: number | null, currency: string, fx: number | null): number | null {
@@ -168,6 +246,10 @@ function isoDay(raw: string | null, fallback: Date): { iso: string; label: strin
   return { iso: key, label: `${day}.${month}.${year}` };
 }
 
+function withoutXbrlSuffix(name: string): string {
+  return name.replace(/\s*\[member\]/gi, " ").replace(/([a-zäöü])Member\b/g, "$1").replace(/\s+/g, " ").trim();
+}
+
 function topSegment(analysis: any): { name: string; share: number | null; fiscalYear: string | null } | null {
   const rows = Array.isArray(analysis?.revenueSegments) ? analysis.revenueSegments : [];
   let best: any = null;
@@ -178,7 +260,7 @@ function topSegment(analysis: any): { name: string; share: number | null; fiscal
     if (revenue > bestRevenue) best = row;
   }
   if (!best) return null;
-  const name = text(best.name);
+  const name = withoutXbrlSuffix(text(best.name) ?? "");
   if (!name) return null;
   return {
     name,
@@ -255,21 +337,190 @@ function plainSectorFlag(flag: string | null): string | null {
   return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 
-export function hashPodcastFacts(values: PodcastFactValues): string {
+export type { PodcastCardValuation };
+export const podcastCardValuation = parsePodcastCard;
+
+export function hashPodcastFacts(values: PodcastFactValues, narrative = ""): string {
   const keys = Object.keys(values).sort();
-  const canon = JSON.stringify(keys.map(k => [k, values[k as PodcastPlaceholder]]));
+  const canon = JSON.stringify({
+    values: keys.map(k => [k, values[k as PodcastPlaceholder]]),
+    narrative,
+  });
   return createHash("sha256").update(canon).digest("hex");
 }
 
-export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFacts {
+const ASIA_CANON = new Set([
+  "China", "Japan", "India", "Pakistan", "Bangladesh", "Sri Lanka", "Indonesia", "Malaysia",
+  "Singapore", "Thailand", "Vietnam", "Philippines", "Taiwan", "Hong Kong", "South Korea",
+  "North Korea", "Asia",
+]);
+
+function namesCollide(left: string, right: string): boolean {
+  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9äöüß]+/gi, " ").replace(/\s+/g, " ").trim();
+  const a = fold(left);
+  const b = fold(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.length >= 12 && b.length >= 12 && (a.includes(b) || b.includes(a));
+}
+
+function regionClass(name: string): "asia" | "other" | "unknown" {
+  const keys = new Set<string>();
+  const add = (bit: string) => {
+    const key = placeKey(bit.replace(/\./g, ""));
+    if (key.length >= 2) keys.add(key);
+  };
+  add(name);
+  for (const part of name.split(/[/|;]|\(|\)/)) add(part);
+  for (const key of Array.from(keys)) {
+    const group = COUNTRY_INDEX.get(key);
+    if (!group) continue;
+    const asia = group.some(alias => ASIA_CANON.has(alias));
+    return asia ? "asia" : "other";
+  }
+  return "unknown";
+}
+
+function readRiskRows(analysis: any): PodcastRiskFigure[] {
+  const rows = Array.isArray(analysis?.risks) ? analysis.risks : [];
+  const parsed: PodcastRiskFigure[] = [];
+  for (const row of rows) {
+    const name = text(row?.name);
+    if (!name) continue;
+    parsed.push({
+      name,
+      ew: finite(row?.ew) ? row.ew : null,
+      impact: finite(row?.impact) ? row.impact : null,
+      expectedDamage: finite(row?.expectedDamage) ? row.expectedDamage : null,
+    });
+  }
+  const ranked = parsed.some(row => row.expectedDamage != null)
+    ? [...parsed].sort((a, b) => (b.expectedDamage ?? -1) - (a.expectedDamage ?? -1))
+    : parsed;
+  return ranked.slice(0, 3);
+}
+
+function readRegions(analysis: any): { regions: PodcastRegionShare[] | null; asia: PodcastAsiaShare | null } {
+  const rows = Array.isArray(analysis?.geoSegments) ? analysis.geoSegments : [];
+  if (!rows.length) return { regions: [], asia: null };
+  const parsed: PodcastRegionShare[] = [];
+  for (const row of rows) {
+    const rawName = text(row?.name) ?? text(row?.countryOrRegion) ?? text(row?.region);
+    const name = rawName ? withoutXbrlSuffix(rawName) : "";
+    if (!name || !finite(row?.percentage)) return { regions: null, asia: null };
+    parsed.push({ name, percentage: row.percentage, source: text(row?.source) });
+  }
+  const classes = parsed.map(row => regionClass(row.name));
+  if (classes.some(kind => kind === "unknown")) return { regions: parsed, asia: null };
+  const members = parsed.filter((_row, index) => classes[index] === "asia");
+  if (!members.length) return { regions: parsed, asia: null };
+  const sources = Array.from(new Set(parsed.map(row => row.source).filter((item): item is string => !!item)));
+  return {
+    regions: parsed,
+    asia: {
+      percentage: members.reduce((sum, row) => sum + row.percentage, 0),
+      members: members.map(row => row.name),
+      source: sources.length === 1 ? sources[0]! : "Umsatzregionen",
+    },
+  };
+}
+
+function geoMention(value: string): "china" | "taiwan" | "geo" | null {
+  if (/china/i.test(value)) return "china";
+  if (/taiwan/i.test(value)) return "taiwan";
+  if (/geopolit/i.test(value)) return "geo";
+  return null;
+}
+
+function readChinaGeo(analysis: any): PodcastChinaGeo | null {
+  const found: PodcastChinaGeo[] = [];
+  const push = (blob: string, source: string) => {
+    if (/\d/.test(blob)) return;
+    const kind = geoMention(blob);
+    if (!kind) return;
+    found.push({ label: blob, source, kind });
+  };
+  const catalysts = Array.isArray(analysis?.catalysts) ? analysis.catalysts : [];
+  for (const row of catalysts) {
+    const blob = [text(row?.deepDive?.risiken), text(row?.deepDive?.marktumfeld)].filter((item): item is string => !!item).join(" ");
+    if (blob) push(blob, "analysis.catalysts.deepDive.risiken");
+  }
+  const geoRisks = Array.isArray(analysis?.sectorProfile?.geopoliticalRisks) ? analysis.sectorProfile.geopoliticalRisks : [];
+  for (const row of geoRisks) {
+    const event = text(row?.event);
+    if (event) push(event, "analysis.sectorProfile.geopoliticalRisks");
+  }
+  const correlations = Array.isArray(analysis?.macroCorrelations?.correlations) ? analysis.macroCorrelations.correlations : [];
+  for (const row of correlations) {
+    const blob = [text(row?.mechanism), text(row?.name)].filter((item): item is string => !!item).join(" ");
+    if (blob) push(blob, "analysis.macroCorrelations");
+  }
+  return found.find(item => item.kind === "china")
+    ?? found.find(item => item.kind === "taiwan")
+    ?? found.find(item => item.kind === "geo")
+    ?? null;
+}
+
+function valuationFromCard(card: PodcastCardValuation): PodcastValuationAnchor {
+  const priced = riskAdjustedTarget(card.analystPt, card.totalDamagePct, card.price);
+  return {
+    analystPt: card.analystPt,
+    totalDamagePct: card.totalDamagePct,
+    target: priced.target,
+    upsideVsPricePct: priced.vsPricePct,
+    analystVsPricePct: priced.ptVsPricePct,
+    priceUsd: card.price,
+    invertedPerShare: null,
+    invertedVsPtPct: null,
+    gapNegative: false,
+    wideDivergence: false,
+    currency: card.currency,
+  };
+}
+
+function readValuation(card: PodcastCardValuation | null): PodcastValuationAnchor | null {
+  if (card == null) return null;
+  return valuationFromCard(card);
+}
+
+function proseWithoutDigits(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw || /\d/.test(raw)) return null;
+  const words = raw.split(/\s+/).filter(Boolean);
+  return words.length >= 8 ? raw : null;
+}
+
+function narrativeContext(valuation: PodcastValuationAnchor | null, china: PodcastChinaGeo | null, regions: PodcastRegionShare[] | null, logic: string | null): string {
+  const lines: string[] = [];
+  if (valuation) lines.push("Kontextwörter Abwärtsanker Analysten Zielkurs Bewertungsanker.");
+  if (china) lines.push("Kontextwörter Geopolitik China Exposure Risiko Gegenwind Makro Block.");
+  if (regions?.length) lines.push("Kontextwörter Umsatzregionen Herkunft.");
+  if (logic) lines.push("Kontextwörter Logik.");
+  return lines.join("\n");
+}
+
+function narrativeKeyOf(input: {
+  valuation: PodcastValuationAnchor | null;
+  riskRows: PodcastRiskFigure[];
+  regions: PodcastRegionShare[] | null;
+  asia: PodcastAsiaShare | null;
+  china: PodcastChinaGeo | null;
+  logic: string | null;
+}): string {
+  return JSON.stringify(input);
+}
+
+export function buildPodcastFacts(pack: FullAiPack, now: Date, card: PodcastCardValuation | null): PodcastFacts {
   const analysis = pack.analysis ?? {};
   const input = buildExecSummaryInputFromAnalysis(analysis);
   const internals = analysis._podcastInternals ?? {};
-  const reported = text(internals.reportedCurrency) ?? text(analysis.currency) ?? "USD";
-  const fx = reported === "USD" ? 1 : (finite(internals.fxRateToUsd) && internals.fxRateToUsd > 0 ? internals.fxRateToUsd : null);
+  const reported = (text(internals.reportedCurrency) ?? text(analysis.currency) ?? "USD").toUpperCase();
+  const reportedFx = reported === "USD" ? 1 : (finite(internals.fxRateToUsd) && internals.fxRateToUsd > 0 ? internals.fxRateToUsd : null);
+  const fx = reportedFx;
   const stamp = text(analysis.dataTimestamp) ?? text(analysis._cachedAt) ?? pack.generatedAt;
   const asOf = isoDay(stamp, now);
-  const priceN = usd(finite(input.price) && input.price > 0 ? input.price : null, reported, fx);
+  const priceRaw = finite(input.price) && input.price > 0 ? input.price : null;
+  const priceN = usd(priceRaw, reported, fx);
   const fairN = usd(finite(input.dcfConservative) && input.dcfConservative > 0 ? input.dcfConservative : null, reported, fx);
   const entryN = usd(finite(input.maxEntryCrv3) && input.maxEntryCrv3 > 0 ? input.maxEntryCrv3 : null, reported, fx);
   const rank = rankAfterRounding({ price: priceN, entry: entryN, fair: fairN, low: null, high: null });
@@ -313,9 +564,14 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
     : null;
   const source = analysis.catalystsSource === "llm" || analysis.llmMode === true ? "llm" : "generic";
   const mode = spokenCatalystMode(analysis);
-  const risks = Array.isArray(analysis.risks) ? analysis.risks : [];
-  const riskNames: string[] = risks.map((r: any) => text(r?.name)).filter((n: string | null): n is string => !!n).slice(0, 3);
-  const upsides = catalystUpsides(analysis);
+  const riskRows = readRiskRows(analysis);
+  const riskNames = riskRows.map(row => row.name);
+  const upsides = catalystUpsides(analysis, riskRows);
+  const regionPack = readRegions(analysis);
+  const chinaGeo = readChinaGeo(analysis);
+  const valuation = readValuation(card);
+  const catalystLogic = proseWithoutDigits(analysis?.catalystReasoning?.whyInteresting);
+  const thesisEn = proseWithoutDigits(analysis?.growthThesisEn) ?? proseWithoutDigits(analysis?.thesisEn);
   const fcfMargin = finite(analysis.fcfMargin) && analysis.fcfMargin !== 0 ? analysis.fcfMargin : null;
   const catalysts = Array.isArray(analysis.catalysts) ? analysis.catalysts : [];
   const rawTicker = text(analysis.ticker) ?? pack.ticker;
@@ -421,7 +677,15 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
     reportedQuarterLine,
     proSeed: values.price ? `Der Kurs steht bei ${values.price}.` : null,
     contraSeed: values.entry ? `Der rechnerische Einstieg liegt bei ${values.entry}.` : (spokenRisks.length ? `Die genannten Risiken sind ${spokenRisks.join(", ")}.` : null),
-    redactedContext: buildContext(pack, values, payloadTitles, upsides),
+    narrativeKey: narrativeKeyOf({
+      valuation,
+      riskRows,
+      regions: regionPack.regions,
+      asia: regionPack.asia,
+      china: chinaGeo,
+      logic: catalystLogic,
+    }),
+    redactedContext: [buildContext(pack, values, payloadTitles, upsides), narrativeContext(valuation, chinaGeo, regionPack.regions, catalystLogic)].filter(Boolean).join("\n"),
     measures: {
       companySource: text(analysis.podcastCompanySource) ?? (namedCompany ? "analysis.companyName" : null),
       asOfIso: asOf.iso,
@@ -434,6 +698,7 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
       fiscalYear: year && /^\d{4}$/.test(year) ? Number(year) : null,
       wacc: finite(input.waccPct) ? input.waccPct : null,
       gStar: finite(input.gStarPct) ? input.gStarPct : null,
+      suppressedMoney: suppressedDcfNumbers(analysis, fairN),
       segmentName: segment?.name ?? null,
       segmentShare: segment?.share ?? null,
       newsAgeDays: news.length ? news[0]!.ageDays : null,
@@ -445,6 +710,13 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
       upsides,
       catalystNames,
       riskNames,
+      valuation,
+      riskRows,
+      regions: regionPack.regions,
+      asiaShare: regionPack.asia,
+      chinaGeo,
+      catalystLogic,
+      thesisEn,
     },
   };
 }
@@ -475,14 +747,15 @@ function companyFromAnalysis(analysis: any, ticker: string): string | null {
   return null;
 }
 
-function catalystUpsides(analysis: any): Array<{ name: string; upside: number }> {
+function catalystUpsides(analysis: any, riskRows: readonly PodcastRiskFigure[]): Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }> {
   const rows = Array.isArray(analysis?.catalysts) ? analysis.catalysts : [];
-  const out: Array<{ name: string; upside: number }> = [];
+  const out: Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }> = [];
   for (const row of rows) {
     const name = text(row?.name);
     const upside = finite(row?.nettoUpside) ? row.nettoUpside : null;
     if (!name || upside == null || upside === 0) continue;
-    out.push({ name, upside });
+    const risk = riskRows.find(item => namesCollide(name, item.name) && item.expectedDamage != null);
+    out.push({ name, upside, pos: finite(row?.pos) ? row.pos : null, riskDamage: risk?.expectedDamage ?? null });
     if (out.length === 3) break;
   }
   return out;

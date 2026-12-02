@@ -27,10 +27,11 @@ import {
 import { formatCurrency, formatNumber, formatPercentNoSign, statementCurrency, targetUpsidePct } from "./formatters";
 import { buildBiasDecision, type BiasFixPayload } from "../../../shared/bias-fixes";
 import {
-  section10DecisionBasisSentence,
-  section10RiskAdjustedTarget,
-  type Section10RiskTarget,
-} from "../../../shared/section10-risk-target";
+  cardMoneyLabel,
+  riskAdjustedTarget,
+  shownCardTargetFromAnalysis,
+  type ShownCardTarget,
+} from "../../../shared/risk-adjusted-target";
 
 export type FazitSignalMetrics = {
   conservativeDCF: FCFFDCFResult;
@@ -52,9 +53,9 @@ export type FazitSignalInput = FazitSignalMetrics & {
   data: StockAnalysis;
   /**
    * Risk-Adjusted Target, den Karte 10 gerade zeigt.
-   * Fehlt er (Tests, Karte noch nicht gemountet), rechnet das Fazit dieselbe Funktion aus data.
+   * undefined: aus data rechnen (Karte noch nicht gemeldet). null: Karte ohne PT.
    */
-  section10Target?: Section10RiskTarget | null;
+  cardTarget?: ShownCardTarget | null;
 };
 
 export type FazitSignal = {
@@ -396,12 +397,20 @@ export function buildFazitSignal(input: FazitSignalInput): FazitSignal {
   }
   // CRV-Haerte-Guard: Divergenz-Hinweis additiv anhaengen, damit der
   // Rating-Downgrade auch textuell nachvollziehbar ist.
-  // Entscheidungsbasis = Karte 10, nicht der gehärtete Inverse-DCF und nicht der extrapolative DCF.
-  // Max-Entry (dcfBeiCRV3, „Abwarten bis …“) bleibt die bestehende CRV-3:1-Rechnung.
-  const cardTarget = input.section10Target
-    ?? section10RiskAdjustedTarget(data.analystPT?.median, totalExpDmg);
-  fazitSatz += ` ${section10DecisionBasisSentence(cardTarget, data.currency)}`;
-  if (bias?.modeLabel) fazitSatz += ` ${bias.modeLabel}.`;
+  // Karte 10 nur zusätzlich, und nur mit Analyst-PT. DCF-Basis, Unadjusted und
+  // „Basis: valuationBaseLabel“ bleiben. Ohne PT kein neuer Satz.
+  // Upside, CRV und Max-Entry bleiben die bestehende Rechnung.
+  const shown = input.cardTarget === undefined ? shownCardTargetFromAnalysis(data) : input.cardTarget;
+  if (shown) {
+    const ra = riskAdjustedTarget(shown.analystPt, shown.totalDamagePct, shown.price);
+    const money = (n: number) => cardMoneyLabel(n, shown.currency);
+    fazitSatz += ` Entscheidungsbasis: Risk-Adjusted Target (${money(ra.target)}) = Analyst PT (${money(shown.analystPt)}) × (1 − ${shown.totalDamagePct.toFixed(1)}% Risikoabschlag) = ${money(shown.analystPt)} × ${ra.factor.toFixed(4)}.`;
+  }
+  if (bias?.switched) {
+    fazitSatz += ` Entscheidungsbasis: ${bias.valuationBaseLabel} (${formatCurrency(bias.decisionPerShare, 2, dcfCcy)}). Unadjusted / Extrapolative: ${formatCurrency(bias.unadjustedPerShare, 2, dcfCcy)}. ${bias.modeLabel}.`;
+  } else if (bias?.modeLabel) {
+    fazitSatz += ` ${bias.modeLabel}. Basis: ${bias.valuationBaseLabel}.`;
+  }
   if (bias?.politicalGovMention) {
     fazitSatz += " Political ist hoch und Government Exposure liegt bei mindestens 25%.";
   }

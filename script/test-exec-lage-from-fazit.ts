@@ -54,12 +54,17 @@ await check("Ohne Fazit-Wert: Server-Satz bleibt (kein Erfinden)", () => {
   const h = renderToStaticMarkup(React.createElement(ExecSummaryCard, { data: { ...shel, currentPrice: NaN } }));
   assert.ok(typeof h === "string");
 });
-await check("Score-/Server-Dateien unverändert (exec-summary, attach, analyze-route, fazit-signal, bias-fixes, fazit-entry, schema)", () => {
+await check("Score-/Server-Dateien unverändert; fazit-signal nur der Karten-Satz", () => {
   // Basis: aktueller main-Stand nach #326 (c256ec9c und später), nicht die feste Vor-#326-Basis 9aff468d.
   // Gegen 9aff468d weichen nur die freigegebenen #326-Zeilen in analyze-route.ts und schema.ts ab.
+  // fazit-signal.ts ist aus dem Freeze genommen: der Fazit-Satz nennt zusätzlich den Risk-Adjusted
+  // Target der Karte 10. Upside, CRV, Max-Entry, Score und Rating bleiben. Die übrigen Dateien bleiben bytegleich.
   const mb = execSync("git merge-base HEAD origin/main").toString().trim();
   execSync(`git merge-base --is-ancestor c256ec9c4815a5041421781843aabe2bcf42889e ${mb}`);
-  execSync(`git diff --quiet ${mb} -- server/exec-summary.ts server/exec-summary-attach.ts server/analyze-route.ts client/src/lib/fazit-signal.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
+  execSync(`git diff --quiet ${mb} -- server/exec-summary.ts server/exec-summary-attach.ts server/analyze-route.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
+  const diff = execSync(`git diff ${mb} -- client/src/lib/fazit-signal.ts`).toString();
+  assert.match(diff, /riskAdjustedTarget/);
+  assert.doesNotMatch(diff, /^[+-].*(dcfBeiCRV3|const score|crvConservative|raCrvCons)\s*=/m);
 });
 console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);
