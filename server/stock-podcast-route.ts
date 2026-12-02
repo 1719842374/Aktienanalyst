@@ -24,7 +24,7 @@ import {
   resolveStockPodcastVoice,
 } from "../shared/podcast-types";
 import { buildPodcastFacts, hashPodcastFacts } from "../shared/podcast-facts";
-import { CARD_AMOUNT_MAX, parsePodcastCard } from "../shared/risk-adjusted-target";
+import { CARD_AMOUNT_MAX, CARD_CURRENCIES, parsePodcastCard } from "../shared/risk-adjusted-target";
 import { priceLabelFor } from "../shared/podcast-speak";
 import { callLLMJsonOutcome, isLLMAvailable } from "./llm-openrouter";
 import {
@@ -69,7 +69,7 @@ export const stockPodcastRequestSchema = z.object({
     analystPt: z.number().finite().gt(0).lte(CARD_AMOUNT_MAX),
     price: z.number().finite().gt(0).lte(CARD_AMOUNT_MAX),
     totalDamagePct: z.number().finite().gte(0).lte(100),
-    currency: z.string(),
+    currency: z.enum(CARD_CURRENCIES),
   }).strict().optional(),
 }).strict();
 

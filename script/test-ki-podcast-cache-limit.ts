@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DCF_CALIBRATION } from "../shared/dcf-calibration";
+import { CARD_CURRENCIES } from "../shared/risk-adjusted-target";
 import { PODCAST_DAILY_MAX } from "../shared/podcast-types";
 import { analyzeRequestSchema } from "../shared/schema";
 import { requestSkipsAnalyzeUiCache, PODCAST_ANALYZE_ISOLATE } from "../server/analyze-route";
@@ -17,7 +18,7 @@ import {
   podcastDailyTake,
   resetPodcastDailyLimit,
 } from "../server/stock-podcast-limit";
-import { handleStockPodcastScript, resetStockPodcastRouteState } from "../server/stock-podcast-route";
+import { handleStockPodcastScript, resetStockPodcastRouteState, stockPodcastRequestSchema } from "../server/stock-podcast-route";
 
 let n = 0;
 const ok = (name: string) => { n++; console.log(`  ✅ ${name}`); };
@@ -263,6 +264,35 @@ async function main() {
     assert.equal(podcastDailyCount("HUGE", noonMadridWinter), 0);
   }
   ok("1.7e308, 1e300, 1e9+1 und NaN sind 400 und verbrauchen kein Tageslimit");
+
+  for (const currency of CARD_CURRENCIES) {
+    const accepted = stockPodcastRequestSchema.safeParse({
+      ticker: "NVDA",
+      source: "pdf",
+      card: { analystPt: 10, price: 10, totalDamagePct: 1, currency },
+    });
+    assert.equal(accepted.success, true, currency);
+  }
+  let currencyCalls = 0;
+  const unknownCurrency = await handleStockPodcastScript({
+    ticker: "WHR",
+    source: "pdf",
+    card: { analystPt: 10, price: 10, totalDamagePct: 1, currency: "XYZ" },
+  }, {
+    ...deps,
+    fullAi: () => {
+      currencyCalls += 1;
+      throw new Error("fullAi");
+    },
+  });
+  assert.equal(unknownCurrency.http, 400);
+  assert.equal(unknownCurrency.body.ok, false);
+  if (!unknownCurrency.body.ok) assert.equal(unknownCurrency.body.errorCode, "BAD_REQUEST");
+  assert.equal(podcastDailyCount("WHR", noonMadridWinter), 0);
+  assert.equal(currencyCalls, 0);
+  const routeSrc = readFileSync(new URL("../server/stock-podcast-route.ts", import.meta.url), "utf8");
+  assert.match(routeSrc, /currency: z\.enum\(CARD_CURRENCIES\)/);
+  ok("Währung XYZ ist 400 ohne Lauf, die sieben Kartenwährungen bleiben gültig");
 
   const logged: string[] = [];
   const previousError = console.error;
