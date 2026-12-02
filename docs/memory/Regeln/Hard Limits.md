@@ -29,8 +29,6 @@ Die folgenden Punkte stehen in der laufenden Team-Koordination als weiterhin gel
 
 - Nicht direkt auf `main` pushen (Merges nur über die GitHub-Lane nach GO/PASS, siehe oben).
 - `researcher.ts` nicht anfassen. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
-- Keine zweite `.L`-Datenquelle. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
-- ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - Keine `.DE`-Tests/Specs. Quelle: Philip 18.11.2026 21:59.
 - AAPL statt SAP.DE. Quelle: Philip 02.12.2026 20:36 Europe/Madrid, Begründung: .DE sind weiterhin Yahoo-Ticker.
 
