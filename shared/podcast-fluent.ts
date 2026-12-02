@@ -12,7 +12,8 @@ import { DE_NOUN_LEMMAS } from "./de-nouns";
 import { EN_COMMON_WORDS } from "./en-common";
 import { countryPhrases, PODCAST_PLACEHOLDERS, type PodcastFacts, type PodcastMeasures } from "./podcast-facts";
 import { chaptersForSource } from "./podcast-script";
-import { roundedParts, speakPercent } from "./podcast-speak";
+import { cardCurrencySpeech, cardMoneyParts, cardPercentParts } from "./risk-adjusted-target";
+import { roundedParts, speakPercent, speakPercentShown, speakPriceShown, speakPriceUsd } from "./podcast-speak";
 
 export interface SpeechFact {
   id: string;
@@ -44,6 +45,19 @@ export interface SpeechSheet {
   nearTitleNames: string[];
   /** Länder und Wirtschaftsräume, als ganze Wendung. Die geschlossene Tabelle plus Pack-Orte. */
   placeNames: string[];
+  /** Gesprochene Alt-DCF-, WACC- und g-Werte. Keine Fakten, damit kein Token sie einsetzt. */
+  forbiddenValuation?: string[];
+  /** Rohwerte für die Prozentprüfung der Code-Sätze. Der Hold-out setzt das nicht. */
+  valuationCheck?: {
+    upsidePct: number;
+    analystVsPct: number;
+    target: number;
+    analystPt: number;
+    anchor: number | null;
+    price: number;
+    gapPct: number | null;
+    currency: string;
+  } | null;
 }
 
 export interface CodeLine {
@@ -216,6 +230,33 @@ function addFact(out: SpeechFact[], id: string, spoken: string | null, source: s
   out.push({ id, spoken: clean, source });
 }
 
+function rememberPhrase(out: string[], value: string | null | undefined): void {
+  const text = value?.trim() ?? "";
+  if (text.length < 4 || out.includes(text)) return;
+  out.push(text);
+}
+
+/** Gesprochene Dollarbeträge von dcfConservative und dem Exec-Summary-DCF. WACC und g nicht. */
+function forbiddenValuationPhrases(facts: PodcastFacts, language: PodcastLanguage): string[] {
+  const values = facts.values;
+  const measures = facts.measures;
+  const out: string[] = [];
+  const sig = measures?.sig ?? 3;
+  const money = measures?.suppressedMoney ?? [];
+  if (language === "de") rememberPhrase(out, values.dcf_fair);
+  else rememberPhrase(out, enMoney(measures?.fair, sig));
+  for (const amount of money) {
+    if (language === "de") {
+      rememberPhrase(out, speakPriceUsd(amount, sig));
+      rememberPhrase(out, speakPriceShown(amount));
+    } else {
+      rememberPhrase(out, enMoney(amount, sig));
+      rememberPhrase(out, enMoneyShown(amount));
+    }
+  }
+  return out;
+}
+
 function crvSentence(spoken: string | null, language: PodcastLanguage): string | null {
   if (!spoken) return null;
   if (language === "de") return `Das Chance-Risiko-Verhältnis liegt bei ${spoken}.`;
@@ -241,10 +282,7 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "gj_year", values.gj_year, "analysis.fiscalYear");
     addFact(out, "top_segment", values.top_segment, "analysis.revenueSegments");
     addFact(out, "top_segment_share", values.top_segment_share, "analysis.revenueSegments");
-    addFact(out, "dcf_fair", values.dcf_fair, "analysis.dcfConservative");
     addFact(out, "entry", values.entry, "analysis.maxEntryCrv3");
-    addFact(out, "wacc", values.wacc, "analysis.wacc");
-    addFact(out, "g_star", values.g_star, "analysis.gStar");
     addFact(out, "news_age", nakedAge(values.news_age, "de"), "analysis.newsItems");
     addFact(out, "call_date", values.call_date, "analysis.nextEarningsDate");
     addFact(out, "call_quarter", values.call_quarter, "analysis.lastReportedQuarter");
@@ -257,10 +295,7 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "gj_year", measures?.fiscalYear != null ? speakEnYear(measures.fiscalYear) : null, "analysis.fiscalYear");
     addFact(out, "top_segment", measures?.segmentName ?? null, "analysis.revenueSegments");
     addFact(out, "top_segment_share", enPercent(measures?.segmentShare), "analysis.revenueSegments");
-    addFact(out, "dcf_fair", enMoney(measures?.fair, sig), "analysis.dcfConservative");
     addFact(out, "entry", enMoney(measures?.entry, sig), "analysis.maxEntryCrv3");
-    addFact(out, "wacc", enPercent(measures?.wacc), "analysis.wacc");
-    addFact(out, "g_star", enPercent(measures?.gStar), "analysis.gStar");
     addFact(out, "news_age", measures?.newsAgeDays != null ? nakedAge(speakEnAge(measures.newsAgeDays), "en") : null, "analysis.newsItems");
     addFact(out, "call_date", measures?.callDateIso ? speakEnDate(measures.callDateIso) : null, "analysis.nextEarningsDate");
     addFact(out, "call_quarter", speakEnQuarter(measures?.callQuarterRaw ?? null), "analysis.lastReportedQuarter");
@@ -272,10 +307,25 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     const key = slot[index];
     if (!key) return;
     const pct = language === "de" ? speakPercent(row.upside) : enPercent(row.upside);
+    const pos = row.pos == null ? null : (language === "de" ? speakPercent(row.pos) : enPercent(row.pos));
     if (!pct) return;
+    if (row.riskDamage != null) {
+      const damage = language === "de" ? speakPercent(row.riskDamage) : enPercent(row.riskDamage);
+      if (!damage) return;
+      addFact(
+        out,
+        `pair_${key}`,
+        language === "de"
+          ? `${row.name} ist Katalysator mit einem Netto-Upside von ${pct} und zugleich Top-Risiko mit erwartetem Schaden von ${damage}`
+          : `${row.name} is a catalyst with net upside of ${pct} and at the same time a top risk with expected damage of ${damage}`,
+        "analysis.catalysts+analysis.risks",
+      );
+      return;
+    }
     const prefix = pairPrefix(language, index === 0);
     const title = speakableTitle(row.name, language, pendingTitles, `pair_${key}`, prefix);
-    addFact(out, `pair_${key}`, `${title ?? prefix} ${pairTail(language, pct)}`, "analysis.catalysts");
+    const tail = pairTail(language, pct, pos);
+    addFact(out, `pair_${key}`, `${title ?? prefix} ${tail}`, "analysis.catalysts");
   });
   if (!ranked.length) {
     (measures?.catalystNames ?? facts.upsideNames).slice(0, 3).forEach((name, index) => {
@@ -286,14 +336,26 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
       addFact(out, `pair_${key}`, title ?? prefix, "analysis.catalysts");
     });
   }
-  (measures?.riskNames ?? facts.riskNames).slice(0, 3).forEach((name, index) => {
+  const collided = (measures?.upsides ?? []).filter(row => row.riskDamage != null);
+  const riskRows = (measures?.riskRows?.length
+    ? measures.riskRows
+    : (measures?.riskNames ?? facts.riskNames).slice(0, 3).map(name => ({ name, ew: null, impact: null, expectedDamage: null })))
+    .filter(row => !collided.some(item => sameFoldedName(item.name, row.name)));
+  riskRows.slice(0, 3).forEach((row, index) => {
     const key = slot[index];
     if (!key) return;
     const prefix = riskPrefix(language, index);
-    const title = speakableTitle(name, language, pendingTitles, `risk_${key}`, prefix);
-    if (title) addFact(out, `risk_${key}`, title, "analysis.risks");
-    else if (pendingTitles.some(item => item.factId === `risk_${key}`)) addFact(out, `risk_${key}`, prefix, "analysis.risks");
+    const title = speakableTitle(row.name, language, pendingTitles, `risk_${key}`, prefix);
+    const metrics = riskMetricTail(language, row);
+    const head = title ?? (pendingTitles.some(item => item.factId === `risk_${key}`) ? prefix : null);
+    if (!head) return;
+    addFact(out, `risk_${key}`, metrics ? `${head}, ${metrics}` : head, "analysis.risks");
   });
+  addValuationFacts(out, measures, language);
+  addRegionFacts(out, measures, language);
+  addChinaFact(out, measures, language);
+  const logic = logicFact(facts, language);
+  if (logic) out.push(logic);
   const segmentPrefix = language === "de" ? "das größte Segment" : "the largest segment";
   const segmentName = measures?.segmentName ?? values.top_segment;
   if (segmentName) {
@@ -308,6 +370,18 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
   if (crv) codeLines.push({ chapterId: "dcf", spoken: crv });
   const thesis = thesisFact(facts, language);
   if (thesis) codeLines.push({ chapterId: "these", spoken: thesis.spoken });
+  else if (language === "en" && facts.thesisText && DE_LEAK.test(facts.thesisText)) {
+    pendingTitles.push({ factId: "thesis_en", raw: facts.thesisText, prefix: "the verified thesis" });
+  }
+  if (logic) codeLines.push({ chapterId: "these", spoken: logic.spoken });
+  for (const id of ["regions", "asia"]) {
+    const line = out.find(fact => fact.id === id);
+    if (line) codeLines.push({ chapterId: "these", spoken: line.spoken });
+  }
+  for (const line of valuationCodeLines(measures, language)) {
+    codeLines.push({ chapterId: "inversion", spoken: line });
+  }
+  const valuation = measures?.valuation;
   return {
     language,
     facts: out,
@@ -316,6 +390,19 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     codeLines,
     ...collectPackNames(facts),
     placeNames: mergePlaceNames(facts.placeNames),
+    forbiddenValuation: forbiddenValuationPhrases(facts, language),
+    valuationCheck: valuation
+      ? {
+        upsidePct: valuation.upsideVsPricePct,
+        analystVsPct: valuation.analystVsPricePct,
+        target: valuation.target,
+        analystPt: valuation.analystPt,
+        anchor: valuation.invertedPerShare,
+        price: valuation.priceUsd,
+        gapPct: valuation.invertedVsPtPct,
+        currency: valuation.currency,
+      }
+      : null,
   };
 }
 
@@ -417,9 +504,171 @@ function riskPrefix(language: PodcastLanguage, index: number): string {
   return index === 0 ? "a verified risk" : index === 1 ? "a second verified risk" : "a third verified risk";
 }
 
-function pairTail(language: PodcastLanguage, pct: string): string {
-  if (language === "de") return `mit einem Potenzial von ${pct}`;
-  return `with a potential of ${pct}`;
+function pairTail(language: PodcastLanguage, pct: string, pos: string | null): string {
+  if (language === "de") {
+    return pos ? `mit einer Chance von ${pos} und einem Potenzial von ${pct}` : `mit einem Potenzial von ${pct}`;
+  }
+  return pos ? `with a chance of ${pos} and a potential of ${pct}` : `with a potential of ${pct}`;
+}
+
+function percentWords(language: PodcastLanguage, value: number | null): string | null {
+  if (value == null) return null;
+  return language === "de" ? speakPercent(value) : enPercent(value);
+}
+
+function percentShownWords(language: PodcastLanguage, value: number | null): string | null {
+  if (value == null) return null;
+  const abs = Math.abs(value);
+  return language === "de" ? speakPercentShown(abs) : enPercentShown(abs);
+}
+
+function riskMetricTail(language: PodcastLanguage, row: { ew: number | null; impact: number | null; expectedDamage: number | null }): string {
+  const bits: string[] = [];
+  const ew = percentWords(language, row.ew);
+  const impact = percentWords(language, row.impact);
+  const damage = percentWords(language, row.expectedDamage);
+  if (language === "de") {
+    if (ew) bits.push(`Eintrittswahrscheinlichkeit ${ew}`);
+    if (impact) bits.push(`Wirkung ${impact}`);
+    if (damage) bits.push(`erwarteter Schaden ${damage}`);
+  } else {
+    if (ew) bits.push(`probability ${ew}`);
+    if (impact) bits.push(`impact ${impact}`);
+    if (damage) bits.push(`expected damage ${damage}`);
+  }
+  return bits.join(", ");
+}
+
+function shownMoney(language: PodcastLanguage, value: number | null, currency = "USD"): string | null {
+  if (value == null) return null;
+  return language === "de" ? speakPriceShown(value, currency) : enMoneyShown(value, currency);
+}
+
+function enMoneyShown(n: number, currency = "USD"): string | null {
+  const parts = cardMoneyParts(n);
+  if (!parts) return null;
+  const head = speakEnInt(parts.int);
+  if (!head) return null;
+  const body = `${head} point ${ONES[Math.floor(parts.cents / 10)]} ${ONES[parts.cents % 10]}`;
+  const words = parts.negative ? `negative ${body}` : body;
+  const one = parts.int === 1 && parts.cents === 0;
+  const unit = cardCurrencySpeech(currency, "en", one) ?? (one ? "dollar" : "dollars");
+  return `${words} ${unit}`;
+}
+
+function enPercentShown(n: number): string | null {
+  const parts = cardPercentParts(Math.abs(n));
+  if (!parts) return null;
+  const head = speakEnInt(parts.whole);
+  if (!head) return null;
+  const body = parts.tenth === 0 ? head : `${head} point ${ONES[parts.tenth]}`;
+  return `${body} percent`;
+}
+
+function sameFoldedName(left: string, right: string): boolean {
+  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9äöüß]+/gi, " ").replace(/\s+/g, " ").trim();
+  const a = fold(left);
+  const b = fold(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.length >= 12 && b.length >= 12 && (a.includes(b) || b.includes(a));
+}
+
+function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefined, language: PodcastLanguage): void {
+  const valuation = measures?.valuation;
+  if (!valuation) return;
+  const source = "analysis.analystPT+analysis.risks";
+  const currency = valuation.currency;
+  addFact(out, "ra_pt", shownMoney(language, valuation.analystPt, currency), `${source}.median`);
+  addFact(out, "ra_pt_vs", percentShownWords(language, Math.abs(valuation.analystVsPricePct)), "section10.analystPt.vsPrice");
+  addFact(out, "ra_target", shownMoney(language, valuation.target, currency), "section10.riskAdjustedTarget");
+  addFact(out, "ra_upside", percentShownWords(language, Math.abs(valuation.upsideVsPricePct)), "section10.riskAdjustedTarget.vsPrice");
+}
+
+function valuationCodeLines(measures: PodcastMeasures | undefined, language: PodcastLanguage): string[] {
+  const valuation = measures?.valuation;
+  if (!valuation) return [];
+  const target = shownMoney(language, valuation.target, valuation.currency);
+  const pt = shownMoney(language, valuation.analystPt, valuation.currency);
+  const up = percentShownWords(language, Math.abs(valuation.upsideVsPricePct));
+  const ptVs = percentShownWords(language, Math.abs(valuation.analystVsPricePct));
+  if (!target || !pt || !up || !ptVs) return [];
+  const de = language === "de";
+  const targetBelow = valuation.upsideVsPricePct < 0;
+  const ptBelow = valuation.analystVsPricePct < 0;
+  const lines = [
+    de
+      ? `Der risikoadjustierte Zielkurs ist der wahrscheinlichste Wert und liegt bei ${target}, das sind ${up} ${targetBelow ? "unter" : "über"} dem aktuellen Kurs.`
+      : `The risk-adjusted target is the most likely value and stands at ${target}, which is ${up} ${targetBelow ? "below" : "above"} the current price.`,
+    de
+      ? `Der Analysten-Zielkurs im Median liegt bei ${pt}, das sind ${ptVs} ${ptBelow ? "unter" : "über"} dem aktuellen Kurs.`
+      : `The median analyst target stands at ${pt}, which is ${ptVs} ${ptBelow ? "below" : "above"} the current price.`,
+  ];
+  return lines;
+}
+
+function listSpoken(language: PodcastLanguage, items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  const head = items.slice(0, -1).join(", ");
+  const tail = items[items.length - 1] ?? "";
+  return language === "de" ? `${head} und ${tail}` : `${head} and ${tail}`;
+}
+
+function addRegionFacts(out: SpeechFact[], measures: PodcastMeasures | undefined, language: PodcastLanguage): void {
+  const regions = measures?.regions;
+  if (!regions?.length) return;
+  const de = language === "de";
+  const parts = regions.map(row => {
+    const pct = percentWords(language, row.percentage);
+    if (!pct) return null;
+    return de ? `${row.name} mit ${pct}` : `${row.name} at ${pct}`;
+  }).filter((item): item is string => !!item);
+  if (parts.length !== regions.length) return;
+  addFact(
+    out,
+    "regions",
+    de
+      ? `Die Umsatzregionen nennen ${listSpoken(language, parts)}.`
+      : `The revenue regions are ${listSpoken(language, parts)}.`,
+    "analysis.geoSegments",
+  );
+  const asia = measures?.asiaShare;
+  if (!asia) return;
+  const asiaPct = percentWords(language, asia.percentage);
+  if (!asiaPct) return;
+  const members = listSpoken(language, asia.members);
+  const origin = asia.source && asia.source !== "Umsatzregionen" ? asia.source : "";
+  addFact(
+    out,
+    "asia",
+    de
+      ? `Die Summe Asien aus ${members} liegt bei ${asiaPct} und die Quelle Umsatzregionen${origin ? `, Herkunft ${origin}` : ""} bleibt genannt.`
+      : `The Asia total from ${members} stands at ${asiaPct} and the source is the geographic segments${origin ? `, origin ${origin}` : ""}.`,
+    "analysis.geoSegments",
+  );
+}
+
+function addChinaFact(out: SpeechFact[], measures: PodcastMeasures | undefined, language: PodcastLanguage): void {
+  const china = measures?.chinaGeo;
+  if (!china) return;
+  const de = language === "de";
+  const spoken = china.kind === "china"
+    ? (de ? "Das China-Exposure-Risiko bleibt der genannte Gegenwind" : "The China exposure risk stays the verified headwind")
+    : china.kind === "taiwan"
+      ? (de ? "Das Taiwan-Risiko bleibt der genannte Gegenwind" : "The Taiwan risk stays the verified headwind")
+      : (de ? "Das Geopolitik-Risiko bleibt der genannte Gegenwind" : "The geopolitics risk stays the verified headwind");
+  addFact(out, "china_geo", spoken, china.source);
+}
+
+function logicFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact | null {
+  const text = facts.measures?.catalystLogic?.trim() ?? "";
+  if (!text || /\d/.test(text)) return null;
+  const spoken = /[.!?]$/.test(text) ? text : `${text}.`;
+  if (spoken.split(/\s+/).filter(Boolean).length < 8) return null;
+  if (!verbsOk(spoken, language)) return null;
+  if (language === "de" && !DE_MARKER.test(spoken)) return null;
+  if (language === "en" && DE_LEAK.test(spoken)) return null;
+  return { id: "logic", spoken, source: "analysis.catalystReasoning.whyInteresting" };
 }
 
 function speakableTitle(
@@ -468,7 +717,9 @@ function looksGermanTitle(title: string): boolean {
 }
 
 function thesisFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact | null {
-  const text = facts.thesisText?.trim() ?? "";
+  const english = facts.measures?.thesisEn?.trim() ?? "";
+  const german = facts.thesisText?.trim() ?? "";
+  const text = language === "en" && english ? english : german;
   if (!text || /\d/.test(text)) return null;
   const spoken = /[.!?]$/.test(text) ? text : `${text}.`;
   const words = spoken.split(/\s+/).filter(Boolean);
@@ -476,17 +727,17 @@ function thesisFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact 
   if (!verbsOk(spoken, language)) return null;
   if (language === "de" && !DE_MARKER.test(spoken)) return null;
   if (language === "en" && DE_LEAK.test(spoken)) return null;
-  return { id: "thesis", spoken, source: "analysis.growthThesis" };
+  return { id: "thesis", spoken, source: language === "en" && english ? "analysis.growthThesisEn" : "analysis.growthThesis" };
 }
 
 const CHAPTER_FACT_IDS: Record<string, string[]> = {
   einstieg: ["company", "price", "as_of"],
   zusammenfassung: ["company", "ampel"],
-  these: ["thesis"],
   umsatz: ["fy_yoy", "gj_year", "top_segment", "top_segment_share"],
-  dcf: ["dcf_fair", "entry", "wacc", "g_star"],
-  s17: ["pair_a", "pair_b", "pair_c"],
-  inversion: ["entry", "risk_a", "risk_b", "risk_c"],
+  dcf: ["entry"],
+  s17: ["pair_a", "pair_b", "pair_c", "china_geo"],
+  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs"],
+  these: ["thesis", "logic", "regions", "asia"],
   earnings: ["call_quarter", "call_date"],
   news: ["news_age"],
   "news-llm": ["news_age"],
@@ -1324,12 +1575,228 @@ export function applyFactTokens(text: string, facts: SpeechFact[]): string {
   return text.replace(TOKEN_RE, (all, id: string) => facts.find(fact => fact.id === id)?.spoken ?? all);
 }
 
+const FORBIDDEN_VALUATION_TOKEN = /\[\[(?:dcf_fair|wacc|g_star)\]\]|\{(?:dcf_fair|wacc|g_star)\}/;
+
+const EN_NUMBER_WORD = new Set([
+  ...ONES,
+  ...TENS.filter(Boolean),
+  "hundred", "thousand", "million", "billion", "trillion", "point", "negative",
+]);
+const NUMBER_CONNECTOR = new Set(["and", "und", "point", "komma", "negative", "minus"]);
+const NUMBER_UNIT = new Set(["dollar", "dollars", "euro", "euros", "pfund", "pound", "pounds", "pence", "yen", "franken", "franc", "francs", "percent", "prozent"]);
+const DE_NUMBER_STEM = /^(?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|und|million|millionen|milliarde|milliarden|billion|billionen)+$/;
+
+function plainWord(raw: string): string {
+  return raw.toLowerCase().replace(/^[^a-zäöüß0-9]+|[^a-zäöüß0-9]+$/gi, "");
+}
+
+const DE_ATOM = new Set([
+  "null", "ein", "eins", "eine", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+  "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn",
+  "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig",
+  "hundert", "tausend", "million", "millionen", "milliarde", "milliarden", "minus",
+]);
+
+function isDeNumberWord(word: string): boolean {
+  if (DE_ATOM.has(word)) return true;
+  if (word === "und" || word === "komma") return false;
+  return DE_NUMBER_STEM.test(word) && /(?:hundert|tausend|und|million|milliard)/.test(word);
+}
+
+function isNumberToken(word: string): boolean {
+  return EN_NUMBER_WORD.has(word) || NUMBER_CONNECTOR.has(word) || isDeNumberWord(word);
+}
+
+/** Längste gesprochene Zahl bis zur Einheit. Ein längerer Betrag ist nicht derselbe Wert. */
+function numberPhrases(spoken: string): string[] {
+  const words = spoken.split(/\s+/).map(plainWord).filter(Boolean);
+  const phrases: string[] = [];
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index] ?? "";
+    if (!isNumberToken(word) || (NUMBER_CONNECTOR.has(word) && word !== "minus" && word !== "negative")) {
+      index += 1;
+      continue;
+    }
+    const parts = [word];
+    index += 1;
+    while (index < words.length) {
+      const next = words[index] ?? "";
+      if (NUMBER_UNIT.has(next)) {
+        parts.push(next);
+        index += 1;
+        break;
+      }
+      if (!isNumberToken(next)) break;
+      parts.push(next);
+      index += 1;
+    }
+    phrases.push(parts.join(" "));
+  }
+  return phrases;
+}
+
+function boundedPhrase(spoken: string, phrase: string): boolean {
+  const target = phrase.toLowerCase().replace(/\s+/g, " ").trim();
+  return numberPhrases(spoken).some(item => item === target);
+}
+
+function rateLabel(sentence: string): string | null {
+  const named = sentence.match(/\b(?:WACC|Kapitalkosten|Kapitalkostensatz|Wachstumsrate|eingepreist|cost of capital|discount rate|priced in)\b/i);
+  if (named?.[0]) return named[0];
+  const bent = sentence.match(/\bewige[nrs]?\s+Wachstum\b/i);
+  if (bent?.[0]) return bent[0];
+  if (/\b(?:terminal|perpetual|implied)\b/i.test(sentence) && /\bgrowth(?:\s+rate)?\b/i.test(sentence)) return "growth";
+  return null;
+}
+const ANCHOR_SENTENCE = /\bAbwärtsanker\b|invertierte[rn]?\s+DCF|\bdownside anchor\b|\binverted DCF\b/i;
+
+function tokenBesidePlaceholder(spoken: string): string | null {
+  for (const sentence of podcastSentences(spoken).length ? podcastSentences(spoken) : [spoken]) {
+    if (!/\btoken\b/i.test(sentence)) continue;
+    if (/\[\[|\{\{/.test(sentence) || /\b[A-Za-z0-9]+_[A-Za-z0-9_]+\b/.test(sentence)) return "token";
+  }
+  return null;
+}
+
+function rateLabelWithNumber(spoken: string): string | null {
+  for (const sentence of podcastSentences(spoken)) {
+    const label = rateLabel(sentence);
+    if (!label) continue;
+    if (/\d|\b(?:Prozent|percent|Dollar|dollars?)\b/i.test(sentence)) return label;
+  }
+  return null;
+}
+
+function forbiddenValuationHit(raw: string, spoken: string, sheet: SpeechSheet): string | null {
+  const token = raw.match(FORBIDDEN_VALUATION_TOKEN)?.[0] ?? spoken.match(FORBIDDEN_VALUATION_TOKEN)?.[0];
+  if (token) return token;
+  if (ANCHOR_SENTENCE.test(spoken)) return "anchor";
+  for (const phrase of sheet.forbiddenValuation ?? []) {
+    if (phrase && boundedPhrase(spoken, phrase)) return phrase;
+  }
+  return rateLabelWithNumber(spoken);
+}
+
+function mislabeledAnalystTarget(spoken: string, sheet: SpeechSheet): string | null {
+  const check = sheet.valuationCheck;
+  if (!check) return null;
+  const target = shownFor(sheet, check.target);
+  const pt = shownFor(sheet, check.analystPt);
+  if (!target || !pt || target === pt) return null;
+  const wanted = target.toLowerCase().replace(/\s+/g, " ").trim();
+  for (const sentence of podcastSentences(spoken)) {
+    if (!/\banalyst price target\b|\bAnalystenziel\b/i.test(sentence)) continue;
+    if (numberPhrases(sentence).some(item => item === wanted)) return "label";
+  }
+  return null;
+}
+
 const DOUBLED_PREP = /\b(auf den auf den|für den für den|für den auf den|auf den für den|vom auf den|vom für den|von vor|von von|seit von|as of as of|for for|from from)\b/i;
 
 const SLOT_UNIT = /\[\[(price|dcf_fair|entry|fy_yoy|wacc|g_star|top_segment_share|fcf_margin|pair_[abc])\]\]\s+(Dollar|Prozent|Euro|dollars|percent|dollar)\b/i;
 const ARTICLE_SLOT = /\b(ein|eine|einem|einen|one|a|an)\s+\[\[(fy_yoy|wacc|g_star|top_segment_share|fcf_margin|pair_[abc])\]\]/i;
 const DOUBLED_UNIT = /\b(Dollar|Prozent|Euro|dollars|percent)\s+\1\b/i;
 const DATE_ARTICLE = /\b(?:Der|Die|Das|Den|The)\s+\[\[(?:as_of|call_date)\]\]/;
+const LOCKED_FACT = /^(?:ra_|inv_|china_geo$|regions$|asia$|logic$)/;
+
+function foreignChapterToken(chapterId: string, raw: string, sheet: SpeechSheet): string | null {
+  const allowed = new Set(CHAPTER_FACT_IDS[chapterId] ?? []);
+  const re = /\[\[([a-z0-9_]+)\]\]/g;
+  let match: RegExpExecArray | null = re.exec(raw);
+  while (match) {
+    const id = match[1] ?? "";
+    if (LOCKED_FACT.test(id) && sheet.facts.some(fact => fact.id === id) && !allowed.has(id)) return id;
+    match = re.exec(raw);
+  }
+  return null;
+}
+
+function foreignChapterPhrase(chapterId: string, spoken: string, sheet: SpeechSheet): string | null {
+  const allowed = new Set(CHAPTER_FACT_IDS[chapterId] ?? []);
+  for (const fact of sheet.facts) {
+    if (!LOCKED_FACT.test(fact.id) || allowed.has(fact.id) || fact.spoken.length < 10) continue;
+    if (spoken.includes(fact.spoken)) return fact.id;
+  }
+  return null;
+}
+
+const ANCHOR_FACT = /^(?:ra_|inv_|china_geo$|logic$|regions$|asia$)/;
+
+function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): string | null {
+  const sequences: Record<string, string[]> = {
+    inversion: ["ra_target", "ra_upside", "ra_pt", "ra_pt_vs"],
+    s17: ["china_geo"],
+    these: ["logic", "regions", "asia"],
+  };
+  const ids = sequences[chapterId];
+  if (!ids) return null;
+  let last = -1;
+  for (const id of ids) {
+    const fact = facts.find(item => item.id === id);
+    if (!fact) continue;
+    const at = spoken.indexOf(fact.spoken);
+    if (at < 0) continue;
+    if (at < last) return id;
+    last = at;
+  }
+  return null;
+}
+
+function shownFor(sheet: SpeechSheet, value: number): string | null {
+  const currency = sheet.valuationCheck?.currency ?? "USD";
+  return sheet.language === "de" ? speakPriceShown(value, currency) : enMoneyShown(value, currency);
+}
+
+function percentFor(sheet: SpeechSheet, value: number): string | null {
+  return percentShownWords(sheet.language, Math.abs(value));
+}
+
+function valuationPercentMismatch(chapterId: string, sheet: SpeechSheet): string | null {
+  if (chapterId !== "inversion" || !sheet.valuationCheck) return null;
+  const check = sheet.valuationCheck;
+  const lines = sheet.codeLines.filter(line => line.chapterId === "inversion").map(line => line.spoken).join(" ");
+  if (!lines) return "upside";
+  const target = shownFor(sheet, check.target);
+  const pt = shownFor(sheet, check.analystPt);
+  const up = percentFor(sheet, check.upsidePct);
+  const ptVs = percentFor(sheet, check.analystVsPct);
+  if (!target || !pt || !up || !ptVs) return "upside";
+  if (!lines.includes(target) || !lines.includes(up)) return "upside";
+  if (!lines.includes(pt) || !lines.includes(ptVs)) return "pt";
+  if (lines.indexOf(target) > lines.indexOf(pt)) return "upside";
+  const below = check.upsidePct < 0;
+  const ptBelow = check.analystVsPct < 0;
+  if (sheet.language === "de") {
+    if (below && !lines.includes("unter dem aktuellen Kurs")) return "upside";
+    if (!below && !lines.includes("über dem aktuellen Kurs")) return "upside";
+    if (ptBelow && !lines.includes("unter dem aktuellen Kurs")) return "pt";
+    if (!ptBelow && !lines.includes("über dem aktuellen Kurs")) return "pt";
+  } else {
+    if (below && !/\bbelow the current price\b/.test(lines)) return "upside";
+    if (!below && !/\babove the current price\b/.test(lines)) return "upside";
+    if (ptBelow && !/\bbelow the current price\b/.test(lines)) return "pt";
+    if (!ptBelow && !/\babove the current price\b/.test(lines)) return "pt";
+  }
+  if (ANCHOR_SENTENCE.test(lines)) return "anchor";
+  const bare = sheet.codeLines.some(line =>
+    line.chapterId === "inversion"
+    && (line.spoken === "Der Markt preist sehr starkes Wachstum ein." || line.spoken === "The market prices in very strong growth."));
+  if (bare) return "gap";
+  return null;
+}
+
+function missingAnchor(chapterId: string, spoken: string, sheet: SpeechSheet): string | null {
+  if (chapterId !== "inversion") return null;
+  const extra = sheet.codeLines.filter(line => line.chapterId === "inversion").map(line => line.spoken).join(" ");
+  const covered = `${spoken} ${extra}`;
+  for (const id of ["ra_upside"]) {
+    const fact = sheet.facts.find(item => item.id === id);
+    if (!fact) continue;
+    if (!covered.includes(fact.spoken)) return id;
+  }
+  return null;
+}
 
 export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet, entities?: string[] | null, none = false): ChapterVerdict {
   const facts = factsForChapter(sheet, chapterId);
@@ -1344,9 +1811,16 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   const digit = spoken ? strayDigit(spoken, sheet) : null;
   if (digit) note("digit", digit);
   if (/\[\[[a-z0-9_]+\]\]s\b/i.test(raw)) note("token", "genitive");
-  if (/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}/.test(spoken) || BARE_PLACEHOLDER.test(spoken)) {
-    note("placeholder", spoken.match(/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}/)?.[0] ?? "placeholder");
+  const placeholder = spoken.match(/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}|\{\{[^}]*\}\}/)
+    ?? spoken.match(/\bAlterstoken\b/)
+    ?? tokenBesidePlaceholder(spoken);
+  if (placeholder || BARE_PLACEHOLDER.test(spoken)) {
+    note("placeholder", placeholder?.[0] ?? "placeholder");
   }
+  const forbidden = forbiddenValuationHit(raw, spoken, sheet);
+  if (forbidden) note("forbidden_valuation", forbidden);
+  const label = mislabeledAnalystTarget(spoken, sheet);
+  if (label) note("label", label);
   if (/\bn\/a\b|\bn\.a\.\b/i.test(spoken)) note("na", "n/a");
   if (/\blieg(?:t|en)\s+nicht\s+vor\b/i.test(spoken)) note("absent", "liegt nicht vor");
   if (/\bYTD\b|seit Jahresbeginn/i.test(spoken)) note("ytd", "YTD");
@@ -1354,6 +1828,16 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   const unit = raw.match(SLOT_UNIT)?.[2] ?? raw.match(ARTICLE_SLOT)?.[1] ?? spoken.match(DOUBLED_UNIT)?.[1] ?? (DATE_ARTICLE.test(raw) ? "Datum" : null);
   if (unit) note("unit", unit);
   if (spoken && !languageOk(spoken, sheet.language, facts)) note("language", sheet.language);
+  const foreignToken = foreignChapterToken(chapterId, raw, sheet);
+  if (foreignToken) note("chapter", foreignToken);
+  const foreignPhrase = foreignChapterPhrase(chapterId, spoken, sheet);
+  if (foreignPhrase) note("chapter", foreignPhrase);
+  const order = anchorOrder(chapterId, spoken, facts);
+  if (order) note("order", order);
+  const absentAnchor = missingAnchor(chapterId, spoken, sheet);
+  if (absentAnchor) note("missing_anchor", absentAnchor);
+  const percent = valuationPercentMismatch(chapterId, sheet);
+  if (percent) note("number", percent);
   const prep = spoken.match(DOUBLED_PREP);
   if (prep?.[0]) note("prep", prep[0].toLowerCase());
   const company = spoken ? companyLexiconHit(spoken, sheet) : null;
@@ -1410,6 +1894,7 @@ function newsAgeSentenceEn(age: string): string {
 
 function hostedName(spoken: string, de: boolean): string {
   if (/^(der|die|das|ein|eine|the|a|an|another)\b/i.test(spoken)) return spoken;
+  if (/\bist Katalysator\b/i.test(spoken) || /\bis a catalyst\b/i.test(spoken)) return spoken;
   if (/\b(Katalysator|catalyst)\b/i.test(spoken)) return spoken;
   return de ? `der Katalysator ${spoken}` : `the catalyst ${spoken}`;
 }
@@ -1449,15 +1934,16 @@ export function fallbackParagraph(chapterId: string, sheet: SpeechSheet): string
         : `${named ? `The largest segment ${segment}` : "The largest segment"} accounts for ${share}`);
     }
   } else if (chapterId === "dcf") {
-    const fair = take("dcf_fair");
     const entry = take("entry");
-    if (fair) parts.push(de ? `Der faire Wert liegt bei ${fair} und stammt aus der belegten Bewertung` : `The fair value stands at ${fair} and comes from the verified valuation`);
-    if (entry) parts.push(de ? `Der rechnerische Einstieg liegt bei ${entry}` : `The calculated entry stands at ${entry}`);
+    if (entry) parts.push(de ? `Der rechnerische Einstieg liegt bei ${entry} und bleibt die vorsichtige Gegenseite der Aktie` : `The calculated entry stands at ${entry} and stays the cautious side of the stock`);
   } else if (chapterId === "s17") {
     const first = take("pair_a");
     const second = take("pair_b");
-    if (first) parts.push(de ? `An der Spitze steht ${hostedName(first, true)}` : `At the top stands ${hostedName(first, false)}`);
-    if (second) parts.push(de ? `Danach folgt ${hostedName(second, true)}` : `After that comes ${hostedName(second, false)}`);
+    const combined = (line: string) => /\bist Katalysator\b/i.test(line) || /\bis a catalyst\b/i.test(line);
+    if (first) parts.push(combined(first) ? first : (de ? `An der Spitze steht ${hostedName(first, true)}` : `At the top stands ${hostedName(first, false)}`));
+    if (second) parts.push(combined(second) ? second : (de ? `Danach folgt ${hostedName(second, true)}` : `After that comes ${hostedName(second, false)}`));
+    const china = take("china_geo");
+    if (china) parts.push(china);
   } else if (chapterId === "inversion") {
     const risks = ["risk_a", "risk_b", "risk_c"].map(take).filter((name): name is string => !!name);
     const entry = take("entry");
@@ -1490,10 +1976,11 @@ export function fallbackParagraph(chapterId: string, sheet: SpeechSheet): string
 
 function appendCodeLines(text: string, sheet: SpeechSheet, chapterId: string): string {
   let out = text.trim();
-  for (const line of sheet.codeLines) {
-    if (line.chapterId !== chapterId || out.includes(line.spoken)) continue;
-    out = `${out} ${line.spoken}`.trim();
+  const lines = sheet.codeLines.filter(line => line.chapterId === chapterId && !out.includes(line.spoken));
+  if (chapterId === "inversion") {
+    return `${lines.map(line => line.spoken).join(" ")} ${out}`.replace(/\s+/g, " ").trim();
   }
+  for (const line of lines) out = `${out} ${line.spoken}`.trim();
   return out.replace(/\s+/g, " ").trim();
 }
 
@@ -1546,6 +2033,14 @@ export function titleTranslationOk(raw: string, translated: string, language: Po
 export function applyTitleMap(sheet: SpeechSheet, rows: Array<{ raw: string; text: string }>): void {
   for (const pending of sheet.pendingTitles) {
     const row = rows.find(item => item.raw === pending.raw);
+    if (pending.factId === "thesis_en" && row) {
+      const spoken = /[.!?]$/.test(row.text.trim()) ? row.text.trim() : `${row.text.trim()}.`;
+      if (/\d/.test(spoken) || DE_LEAK.test(spoken) || !verbsOk(spoken, "en")) continue;
+      const existing = sheet.codeLines.find(line => line.chapterId === "these" && line.spoken.startsWith(pending.prefix));
+      if (existing) existing.spoken = spoken;
+      else sheet.codeLines.push({ chapterId: "these", spoken });
+      continue;
+    }
     if (!row || !titleTranslationOk(pending.raw, row.text, sheet.language)) continue;
     const fact = sheet.facts.find(item => item.id === pending.factId);
     if (!fact || !fact.spoken.startsWith(pending.prefix)) continue;
@@ -1583,8 +2078,8 @@ export function fluentPrompt(
     ? redo.map(row => `${row.id}: ${(row.notes && row.notes.length ? row.notes : row.reasons).join("; ")}`).join("\n")
     : "";
   const systemPrompt = sheet.language === "en"
-    ? "You write one connected paragraph per chapter, in whole sentences, the way a host speaks. Leave every [[id]] token unchanged. Do not add an s after a token. The company is only [[company]]. A peer is only [[peer_a]], [[peer_b]] or [[peer_c]], written as of [[peer_a]] or the stock of [[peer_a]]. Do not invent a number, a name, or a date. No lists, no one-word sentence, no sentence under four words. If a fact is absent, do not mention it. Do not say that something is missing. Reply as JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities lists every proper name in that paragraph. An empty list is valid only together with none true, and only when the paragraph has no proper name. titles translates each catalyst and risk title into English. Proper names stay."
-    : "Du schreibst je Kapitel einen zusammenhängenden Absatz aus ganzen Sätzen, wie ein Moderator. Du lässt jedes Token [[id]] unverändert. Du hängst kein s an ein Token. Die eigene Firma nur als [[company]]. Eine Vergleichsfirma nur als [[peer_a]], [[peer_b]] oder [[peer_c]], in der Form von [[peer_a]] oder die Aktie von [[peer_a]]. Du erfindest keine Zahl, keinen Namen und kein Datum. Keine Aufzählung, kein Ein-Wort-Satz, kein Satz unter vier Wörtern. Was nicht als Fakt dasteht, erwähnst du nicht. Du sagst nicht, dass etwas fehlt. Antworte als JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities nennt alle Eigennamen im Absatz. Eine leere Liste gilt nur zusammen mit none true, und nur wenn kein Eigenname vorkommt.";
+    ? "You write one connected paragraph per chapter, in whole sentences, the way a host speaks. Leave every [[id]] token unchanged. Do not add an s after a token. The company is only [[company]]. A peer is only [[peer_a]], [[peer_b]] or [[peer_c]], written as of [[peer_a]] or the stock of [[peer_a]]. Do not invent a number, a name, or a date. No lists, no one-word sentence, no sentence under four words. If a fact is absent, do not mention it. Do not say that something is missing. A token belongs only to its chapter. A name is either a catalyst or a risk. Reply as JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities lists every proper name in that paragraph. An empty list is valid only together with none true, and only when the paragraph has no proper name. titles translates each catalyst and risk title into English. Proper names stay."
+    : "Du schreibst je Kapitel einen zusammenhängenden Absatz aus ganzen Sätzen, wie ein Moderator. Du lässt jedes Token [[id]] unverändert. Du hängst kein s an ein Token. Die eigene Firma nur als [[company]]. Eine Vergleichsfirma nur als [[peer_a]], [[peer_b]] oder [[peer_c]], in der Form von [[peer_a]] oder die Aktie von [[peer_a]]. Du erfindest keine Zahl, keinen Namen und kein Datum. Keine Aufzählung, kein Ein-Wort-Satz, kein Satz unter vier Wörtern. Was nicht als Fakt dasteht, erwähnst du nicht. Du sagst nicht, dass etwas fehlt. Ein Token gehört nur zu seinem Kapitel. Ein Name ist entweder Katalysator oder Risiko. Antworte als JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities nennt alle Eigennamen im Absatz. Eine leere Liste gilt nur zusammen mit none true, und nur wenn kein Eigenname vorkommt.";
   const titleBlock = sheet.language === "en" && sheet.pendingTitles.length
     ? `TITEL\n${sheet.pendingTitles.map(item => item.raw).join("\n")}`
     : "";
@@ -1600,8 +2095,8 @@ export function fluentPrompt(
     wanted.map(def => def.id).join(", "),
     redoLine ? `NEU SCHREIBEN\n${redoLine}` : "",
     sheet.language === "en"
-      ? "Use each token once, as a fixed phrase. Do not repeat dollars, percent, or an article in front of a token. Do not write the company or a peer as bare words. Use of [[peer_a]] or the stock of [[peer_a]]. Date tokens are the bare phrase. You choose as of, for, or from. For today or yesterday say from the age token. For a duration say the report is that many days old. Do not put ago before the age token."
-      : "Setze jedes Token einmal als feste Wendung. Wiederhole Dollar oder Prozent nicht und setze keinen Artikel davor. Schreibe die Firma und Vergleichsfirmen nicht als nackte Wörter. Sag von [[peer_a]] oder die Aktie von [[peer_a]]. Datumstoken sind die nackte Phrase. Du wählst auf den oder für den. Bei heute oder gestern sagst du von dem Alterstoken. Bei einer Dauer sagst du ist das Alterstoken alt. Sag nicht vor vor dem Alterstoken.",
+      ? "Use each token once, as a fixed phrase. Do not repeat dollars, percent, or an article in front of a token. Do not write the company or a peer as bare words. Use of [[peer_a]] or the stock of [[peer_a]]. The date phrase stays bare. You choose as of, for, or from. For today or yesterday say from [[news_age]]. For a duration say the report is [[news_age]] old. Do not put ago before [[news_age]]."
+      : "Setze jedes Token einmal als feste Wendung. Wiederhole Dollar oder Prozent nicht und setze keinen Artikel davor. Schreibe die Firma und Vergleichsfirmen nicht als nackte Wörter. Sag von [[peer_a]] oder die Aktie von [[peer_a]]. Die Datumsphrase bleibt nackt. Du wählst auf den oder für den. Bei heute oder gestern sagst du von [[news_age]]. Bei einer Dauer sagst du ist [[news_age]] alt. Sag nicht vor vor [[news_age]].",
   ].filter(Boolean).join("\n");
   return { prompt, systemPrompt };
 }
@@ -1861,7 +2356,29 @@ export function chaptersFromDrafts(sheet: SpeechSheet, source: StockPodcastSourc
     chapters.push(chapterShell(def, spoken, false, sheet.language));
     reports.push({ id: def.id, attempts: draft.attempts, fallback: reason });
   }
-  return { chapters, dropped, reports };
+  return { chapters: dedupeChapterSentences(chapters), dropped, reports };
+}
+
+function dedupeChapterSentences(chapters: StockPodcastChapter[]): StockPodcastChapter[] {
+  const seen = new Set<string>();
+  const next: StockPodcastChapter[] = [];
+  for (const chapter of chapters) {
+    if (chapter.id === "schluss") {
+      next.push(chapter);
+      continue;
+    }
+    const kept = podcastSentences(chapter.spoken).filter(sentence => {
+      const key = sentence.replace(/\s+/g, " ").trim();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const spoken = kept.join(" ").trim();
+    if (!spoken) continue;
+    const words = spoken.split(/\s+/).filter(Boolean).length;
+    next.push({ ...chapter, spoken, durationSec: Math.max(8, Math.round(words / 2.4)) });
+  }
+  return next;
 }
 
 export function brokenDrafts(drafts: FluentDraft[]): FluentDraft[] {
@@ -1891,6 +2408,7 @@ function sheetFromHoldout(pack: HoldoutNamePack, language: PodcastLanguage, chap
     ...pack.regions.map((name, index) => ({ id: `region_${index}`, spoken: name, source: "holdout.regions" })),
   ];
   for (const id of CHAPTER_FACT_IDS[chapterId] ?? []) {
+    if (ANCHOR_FACT.test(id)) continue;
     if (!facts.some(fact => fact.id === id)) facts.push({ id, spoken: slot, source: "holdout.slot" });
   }
   return {

@@ -28,6 +28,11 @@ import {
   PODCAST_LIMIT_SCOPE,
   languagesMarkedByLimit,
   podcastScriptCacheKey,
+  podcastCardCacheToken,
+  resolvePodcastCardForRequest,
+  usePodcast,
+  waitForSettledCard,
+  podcastCardRefreshTimeouts,
   languageSegmentDisabled,
   readPodcastLanguage,
   voicesForLanguage,
@@ -49,6 +54,9 @@ import {
   podcastLimitTooltip,
   stageWhileScriptPending,
 } from "../client/src/hooks/usePodcast";
+import { parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../shared/risk-adjusted-target";
+import { podcastGateProps } from "../client/src/pages/Dashboard";
+import { Section8 } from "../client/src/components/sections/Section8";
 import { PodcastPlayer, PodcastPlayerView, PodcastVoiceMenu } from "../client/src/components/PodcastPlayer";
 import type { PodcastChapterView } from "../client/src/hooks/usePodcast";
 
@@ -204,6 +212,12 @@ check("429 markiert bei ticker beide Sprachen, bei ticker-language nur eine",
 check("Slot-Key trägt die Stimme",
   podcastScriptCacheKey("NVDA", "ki", "en", "en-US-Harper:MAI-Voice-2.1")
     !== podcastScriptCacheKey("NVDA", "ki", "en", "en-US-Grant:MAI-Voice-2.1"));
+check("Slot-Key trägt den Schaden der Karte, gerundet wie die Anzeige",
+  podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 36.11, currency: "USD" })
+    !== podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 20.9, currency: "USD" })
+  && podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 36.11, currency: "USD" })
+    === podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 36.14, currency: "USD" })
+  && podcastCardCacheToken(null) === "none");
 check("Stufe analyze, danach script", stageWhileScriptPending(1_000) === "analyze" && stageWhileScriptPending(45_000) === "script");
 check("Default-Stimme ist Mia, Reihenfolge OpenRouter dann xAI dann Browser",
   PODCAST_DEFAULT_VOICE === "de-DE-Mia:MAI-Voice-2.1"
@@ -705,5 +719,344 @@ check("EN-Kurzliste ergänzt Olivia und Ethan, Default bleibt Harper",
     && resetBody.indexOf("releaseActiveAudio()") > discardAt
     && hookSrc.includes("if (requestId !== reqRef.current) return"));
 }
-assert.equal(failed, 0, `${failed} Prüfungen fehlgeschlagen`);
-console.log(`\n${failed === 0 ? "Alle Prüfungen grün." : failed + " fehlgeschlagen."}`);
+check("Lauf wartet die Karten-Generation ab", hookSrc.includes("await waitForSettledCard"));
+{
+  const section8 = readFileSync("client/src/components/sections/Section8.tsx", "utf8");
+  check("Section8 reicht das laufende Risiko-Refresh an die Karte",
+    section8.includes("refreshPendingRef")
+    && section8.includes("gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks")
+    && section8.includes("signal: controller.signal"));
+}
+
+async function cardRefreshOrder() {
+  let sent = false;
+  let sentDamage = 0;
+  let damage = 36.11;
+  let release: () => void = () => {};
+  const refresh = new Promise<void>((resolve) => { release = resolve; });
+  const analystPt = 329;
+  const price = 324.2;
+  const task = resolvePodcastCardForRequest({
+    gate: refresh.then(() => { damage = 20.9; }),
+    readCard: () => parsePodcastCard({ analystPt, price, totalDamagePct: damage, currency: "USD" }),
+    send: (card) => {
+      sent = true;
+      sentDamage = card?.totalDamagePct ?? 0;
+    },
+  });
+  await Promise.resolve();
+  check("Request vor Refresh-Ende wartet", sent === false);
+  release();
+  await task;
+  const card = parsePodcastCard({ analystPt, price, totalDamagePct: sentDamage, currency: "USD" });
+  check("Nach Refresh entspricht der Request dem Kartenwert",
+    sent
+    && sentDamage === 20.9
+    && card != null
+    && riskAdjustedTarget(card.analystPt, card.totalDamagePct, card.price).target
+      === riskAdjustedTarget(analystPt, 20.9, price).target);
+}
+
+function scriptResponse() {
+  return new Response(JSON.stringify({
+    ok: true,
+    ticker: "AMZN",
+    source: "ki",
+    language: "de",
+    asOf: "2026-11-26T12:00:00.000Z",
+    asOfLabel: "26.11.2026",
+    priceLabel: "1",
+    cacheKey: "k",
+    voice: "de-DE-Mia:MAI-Voice-2.1",
+    voiceLabel: "Mia",
+    chapters: [{ id: "einstieg", title: "Start", label: "Start", template: "code", spoken: "Dies ist keine Anlageberatung.", durationSec: 1, llmOwned: false, audioUrl: null }],
+    cached: false,
+    packCached: false,
+    promptVersion: "t",
+    disclaimer: "Dies ist keine Anlageberatung.",
+  }), { status: 200, headers: { "content-type": "application/json" } });
+}
+
+async function mountCardGate() {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><html><body><div id=\"app\"></div></body></html>", { url: "http://localhost/" });
+  const define = (key: string, value: unknown) => {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+  define("window", dom.window);
+  define("document", dom.window.document);
+  define("navigator", dom.window.navigator);
+  define("HTMLElement", dom.window.HTMLElement);
+  define("Node", dom.window.Node);
+  define("Element", dom.window.Element);
+  define("localStorage", dom.window.localStorage);
+  define("IS_REACT_ACT_ENVIRONMENT", true);
+  const posts: Array<Record<string, unknown>> = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/podcast/script")) {
+      posts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return scriptResponse();
+    }
+    return previousFetch(input, init);
+  }) as typeof fetch;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react-dom/test-utils");
+  const oldCard: PodcastCardValuation = { analystPt: 329, price: 324.2, totalDamagePct: 36.11, currency: "USD" };
+  const newCard: PodcastCardValuation = { analystPt: 329, price: 324.2, totalDamagePct: 20.9, currency: "USD" };
+  const box: { published: { ticker: string; card: PodcastCardValuation | null; refreshPending: boolean; epoch: number } | null } = {
+    published: { ticker: "AMZN", card: oldCard, refreshPending: true, epoch: 1 },
+  };
+  function Probe() {
+    const audioRef = React.useRef<HTMLAudioElement>(null);
+    const gate = podcastGateProps("AMZN", box.published);
+    const model = usePodcast({
+      ticker: "AMZN",
+      asOfLabel: "26.11.2026",
+      priceLabel: "1",
+      audioRef,
+      podcastCard: gate.card,
+      cardRefreshPending: gate.refreshPending,
+      cardGateEpoch: gate.epoch,
+      cardRefreshWaitMs: 80,
+    });
+    return React.createElement("button", { type: "button", onClick: () => model.generate() }, "go");
+  }
+  const host = dom.window.document.getElementById("app");
+  if (!host) throw new Error("jsdom host missing");
+  const root = createRoot(host);
+  await act(async () => { root.render(React.createElement(Probe)); });
+  const button = host.querySelector("button");
+  if (!button) throw new Error("button missing");
+  await act(async () => { button.click(); });
+  check("Klick während des Refreshs sendet noch nicht", posts.length === 0);
+  box.published = { ticker: "AMZN", card: oldCard, refreshPending: true, epoch: 2 };
+  await act(async () => { root.render(React.createElement(Probe)); });
+  check("triggerKI während des Wartens sendet noch nicht", posts.length === 0);
+  box.published = { ticker: "AMZN", card: newCard, refreshPending: false, epoch: 3 };
+  await act(async () => {
+    root.render(React.createElement(Probe));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  const sent = posts[0]?.card as { totalDamagePct?: number } | undefined;
+  check("Nach dem Refresh wird der neue Kartenwert gesendet", posts.length === 1 && sent?.totalDamagePct === 20.9);
+
+  posts.length = 0;
+  box.published = null;
+  await act(async () => { root.render(React.createElement(Probe)); });
+  await act(async () => { button.click(); });
+  check("Klick bevor die Karte gemeldet wird wartet", posts.length === 0);
+  box.published = { ticker: "AMZN", card: newCard, refreshPending: false, epoch: 4 };
+  await act(async () => {
+    root.render(React.createElement(Probe));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  const afterReport = posts[0]?.card as { totalDamagePct?: number } | undefined;
+  check("Nach der ersten Meldung geht der neue Wert raus", afterReport?.totalDamagePct === 20.9);
+
+  posts.length = 0;
+  const timeoutsBefore = podcastCardRefreshTimeouts();
+  const timeoutLogs: string[] = [];
+  const previousError = console.error;
+  console.error = (...args: unknown[]) => {
+    timeoutLogs.push(args.map((item) => String(item)).join(" "));
+  };
+  const hang: { published: typeof box.published } = {
+    published: { ticker: "AMZN", card: oldCard, refreshPending: true, epoch: 1 },
+  };
+  function Hang() {
+    const audioRef = React.useRef<HTMLAudioElement>(null);
+    const gate = podcastGateProps("AMZN", hang.published);
+    const model = usePodcast({
+      ticker: "HANG",
+      asOfLabel: "26.11.2026",
+      priceLabel: "1",
+      audioRef,
+      podcastCard: gate.card,
+      cardRefreshPending: gate.refreshPending,
+      cardGateEpoch: gate.epoch,
+      cardRefreshWaitMs: 40,
+    });
+    return React.createElement("button", { type: "button", onClick: () => model.generate() }, "hang");
+  }
+  await act(async () => { root.render(React.createElement(Hang)); });
+  const hangButton = host.querySelector("button");
+  await act(async () => { hangButton?.click(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+  console.error = previousError;
+  const timeoutLine = timeoutLogs.join("\n");
+  check("Hängender Refresh sendet keinen alten Kartenwert", posts.length === 1 && posts[0]?.card == null);
+  check("Timeout wird gezählt und ohne Secrets geloggt",
+    podcastCardRefreshTimeouts() === timeoutsBefore + 1
+    && /ticker=HANG/.test(timeoutLine)
+    && /code=CARD_REFRESH_TIMEOUT/.test(timeoutLine)
+    && /class=Timeout/.test(timeoutLine)
+    && !/36\.11|api[_-]?key|bearer|authorization/i.test(timeoutLine));
+
+  posts.length = 0;
+  const failedGate = { published: { ticker: "AMZN", card: oldCard, refreshPending: true, epoch: 1 } as typeof box.published };
+  function Fail() {
+    const audioRef = React.useRef<HTMLAudioElement>(null);
+    const gate = podcastGateProps("AMZN", failedGate.published);
+    const model = usePodcast({
+      ticker: "FAIL",
+      asOfLabel: "26.11.2026",
+      priceLabel: "1",
+      audioRef,
+      podcastCard: gate.card,
+      cardRefreshPending: gate.refreshPending,
+      cardGateEpoch: gate.epoch,
+      cardRefreshWaitMs: 200,
+    });
+    return React.createElement("button", { type: "button", onClick: () => model.generate() }, "fail");
+  }
+  await act(async () => { root.render(React.createElement(Fail)); });
+  const failButton = host.querySelector("button");
+  await act(async () => { failButton?.click(); });
+  failedGate.published = { ticker: "AMZN", card: oldCard, refreshPending: false, epoch: 2 };
+  await act(async () => {
+    root.render(React.createElement(Fail));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  const failedSent = posts[0]?.card as { totalDamagePct?: number } | undefined;
+  check("Fehlgeschlagenes Refresh sendet den gerenderten Kartenwert", failedSent?.totalDamagePct === 36.11);
+  const dash = readFileSync("client/src/pages/Dashboard.tsx", "utf8");
+  check("Dashboard reicht cardRefreshPending aus dem Gate",
+    dash.includes("cardRefreshPending={podcastGateProps(data.ticker, podcastCard).refreshPending}"));
+  await act(async () => { root.unmount(); });
+  globalThis.fetch = previousFetch;
+}
+
+async function lostWakeup() {
+  let pending = true;
+  let epoch = 1;
+  const result = waitForSettledCard({
+    isPending: () => pending,
+    epoch: () => epoch,
+    requestAlive: () => true,
+    waitMs: 5_000,
+    subscribe: () => {
+      pending = false;
+      epoch = 2;
+    },
+  });
+  const raced = await Promise.race([
+    result,
+    new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 150)),
+  ]);
+  check("Lost Wakeup zwischen Prüfung und Waiter löst ohne neues Signal auf", raced === "ready");
+}
+
+async function mountKiAutoStart() {
+  const posts: Array<Record<string, unknown>> = [];
+  let releaseKi: () => void = () => {};
+  const kiHold = new Promise<void>((resolve) => { releaseKi = resolve; });
+  let kiCalls = 0;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/risk-explanations")) {
+      kiCalls += 1;
+      await kiHold;
+      return new Response(JSON.stringify({
+        risks: [{ name: "Eigene Lieferkette", expectedDamage: 20.9, ew: 10, impact: 20, category: "Gradual", explanation: { kontext: "Die Nachfrage trägt die neue Schätzung." } }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/api/podcast/script")) {
+      posts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return scriptResponse();
+    }
+    return new Response("null", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react-dom/test-utils");
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const data = {
+    ticker: "AMZN",
+    companyName: "Amazon",
+    currency: "USD",
+    currentPrice: 200,
+    description: "Handel",
+    industry: "Retail",
+    sector: "Consumer",
+    revenue: 1,
+    fcfMargin: 1,
+    forwardPE: 1,
+    beta5Y: 1,
+    governmentExposure: 0,
+    fcfTTM: 1_000_000_000,
+    fcfHaircut: 0,
+    totalDebt: 0,
+    cashEquivalents: 0,
+    sharesOutstanding: 1_000_000_000,
+    peRatio: 10,
+    marketCap: 1,
+    analystPT: { median: 250 },
+    sectorProfile: { sector: "Consumer", waccScenarios: { kons: 8 }, growthAssumptions: { g1: 5, terminal: 2 } },
+    risks: [{ name: "Eigene Lieferkette", expectedDamage: 36.11, ew: 10, impact: 20, category: "Gradual" }],
+    catalysts: [{ name: "Prime" }],
+    peerComparison: { peers: [] },
+    newsItems: [],
+  };
+  function App() {
+    const [published, setPublished] = React.useState<{ ticker: string; card: PodcastCardValuation | null; refreshPending: boolean; epoch: number } | null>(null);
+    const audioRef = React.useRef<HTMLAudioElement>(null);
+    const onCardValuation = React.useCallback((ticker: string, card: PodcastCardValuation | null, refreshPending?: boolean) => {
+      setPublished((prev) => ({
+        ticker,
+        card,
+        refreshPending: refreshPending === true,
+        epoch: (prev?.ticker === ticker ? prev.epoch : 0) + 1,
+      }));
+    }, []);
+    const gate = podcastGateProps("AMZN", published);
+    const model = usePodcast({
+      ticker: "AMZN",
+      asOfLabel: "26.11.2026",
+      priceLabel: "1",
+      audioRef,
+      podcastCard: gate.card,
+      cardRefreshPending: gate.refreshPending,
+      cardGateEpoch: gate.epoch,
+      cardRefreshWaitMs: 400,
+    });
+    return React.createElement(React.Fragment, null,
+      React.createElement(QueryClientProvider, { client },
+        React.createElement(Section8, {
+          data: data as never,
+          useLLM: true,
+          onCardValuation,
+        }),
+      ),
+      React.createElement("button", { type: "button", onClick: () => model.generate() }, "go"),
+    );
+  }
+  const host = document.getElementById("app");
+  if (!host) throw new Error("jsdom host missing");
+  const root = createRoot(host);
+  await act(async () => { root.render(React.createElement(App)); });
+  check("KI-Auto-Start ruft die Erklärung auf", kiCalls === 1);
+  const button = [...host.querySelectorAll("button")].find((item) => item.textContent === "go");
+  await act(async () => { button?.click(); });
+  check("Auto-Start hält den Request, solange die Erklärung läuft", posts.length === 0);
+  releaseKi();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+  const sent = posts[0]?.card as { totalDamagePct?: number } | undefined;
+  check("Auto-Start sendet den Schaden nach triggerKI", sent?.totalDamagePct === 20.9);
+  await act(async () => { root.unmount(); });
+  globalThis.fetch = previousFetch;
+}
+
+void cardRefreshOrder()
+  .then(() => lostWakeup())
+  .then(() => mountCardGate())
+  .then(() => mountKiAutoStart())
+  .then(() => {
+    assert.equal(failed, 0, `${failed} Prüfungen fehlgeschlagen`);
+    console.log(`\n${failed === 0 ? "Alle Prüfungen grün." : failed + " fehlgeschlagen."}`);
+  }).catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

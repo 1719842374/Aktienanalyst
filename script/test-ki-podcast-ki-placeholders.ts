@@ -60,7 +60,7 @@ function main() {
       impliedGStar: 11.4,
     },
   });
-  const nvdaFacts = buildPodcastFacts(nvda);
+  const nvdaFacts = buildPodcastFacts(nvda, new Date("2026-11-26T12:00:00.000Z"), null);
   const nvdaKi = assemblePodcastChapters("ki", nvdaFacts, {
     chapters: [
       { id: "earnings", sentences: ["Der Call nennt call_date, call_quarter und top_segment_share."] },
@@ -100,7 +100,7 @@ function main() {
       newsItems: [{ title: "Zulassung", pubDate: "2026-11-20T08:00:00.000Z" }],
     },
   });
-  const nvoKi = assemblePodcastChapters("ki", buildPodcastFacts(nvo), {
+  const nvoKi = assemblePodcastChapters("ki", buildPodcastFacts(nvo, new Date("2026-11-26T12:00:00.000Z"), null), {
     chapters: [
       { id: "s14", sentences: ["PESTEL verweist auf fy_yoy."] },
       { id: "earnings", sentences: ["Offen bleiben call_date, call_quarter, gj_year und news_age."] },
@@ -119,18 +119,18 @@ function main() {
   });
   const dcf = pdfWithValue.find(c => c.id === "dcf")?.spoken ?? "";
   const summary = pdfWithValue.find(c => c.id === "zusammenfassung")?.spoken ?? "";
-  assert.match(dcf, /einhundertzwanzig/);
+  assert.equal(/einhundertzwanzig|elf Komma|faire Wert|implizite Wachstum|Kapitalkostensatz/.test(dcf), false, dcf);
   const start = pdfWithValue.find(c => c.id === "einstieg")?.spoken ?? "";
   assert.match(start, /Der Kurs steht bei/);
   assert.equal(summary.startsWith("Der Kurs steht bei"), false, summary);
   assertNoLeak("NVDA pdf dcf", dcf);
-  ok("PDF spricht vorhandene DCF- und Kurswerte auch neben einem Modellsatz");
+  ok("PDF spricht den Kurs, den alten DCF-Wert aber nicht");
 
   const empty = pack({
     ticker: "NVDA",
     analysis: { ticker: "NVDA", companyName: "NVIDIA", currency: "USD" },
   });
-  const emptyPdf = assemblePodcastChapters("pdf", buildPodcastFacts(empty), null);
+  const emptyPdf = assemblePodcastChapters("pdf", buildPodcastFacts(empty, new Date("2026-11-26T12:00:00.000Z"), null), null);
   assert.equal(/liegt nicht vor/.test(emptyPdf.map(c => c.spoken).join(" ")), false);
   assert.equal(emptyPdf.find(c => c.id === "dcf"), undefined);
   assertNoLeak("leer", emptyPdf.map(c => c.spoken).join(" "));

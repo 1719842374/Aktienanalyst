@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent
 import { createPortal } from "react-dom";
 import { Check, SkipBack, SkipForward } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 import { cn } from "@/lib/utils";
 import {
   PODCAST_VOICE_GROUPS,
@@ -619,13 +620,19 @@ export function PodcastPlayer({
   ticker,
   asOfLabel,
   priceLabel,
+  podcastCard = null,
+  cardRefreshPending = false,
+  cardGateEpoch = 0,
 }: {
   ticker: string;
   asOfLabel: string;
   priceLabel: string;
+  podcastCard?: PodcastCardValuation | null;
+  cardRefreshPending?: boolean;
+  cardGateEpoch?: number;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
-  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef });
+  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard, cardRefreshPending, cardGateEpoch });
   return (
     <PodcastPlayerView
       ticker={ticker}

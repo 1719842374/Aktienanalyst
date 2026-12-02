@@ -7,7 +7,7 @@
  */
 import type { PodcastChapterReport, PodcastDropCounts, PodcastExtractorCounts, PodcastLanguage, StockPodcastChapter, StockPodcastSource } from "../shared/podcast-types";
 import { PODCAST_DISCLAIMER, PODCAST_DISCLAIMER_EN, PODCAST_PROMPT_VERSION, PODCAST_STAGE_TIMEOUT_MS, resolveStockPodcastVoice, stockPodcastAudioPath } from "../shared/podcast-types";
-import { buildPodcastFacts, hashPodcastFacts, type PodcastFacts } from "../shared/podcast-facts";
+import { buildPodcastFacts, hashPodcastFacts, type PodcastCardValuation, type PodcastFacts } from "../shared/podcast-facts";
 import { applyRedo, applyTitleMap, brokenDrafts, buildSpeechSheet, chaptersFromDrafts, fluentPrompt, readChapterPayload, seedDrafts } from "../shared/podcast-fluent";
 import type { LlmFailureReason } from "./llm-openrouter";
 import type { FullAiPack } from "./stock-podcast-full-ai";
@@ -105,6 +105,7 @@ export async function renderStockPodcastScript(opts: {
   language?: PodcastLanguage;
   llm: StockPodcastLlm;
   now?: Date;
+  card?: PodcastCardValuation | null;
 }): Promise<{
   ok: true;
   cacheKey: string;
@@ -124,8 +125,8 @@ export async function renderStockPodcastScript(opts: {
 } | { ok: false; reason: "timeout" | "empty" }> {
   const language = opts.language ?? "de";
   const voice = resolveStockPodcastVoice(opts.voiceId, language);
-  const facts = buildPodcastFacts(opts.pack, opts.now ?? new Date());
-  const factsHash = hashPodcastFacts(facts.values);
+  const facts = buildPodcastFacts(opts.pack, opts.now ?? new Date(), opts.card ?? null);
+  const factsHash = hashPodcastFacts(facts.values, facts.narrativeKey);
   const cacheKey = scriptCacheId(opts.pack.ticker, opts.pack.day, opts.source, factsHash, language);
   const cached = peekPodcastScript(cacheKey);
   if (cached && cached.factsHash === factsHash) {
