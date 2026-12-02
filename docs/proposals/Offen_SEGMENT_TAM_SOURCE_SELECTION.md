@@ -9,7 +9,7 @@ main_sha: 679d069758a7037f236b1aa678b8944f1eb50f6d
 
 Entwurf der Ideengenerierung (Analyse-Analyst). Philip, 02.12.2026 22:13 Europe/Madrid, plus die Gruppen-Ergänzungen vom selben Abend. Nachtrag derselben Nacht: Schwellen kommen aus den Daten, Gewichte sind benannte Parameter. Der Text schlägt vor. Er ändert keine Scores, Ratings, Entries oder Peers und enthält keine festen TAM-Werte pro Ticker.
 
-main zum Abgleich: `679d069758a7037f236b1aa678b8944f1eb50f6d` (2026-12-02 21:31 +0100, `#535`).
+main zum Abgleich der Kette in den Abschnitten 1 bis 12: `679d069758a7037f236b1aa678b8944f1eb50f6d` (2026-12-02 21:31 +0100, `#535`). Der spätere main-Stand steht in Abschnitt 13. `#532` ändert diese Datei nicht. `Section7.tsx:40` und `sector-data.ts:526` sind auf dem neueren main dieselben Zeilen.
 
 ## 1. Soll-Ist
 
@@ -188,7 +188,11 @@ Fehlen die beiden Niveaus im Zitat, kann `g` nicht geprüft werden. Die Quelle i
 
 Gezählt werden gespeicherte Quellen desselben Schlüssels und desselben Fensters, die nicht „veraltet“ sind. Die frühere Regel „bei n = 2 den kleineren Wert“ ist ersetzt. Fest steht weiter: Minimum und Maximum werden gezeigt, und das Maximum wird nicht als eigener Auswahlgrund genommen.
 
-Für jede Quelle, wo frühere Prognosen derselben Quelle und derselben Definition später einem Ist gegenüberstehen, wird der mittlere absolute Fehler der log-CAGR gebildet: Mittel von `|g_Prognose − g_realisiert|` über die Paare. Die Anzahl der Paare steht daneben.
+Reihenfolge in einem Satz: erst Veraltung (12-Monats-Regel für dieselbe Definition, 36-Monats-Regel absolut), dann n bestimmen, dann MAE-Auswahl oder Median, dann MAD nur auf das verbleibende n. Veraltete Quellen bleiben sichtbar, zählen aber weder für n noch für den Median.
+
+Quellen gleicher Herkunft werden vor dem Zählen zusammengefasst. Zitieren mehrere Belege denselben Ursprung, zum Beispiel alle IQVIA, ist das eine Quelle. Für n zählt die effektive Zahl unabhängiger Quellen. Die Zusammenfassung liegt vor der MAE-Auswahl und vor der MAD.
+
+Für jede Quelle, wo frühere Prognosen derselben Quelle und derselben Definition später einem Ist gegenüberstehen, wird der mittlere absolute Fehler der log-CAGR gebildet: Mittel von `|g_Prognose − g_realisiert|` über die Paare. Die Anzahl der Paare steht daneben. Ein Paar geht nur in den MAE ein, wenn Preisbasis (Netto oder Liste), Horizont n aus Basisjahr und Endjahr und Geografie übereinstimmen. Fehlt eine dieser drei Gleichheiten, bleibt das Paar außen vor.
 
 Gewählt wird der Kandidat mit dem kleinsten belegten Fehler. Liegt die Paarzahl unter `TAM_TRACK_MIN_PAIRS`, bleibt diese Wahl sichtbar, trägt aber den Zusatz „Rangfolge unsicher“. Ohne jedes Ist-Paar gibt es keinen Track-Record. Dann ist der Median der Rückfall, mit dem Label „ohne Prognose-Track-Record“. Das gilt auch für zwei Quellen: der Median ist dann der Mittelpunkt der Spanne, nicht der kleinere Wert und nicht das Maximum.
 
@@ -212,17 +216,20 @@ MAD = Median von |g_i − med(g)|
 
 `1,4826` ist der übliche Faktor, mit dem die MAD bei einer Normalverteilung zur Standardabweichung wird. `TAM_OUTLIER_MAD_C` ist der benannte Gewichtsfaktor, Startwert 3, also etwa drei robuste Standardabweichungen. Das Flag streicht den Punkt nicht aus n und ändert den Median nicht. Bei drei Punkten hebt ein einzelner ferner Wert die MAD selbst an. Die Reihe 2 %, 3 %, 6 % hat MAD = 1 und eine Schwelle von `3 · 1,4826 = 4,45` pp. Der Abstand 3 pp fällt darunter und wird nicht markiert. Das ist die Grenze der kleinen Stichprobe, kein Grund, wieder eine feste Punktzahl einzuziehen. Die feste Schwelle `max(2 pp, 0,5 · |Median|)` aus dem ersten Nachtrag entfällt. Abschnitt 7 behält die Rechnung, warum eine feste 3-pp-Schwelle die 6 % ebenfalls nicht markiert hat.
 
+Ist die MAD gleich 0, wird der Vergleich nicht angewendet. Es gibt kein Ausreißer-Flag, weil die robuste Skala null ist. Beispiel n = 3 mit den Werten 5, 5 und 9: der Median ist 5, die absoluten Abstände sind 0, 0 und 4, die MAD ist 0. Die 9 wird nicht geflaggt. Sichtbar bleibt der Status „Quellen nicht unabhängig“. Dieser Fall ist nicht der Sonderfall Streuung 0 bei der Historie in Abschnitt 6.7.
+
 ### 6.6 Zeitsample
 
 Gespeichert werden Veröffentlichungsdatum, Basisjahr und Endjahr.
 
 - Aktualität ist relativ zum jüngsten Kandidaten derselben Definition. Ein Kandidat ist „veraltet“, wenn sein Veröffentlichungsdatum um mehr als `TAM_STALE_GAP_MONTHS` hinter diesem jüngsten liegt. Er zählt dann nicht ins n und bleibt sichtbar.
 - Liegt auch der jüngste Kandidat um mehr als `TAM_STALE_ABSOLUTE_MONTHS` vor dem Analysetag, ist die ganze Gruppe veraltet. Ausgabe ohne gewählte Zahl, die Zitate bleiben mit der Markierung stehen.
+- Der Monatsschnitt benutzt Kalendermonate. Die Differenz zweier Stichtage ist `(Jahr · 12 + Monat)` des jüngeren minus dasselbe des älteren. „Mehr als 12“ ist streng größer als 12. Genau 12 Monate zählen noch, der ältere Kandidat bleibt im n. Dieselbe Strenge gilt für 36: genau 36 Monate zählen noch, erst eine größere Differenz ist veraltet. Eine alleinstehende Quelle bleibt bis Monat 36 einschließlich eine Zahl.
 - Nicht auf heute hochrechnen. Ein Restfenster ab dem laufenden Jahr nur, wenn der Report die Zwischenwerte selbst nennt. Jede Kürzung eines veröffentlichten Fensters ist eine Extrapolation und wird so beschriftet. Ohne Zwischenwerte bleibt das veröffentlichte Fenster ganz, auch wenn es länger als 7 Jahre ist, mit dem Hinweis „Fenster über 7 Jahre“. Philips Grenze von etwa 5 bis 7 Jahren erzeugt keine neue Zahl.
 
 ### 6.7 Plausibilität, nur Anzeige
 
-- Historie derselben Definition, die belegten Jahres-log-Raten. Der Abstand der Prognose wird als z-Score gegen Mittel und Streuung dieser Raten gemessen, nicht gegen feste +2 pp. Über `TAM_HISTORY_Z_MAX` erscheint „Prognose deutlich über Historie“. Kein Abschlag. Bei weniger als drei historischen Jahresraten oder bei Streuung 0 und einer Prognose, die nicht über jedem historischen Punkt liegt, gibt es keinen z-Score und keinen Satz. Streuung 0 und eine Prognose über jedem historischen Punkt: der Satz erscheint, weil keine Streuung den Abstand trägt.
+- Historie derselben Definition, die belegten Jahres-log-Raten. Der Abstand der Prognose wird als z-Score gegen Mittel und Streuung dieser Raten gemessen, nicht gegen feste +2 pp. Über `TAM_HISTORY_Z_MAX` erscheint „Prognose deutlich über Historie“. Kein Abschlag. Bei weniger als drei historischen Jahresraten oder bei Streuung 0 und einer Prognose, die nicht über jedem historischen Punkt liegt, gibt es keinen z-Score und keinen Satz. Streuung 0 und eine Prognose über jedem historischen Punkt: der Satz erscheint, weil keine Streuung den Abstand trägt. z gibt es erst ab drei historischen Jahresraten. Die Stichprobenstreuung teilt durch n − 1, nicht durch n. Liegt das Fenster unter fünf Jahren, trägt der Satz das Label „unsicher“. Der Sonderfall Streuung 0 bekommt den Satz ohne z und wird nicht mit MAD = 0 aus Abschnitt 6.5 vermischt.
 - Impliziter Anteil = Segmentumsatz in USD / gewähltes TAM-Niveau in USD, gleiche Definition und gleiche Preisbasis. Wo Peer-Anteile derselben Definition vorliegen, ist der Hinweis das Perzentil des eigenen Anteils in dieser Peer-Reihe. Über `TAM_SHARE_HIGH_PERCENTILE` „Definition zu eng“, unter `TAM_SHARE_LOW_PERCENTILE` „Definition zu weit“. Ohne Peer-Reihe gelten die benannten Rückfälle `TAM_SHARE_NARROW_FALLBACK` und `TAM_SHARE_WIDE_FALLBACK`. Die 25-%-Warnung des Katalogs bleibt daneben, unverändert.
 - Segmentumsatz größer als das gewählte TAM derselben Definition: die Definition passt nicht. Zelle ohne Anteil, mit dem Hinweis. Kein stilles Kappen des Umsatzes. Pro Ticker wird jeder TAM nur einem Segment zugeordnet. Überlappen zwei Segmentnamen denselben Markt, hängt der TAM an genau einem von beiden. Die Fixture prüft, dass die Summe der Segmentumsätze, die auf denselben TAM zeigen, nicht über diesem TAM liegt. GLP-1 und Obesity überschneiden sich, weil Wegovy in beiden Beschreibungen vorkommt. Das ist die Begründung der Zuordnungsregel, keine NVO-Konstante.
 - Preisbasis: ein Vergleich von Umsatz und TAM nur bei gleicher Basis. NVO weist Netto aus. Ein Listenpreis-TAM bekommt den Hinweis „Listenpreis, kein Vergleich mit Netto-Umsatz“ und keinen Anteil.
@@ -247,6 +254,8 @@ Schwellen, die nicht aus der jeweiligen Stichprobe kommen, stehen hier mit Namen
 | `TAM_TRACK_MIN_PAIRS` | 3 | Ein oder zwei Ist-Paare sind eine Anekdote. Ab drei Paaren trägt der MAE eine Rangfolge ohne den Unsicher-Zusatz. | MAE aus 2 Paaren: Wahl erlaubt, Label „Rangfolge unsicher“. Aus 3 Paaren: ohne diesen Zusatz. |
 | `TAM_SHARE_WARN` | 25 | Bestand `server/sector-data.ts:255`. Setzt quality auf `weak`. Nicht Teil der neuen Hinweise. | Unverändert. Kein Test in diesem Entwurf senkt oder hebt die 25. |
 
+Zum Monatsschnitt in den beiden Veraltungszeilen: Differenz der Stichtage als `Jahr · 12 + Monat`. Genau 12 und genau 36 zählen noch. Erst die nächstgrößere Differenz ist „mehr als“. Die Fixture 5 / 5 / 9 hat MAD = 0 und kein Ausreißer-Flag, dafür den Status „Quellen nicht unabhängig“.
+
 ### 6.8 UI, nur Inhalt
 
 Layout bleibt eine Design-Frage an Philip über den Stabschef. Inhalt je Segmentzeile, sobald die Quellenwahl gebaut ist:
@@ -255,7 +264,7 @@ Layout bleibt eine Design-Frage an Philip über den Stabschef. Inhalt je Segment
 - Kennzeichnung Einzelquelle, „ohne Prognose-Track-Record“ oder „Rangfolge unsicher“, dazu der MAE und die Paarzahl, wenn sie existieren
 - n, Minimum, Maximum, bei n < 3 die Spanne ohne Ausreißer-Flag
 - Publisher, Jahr der Veröffentlichung, Basisjahr–Endjahr
-- „veraltet“, „Ausreißer“, „abweichende Definition“, „Extrapolation“, „Volumen, nicht Umsatz“, „Prognose deutlich über Historie“, „Definition zu eng“, „Definition zu weit“, „Listenpreis, kein Vergleich mit Netto-Umsatz“
+- „veraltet“, „Ausreißer“, „Quellen nicht unabhängig“, „abweichende Definition“, „Extrapolation“, „Volumen, nicht Umsatz“, „Prognose deutlich über Historie“, „unsicher“ am z-Satz unter fünf Jahren, „Definition zu eng“, „Definition zu weit“, „Listenpreis, kein Vergleich mit Netto-Umsatz“
 - kein Badge „KI-Schätzung“ für eine Zahl, die das Modell ohne Zitat gesetzt hat, weil eine solche Zahl nicht mehr ankommt
 
 ### 6.9 Grenzen
@@ -312,6 +321,14 @@ CI ohne Netz, Fixtures unter `script/`. Keine festen TAM-Werte für AAPL oder NV
 | n = 2 mit MAE 1,0 aus 3 Paaren und MAE 4,0 aus 3 Paaren | gewählt der MAE 1,0, ohne den Unsicher-Zusatz |
 | zwei Definitionen oder value gegen volume | zwei Blöcke, kein gemeinsames n |
 | n = 3, Raten 2, 3 und 6 | MAD-Schwelle 4,45 pp, 6 % nicht geflaggt, ohne Ist-Paare Median 3 mit „ohne Prognose-Track-Record“ |
+| n = 3, Raten 5, 5 und 9 | MAD = 0, kein Ausreißer-Flag, Status „Quellen nicht unabhängig“ |
+| drei Belege, alle Herkunft IQVIA | vor dem Zählen eine Quelle, n = 1 |
+| MAE-Paar mit anderer Preisbasis, anderem Horizont oder anderer Geografie | Paar zählt nicht in den MAE |
+| Abstand genau 12 Kalendermonate | älterer Kandidat zählt noch |
+| alleinstehende Quelle, genau 36 Kalendermonate | bleibt eine Zahl |
+| alleinstehende Quelle, 37 Kalendermonate | „veraltet“, keine Zahl |
+| historische Streuung 0, Prognose über jedem Punkt | Satz ohne z, nicht der MAD-0-Status |
+| drei historische Jahresraten, Fenster unter fünf Jahren | z mit Label „unsicher“ |
 | GLP-1 und Obesity auf denselben TAM | der TAM hängt an genau einem Segment, Summe der zugeordneten Segmentumsätze ≤ TAM |
 | Other und Rare Disease | keine Zahl, „keine belegte Quelle“ |
 | Listenpreis-TAM gegen Netto-Umsatz | Hinweis, kein Anteil |
@@ -386,3 +403,26 @@ Das ist nicht nur das Entfernen der 5. Zusätzlich lehnt `sectorGrowthRejection`
 `#316` (`2911cfcf`) ist ein Vorfahr des Branches, sein Tree ist es nicht. `#520` hat den Server-Zweig wieder entfernt. `#522` ändert `server/sector-data.ts` nicht. Der else-Zweig „Global Market“, 5 %, 5.000 bleibt auf dem Head und auf main (`sector-data.ts:525-526`). Die Dateien von `#316` (`script/test-section7-sector-bar.ts`, `script/test-tam-no-sector.ts`, der `unclassified`-Zweig) kommen nicht zurück. Die Client-Ablehnung von Global Market und der IMF-Pauschale ist eine neue Anzeigeregel, kein Restore von `#316`. Der PR-Text sagt dasselbe: kein Code aus `#316`.
 
 Neben dem `?? 5` setzt die Kennzahlenzeile auf dem Head `sectorNumber ?? 0` (`Section7.tsx:74`). Die sichtbare Premium-Zelle wird bei fehlender Branche ein Strich (`:318-323`), der Balken wird n/a. Die 5 kommt nicht zurück.
+
+## Offene Option (Entscheidung Philip)
+
+Nicht beschlossen. Die Regeln in Abschnitt 6 bleiben, bis Philip diese Option annimmt.
+
+Der Stochastik-Professor schlägt eine Untergrenze der Historie vor: `n_min = ceil((1,17 / ε)^2)` mit `ε = 0,5`. Das ist `ceil((2,34)^2) = ceil(5,4756) = 6` Jahre. Darunter gilt nicht der z-Score, sondern die Log-Abstandsregel `|ln(x / median)| > τ`. `τ` ist das P95 der paarweisen Log-Abweichungen gleicher Definition.
+
+Hinweis aus der Analyse, ebenfalls nicht beschlossen: `τ` pro Sektor kalibrieren und nur bei zu wenigen Paaren auf den Pool zurückfallen, mit Label. Bei `n_min = 6` greift z in der Praxis selten, weil die drei Raten für einen z-Score und die fünf Jahre für ein Fenster ohne „unsicher“ darunter liegen.
+
+Die τ-Kalibrierung in dieser Option läuft leave-one-out pro Ticker und Segment. Die erwartete Fehlalarmquote `α = 1 − TAU_QUANTILE` wird offen ausgewiesen, in der Form „erwartet ≈ x, beobachtet y“. Bei einem P95 ist `TAU_QUANTILE = 0,95` und `α = 0,05`. Alternativ gibt es einen empirischen p-Wert mit Benjamini-Hochberg und dem benannten Parameter `TAM_OUTLIER_FDR`. Der Wert dieses Parameters ist nicht gesetzt. Nichts davon ersetzt Abschnitt 6.5.
+
+## 13. Soll-Ist zum Nachtrag
+
+Status der Datei bleibt `Offen_`. Sie wird nicht auf `fertig_` gesetzt.
+
+| | |
+| --- | --- |
+| main | `cf3f12a942643ec7a7982db31c86cb6eedabf07b` (2026-12-02 22:38 +0100, `#532`) |
+| vorheriger Head von #537 | `0bd3889324edfa75fb00878a1c8eb49a674690f4` |
+| Branch lag hinter main | ein Commit, `#532`. Merge ohne Konflikt. Kein Force-Push. |
+| Dateien von `#532` | Podcast und risikoadjustierter Zielkurs. Diese Spec und `Section7.tsx:40` nicht. |
+| Ist der Zeile 40 | `const sectorGrowth = data.tamAnalysis?.tamCAGR ?? 5` steht auf dem neuen main weiter. |
+| Soll dieses Nachtrags | Reihenfolge Veraltung, dann n, dann MAE oder Median, dann MAD. MAD = 0 ohne Flag, mit Status „Quellen nicht unabhängig“. MAE nur bei gleicher Preisbasis, gleichem Horizont und gleicher Geografie. z ab drei Jahresraten, Teiler n − 1, unter fünf Jahren „unsicher“. Kalendermonate, genau 12 und genau 36 zählen noch. Die Option in „Offene Option“ ist nicht beschlossen. |
