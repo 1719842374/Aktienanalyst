@@ -15,7 +15,7 @@ import {
   scoreCashConversion, scoreWorkingCapital, scoreAccruals, computeCredibilityScore,
   computeQualNewsScore, deriveStructuredNewsAdjustments,
   computeManagementScoreBreakdown,
-  deriveStatementTrends, countAvailableDeliveryInputs, identifyNewSegment, computeOldSegmentsGrowth,
+  deriveStatementTrends, countAvailableDeliveryInputs, identifyNewSegment, computeOldSegmentsGrowth, isResidualSegmentName,
 } from "../server/management-score";
 
 let failed = 0;
@@ -480,14 +480,40 @@ console.log("\n=== identifyNewSegment v2 (Nutzer-Entscheidung 06.08.2026, MSFT-L
   check("Prio 1: Growth + steigender Anteil erkannt (nicht das grosse Legacy-Segment)", r2?.name === "Server & Cloud", JSON.stringify(r2));
   check("sharePrevPct wird aus prevPercentage uebernommen (echtes ΔShare moeglich)", r2?.sharePrevPct === 27);
 
-  // Prio 1 greift NICHT, wenn der Anteil bereits dominant ist (>=50%) —
-  // selbst bei steigendem Anteil und Wachstum gilt das nicht mehr als "Shift"
+  // Anteil über 50 % bleibt drin, wenn das Segment der Wachstumsführer ist
+  // und der Anteil steigt. Die feste 50-%-Sperre ist ersetzt.
   const dominantSegment = [
     { name: "Dominant", revenue: 60_000_000_000, percentage: 60, growth: 10, prevRevenue: 54_000_000_000, prevPercentage: 55 },
-    { name: "Klein", revenue: 40_000_000_000, percentage: 40, growth: 3, prevRevenue: 39_000_000_000, prevPercentage: 40.5 }, // fallender Anteil
+    { name: "Klein", revenue: 40_000_000_000, percentage: 40, growth: 3, prevRevenue: 39_000_000_000, prevPercentage: 40.5 },
   ];
   const rDominant = identifyNewSegment(dominantSegment as any);
-  check("Segment mit Anteil >=50% wird NICHT als Shift gewertet, obwohl es waechst", rDominant?.name !== "Dominant", JSON.stringify(rDominant));
+  check("Wachstumsführer über 50 % bleibt gewählt", rDominant?.name === "Dominant", JSON.stringify(rDominant));
+  check("Wachstumsführer über 50 % ist Prio 1", rDominant?.priority === 1);
+
+  const incumbentNotLeader = [
+    { name: "Incumbent", revenue: 62_000_000_000, percentage: 62, growth: 4, prevRevenue: 60_000_000_000, prevPercentage: 60 },
+    { name: "Challenger", revenue: 20_000_000_000, percentage: 20, growth: 40, prevRevenue: 12_000_000_000, prevPercentage: 12 },
+  ];
+  const rNotLeader = identifyNewSegment(incumbentNotLeader as any);
+  check("Anteil über 50 % fällt heraus, wenn ein anderes Segment stärker wächst", rNotLeader?.name === "Challenger", JSON.stringify(rNotLeader));
+
+  check("Other ist eine Restzeile", isResidualSegmentName("Other") === true);
+  check("Others ist eine Restzeile", isResidualSegmentName("Others") === true);
+  check("All Other ist eine Restzeile", isResidualSegmentName("All Other") === true);
+  check("Other/Eliminations ist eine Restzeile", isResidualSegmentName("Other/Eliminations") === true);
+  check("Other activities and eliminations ist eine Restzeile", isResidualSegmentName("Other activities and eliminations") === true);
+  check("Corporate ist eine Restzeile", isResidualSegmentName("Corporate") === true);
+  check("Reconciliation ist eine Restzeile", isResidualSegmentName("Reconciliation") === true);
+  check("Inter-segment Elimination ist eine Restzeile", isResidualSegmentName("Inter-segment Elimination/ Unallocated Amount") === true);
+  check("Other Diabetes care ist keine Restzeile", isResidualSegmentName("Other Diabetes care") === false);
+  check("Insulin & Other Diabetes ist keine Restzeile", isResidualSegmentName("Insulin & Other Diabetes") === false);
+
+  const residualWinsWithoutFilter = [
+    { name: "Other activities and eliminations", revenue: 671, percentage: 0.83, growth: 33.13, prevRevenue: 504, prevPercentage: 0.6 },
+    { name: "Selective Retailing", revenue: 18348, percentage: 22.71, growth: 0.47, prevRevenue: 18262, prevPercentage: 21.57 },
+  ];
+  const rResidual = identifyNewSegment(residualWinsWithoutFilter as any);
+  check("Restzeile gewinnt nicht gegen ein benanntes Segment", rResidual?.name === "Selective Retailing", JSON.stringify(rResidual));
 
   // Prio 2 (SEKUNDAER): sehr hohes Wachstum (>=15%) bei moderatem Anteil
   // (<35%), auch OHNE prevPercentage (Prio 1 kann hier nicht greifen)

@@ -812,70 +812,168 @@ export interface ManagementScoreRequestInput {
 }
 
 /**
- * Segment-Heuristik v2 (Nutzer-Entscheidung 06.08.2026, nach MSFT-Live-Fund):
- * Live-Fund: XBOX (kein Vorjahreswert in den FMP-Rohdaten, wahrscheinlich
- * Segment-Umbenennung/Reporting-Aenderung — KEIN echtes neues Segment) wurde
- * von der alten "Prio 1: neu aufgetaucht"-Regel faelschlich vor Server/Azure
- * (+31.5% Wachstum, Anteil 34.9%→39%) gewählt. "Neu aufgetaucht" ist bei FMP
- * zu fragil, um als Hauptkriterium zu dienen — degradiert zum reinen
- * Fallback mit Mindestumsatzfilter.
+ * Benannte Parameter der Segmentauswahl.
+ * Die live Schwellen für Prio 2 kommen aus Median und Perzentil der
+ * vorliegenden Segmente. Die Anker gelten nur, wenn die Gruppe dafür zu klein ist.
+ * shareReferencePct ist keine harte Sperre: ein Segment darüber bleibt in
+ * Prio 1, wenn es der Wachstumsführer ist.
+ */
+export const SEGMENT_SELECTION_PARAMS = {
+  shareReferencePct: 50,
+  moderateShareAnchorPct: 35,
+  moderateSharePercentile: 75,
+  growthLeaderRank: 1,
+  highGrowthAnchorPct: 15,
+  highGrowthMedianMinCount: 3,
+  minNewSharePct: 3,
+} as const;
+
+/**
+ * Restzeilen. Ein Treffer gilt nur, wenn der Name selbst die Restzeile ist.
+ * "Other Diabetes care" und "Insulin & Other Diabetes" bleiben Produktzeilen.
+ */
+const RESIDUAL_SEGMENT_NAME_PATTERNS: readonly RegExp[] = [
+  /^others?$/i,
+  /^all others?$/i,
+  /^other activities\b/i,
+  /^other\s*\/\s*eliminations?$/i,
+  /^others?\s+(and|&)\s+eliminations?$/i,
+  /\beliminations?\b/i,
+  /\breconcili/i,
+  /^corporate$/i,
+  /^corporate\s+(and|&)\b/i,
+  /\bunallocated\b/i,
+  /\binter-?segment\b/i,
+  /^head office$/i,
+  /\bnon-?operating\b/i,
+];
+
+export function isResidualSegmentName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return RESIDUAL_SEGMENT_NAME_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+type SegmentRow = ManagementScoreRequestInput["segments"][number];
+
+function finiteGrowth(segment: SegmentRow): number | null {
+  return typeof segment.growth === "number" && isFinite(segment.growth) ? segment.growth : null;
+}
+
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function percentileLinear(values: number[], percentile: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const index = (percentile / 100) * (sorted.length - 1);
+  const lo = Math.floor(index);
+  const hi = Math.ceil(index);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
+}
+
+/** Rang 1 = höchstes positives Wachstum in der Gruppe. */
+function positiveGrowthRank(segment: SegmentRow, pool: SegmentRow[]): number {
+  const growth = finiteGrowth(segment);
+  if (growth == null || growth <= 0) return Number.POSITIVE_INFINITY;
+  let better = 0;
+  for (const other of pool) {
+    const otherGrowth = finiteGrowth(other);
+    if (otherGrowth != null && otherGrowth > growth) better += 1;
+  }
+  return better + 1;
+}
+
+/**
+ * Über der Referenz bleibt das Segment in Prio 1, wenn es der Wachstumsführer ist.
+ * Darunter gibt es keine Anteilssperre.
+ */
+function staysInPrio1(segment: SegmentRow, pool: SegmentRow[]): boolean {
+  if (segment.percentage <= SEGMENT_SELECTION_PARAMS.shareReferencePct) return true;
+  return positiveGrowthRank(segment, pool) <= SEGMENT_SELECTION_PARAMS.growthLeaderRank;
+}
+
+function moderateShareCap(pool: SegmentRow[]): number {
+  const shares = pool.map((segment) => segment.percentage).filter((share) => typeof share === "number" && isFinite(share));
+  if (shares.length < 3) return SEGMENT_SELECTION_PARAMS.moderateShareAnchorPct;
+  return percentileLinear(shares, SEGMENT_SELECTION_PARAMS.moderateSharePercentile);
+}
+
+function prio2GrowthFloor(pool: SegmentRow[]): number {
+  const growths = pool
+    .map((segment) => finiteGrowth(segment))
+    .filter((growth): growth is number => growth != null && growth > 0);
+  if (growths.length < SEGMENT_SELECTION_PARAMS.highGrowthMedianMinCount) {
+    return SEGMENT_SELECTION_PARAMS.highGrowthAnchorPct;
+  }
+  return medianOf(growths);
+}
+
+/**
+ * Segment-Heuristik.
+ * Restzeilen (Other, Eliminations, Corporate, Reconciliation) sind von der
+ * Auswahl ausgenommen. Sie bleiben in der Anzeigeliste.
  *
- * Neue Prioritaet (Nutzervorgabe, ersetzt die alte Reihenfolge):
- *  1. PRIMAER: hohes YoY-Wachstum UND steigender Umsatzanteil (die eigentliche
- *     Story) UND Anteil noch nicht dominant (<50%, verhindert dass das
- *     ohnehin groesste Segment als "neuer Shift" gilt).
- *  2. SEKUNDAER: sehr hohes Wachstum (>=15%) bei noch moderatem Anteil
- *     (<35%), auch ohne perfekten Vorjahres-Anteils-Wert.
- *  3. LETZTER AUSWEG: "neu aufgetaucht" (kein prevRevenue, kein growth) NUR
- *     mit Mindestumsatzfilter (>=3% vom Gesamtumsatz), damit Mini-Segmente
- *     oder reine Reporting-Artefakte nicht gewinnen. `noPriorYearFlag` wird
- *     in diesem Fall gesetzt, damit die UI "kein Vorjahreswert — moegliche
- *     Segment-Umbenennung" anzeigen kann statt ein hartes ΔShare zu suggerieren.
- * Kommt keine Kandidatengruppe zustande, liefert die Funktion null und
- * S_Segment faellt auf die dokumentierte neutrale Sonderregel (0.35).
+ * 1. Positives Wachstum und steigender Anteil. Ein Anteil über
+ *    shareReferencePct fällt nur heraus, wenn das Segment nicht der
+ *    Wachstumsführer der Gruppe ist.
+ * 2. Wachstum mindestens der datenbezogene Floor (Median der positiven
+ *    Wachstumsraten, bei weniger als drei Werten der Anker) und Anteil unter
+ *    dem Perzentil der Anteile (bei weniger als drei Segmenten der Anker).
+ * 3. Neu aufgetaucht, ohne Wachstum und ohne Vorjahresumsatz, Anteil mindestens
+ *    minNewSharePct. noPriorYearFlag markiert die unsichere Zuordnung.
+ * Kein Treffer: null, S_Segment bleibt auf der neutralen Sonderregel 0.35.
  */
 export function identifyNewSegment(
   segments: ManagementScoreRequestInput["segments"]
-): { name: string; sharePct: number; sharePrevPct: number | null; growthPct: number | null; fiscalYear?: string; noPriorYearFlag?: boolean } | null {
+): { name: string; sharePct: number; sharePrevPct: number | null; growthPct: number | null; fiscalYear?: string; noPriorYearFlag?: boolean; priority: 1 | 2 | 3 } | null {
   if (!Array.isArray(segments) || segments.length === 0) return null;
+  const pool = segments.filter((segment) => !isResidualSegmentName(segment.name));
+  if (pool.length === 0) return null;
 
-  const toResult = (s: ManagementScoreRequestInput["segments"][number], noPriorYearFlag = false) => ({
-    name: s.name,
-    sharePct: s.percentage,
-    sharePrevPct: typeof (s as any).prevPercentage === "number" ? (s as any).prevPercentage : null,
-    growthPct: typeof s.growth === "number" && isFinite(s.growth) ? s.growth : null,
-    // Auftrag 06.08.2026 ("Segment-FY durchreichen"): Jahr des gewaehlten
-    // Segments an das Result durchreichen, damit dataAsOf.segmentFiscalYear
-    // es bevorzugt gegenueber einem beliebigen anderen Segment nutzen kann.
-    ...(typeof (s as any).fiscalYear === "string" && (s as any).fiscalYear ? { fiscalYear: (s as any).fiscalYear as string } : {}),
+  const toResult = (segment: SegmentRow, priority: 1 | 2 | 3, noPriorYearFlag = false) => ({
+    name: segment.name,
+    sharePct: segment.percentage,
+    sharePrevPct: typeof segment.prevPercentage === "number" ? segment.prevPercentage : null,
+    growthPct: finiteGrowth(segment),
+    ...(typeof segment.fiscalYear === "string" && segment.fiscalYear ? { fiscalYear: segment.fiscalYear } : {}),
     ...(noPriorYearFlag ? { noPriorYearFlag: true } : {}),
+    priority,
   });
 
-  // Prio 1 (PRIMAER): Growth + steigender Anteil + noch nicht dominant (<50%).
-  const growthAndRisingShare = segments
-    .filter(s =>
-      typeof s.growth === "number" && isFinite(s.growth) && s.growth > 0 &&
-      typeof (s as any).prevPercentage === "number" &&
-      s.percentage > (s as any).prevPercentage &&
-      s.percentage < 50
-    )
-    .sort((a, b) => b.growth! - a.growth!)[0];
-  if (growthAndRisingShare) return toResult(growthAndRisingShare);
+  const growthAndRisingShare = pool
+    .filter((segment) => {
+      const growth = finiteGrowth(segment);
+      return growth != null && growth > 0 &&
+        typeof segment.prevPercentage === "number" &&
+        segment.percentage > segment.prevPercentage &&
+        staysInPrio1(segment, pool);
+    })
+    .sort((a, b) => finiteGrowth(b)! - finiteGrowth(a)!)[0];
+  if (growthAndRisingShare) return toResult(growthAndRisingShare, 1);
 
-  // Prio 2 (SEKUNDAER): hohes Wachstum (>=15%) UND moderater Anteil (<35%),
-  // auch ohne belastbaren Vorjahres-Anteils-Wert.
-  const highGrowthModerateShare = segments
-    .filter(s => typeof s.growth === "number" && isFinite(s.growth) && s.growth >= 15 && s.percentage < 35)
-    .sort((a, b) => b.growth! - a.growth!)[0];
-  if (highGrowthModerateShare) return toResult(highGrowthModerateShare);
+  const shareCap = moderateShareCap(pool);
+  const growthFloor = prio2GrowthFloor(pool);
+  const highGrowthModerateShare = pool
+    .filter((segment) => {
+      const growth = finiteGrowth(segment);
+      return growth != null && growth >= growthFloor && segment.percentage < shareCap;
+    })
+    .sort((a, b) => finiteGrowth(b)! - finiteGrowth(a)!)[0];
+  if (highGrowthModerateShare) return toResult(highGrowthModerateShare, 2);
 
-  // Prio 3 (LETZTER AUSWEG): neu aufgetaucht, NUR mit Mindestumsatzfilter
-  // (>=3% vom Gesamtumsatz) — verhindert, dass Mini-Segmente oder reine
-  // Reporting-Artefakte (z.B. XBOX ohne Vorjahreswert bei MSFT) gewinnen,
-  // waehrend echte kleine, aber materielle neue Sparten weiterhin erkannt
-  // werden. noPriorYearFlag=true signalisiert der UI die Unsicherheit.
-  const brandNew = segments.find(s => s.revenue > 0 && s.prevRevenue == null && s.growth == null && s.percentage >= 3);
-  if (brandNew) return toResult(brandNew, true);
+  const brandNew = pool.find((segment) =>
+    segment.revenue > 0 &&
+    segment.prevRevenue == null &&
+    segment.growth == null &&
+    segment.percentage >= SEGMENT_SELECTION_PARAMS.minNewSharePct
+  );
+  if (brandNew) return toResult(brandNew, 3, true);
 
   return null;
 }
@@ -1041,12 +1139,7 @@ export async function computeManagementScoreForTicker(
 
   const newSeg = identifyNewSegment(input.segments);
   if (newSeg) {
-    const prio = (newSeg as any).noPriorYearFlag
-      ? 3
-      : (typeof newSeg.sharePrevPct === "number" && newSeg.sharePct > newSeg.sharePrevPct && newSeg.sharePct < 50 && (newSeg.growthPct ?? 0) > 0)
-        ? 1
-        : 2;
-    console.log(`[MGMT-SCORE][${upperTicker}] Gewaehltes Segment: \"${newSeg.name}\" (Prio ${prio}) — share=${newSeg.sharePct}%, prevShare=${newSeg.sharePrevPct ?? "n/a"}, growth=${newSeg.growthPct ?? "n/a"}%`);
+    console.log(`[MGMT-SCORE][${upperTicker}] Gewaehltes Segment: \"${newSeg.name}\" (Prio ${newSeg.priority}) — share=${newSeg.sharePct}%, prevShare=${newSeg.sharePrevPct ?? "n/a"}, growth=${newSeg.growthPct ?? "n/a"}%`);
   } else {
     console.log(`[MGMT-SCORE][${upperTicker}] Kein Segment identifiziert — S_Segment faellt auf neutrale Sonderregel (0.35)`);
   }
