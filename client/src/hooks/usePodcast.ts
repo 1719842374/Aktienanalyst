@@ -247,6 +247,12 @@ export async function resolvePodcastCardForRequest<T>(opts: {
 
 export type CardWaitResult = "ready" | "timeout" | "stale";
 
+let podcastCardRefreshTimeoutCount = 0;
+
+export function podcastCardRefreshTimeouts(): number {
+  return podcastCardRefreshTimeoutCount;
+}
+
 /**
  * Wartet, bis die aktuelle Karten-Generation fertig ist.
  * Die Uhr startet hier. Nach Ablauf ist das Ergebnis timeout, nicht die alte Karte.
@@ -1190,6 +1196,10 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     if (outcome === "stale" || requestId !== reqRef.current) {
       postingRef.current = false;
       return;
+    }
+    if (outcome === "timeout") {
+      podcastCardRefreshTimeoutCount += 1;
+      console.error(`[podcast] ticker=${ticker} code=CARD_REFRESH_TIMEOUT class=Timeout message=Karten-Refresh hat die Wartezeit überschritten`);
     }
     const cardForRequest = outcome === "ready" ? cardRef.current : null;
     const sentKey = podcastScriptCacheKey(ticker, nextSource, languageRef.current, voiceRef.current, cardForRequest);
