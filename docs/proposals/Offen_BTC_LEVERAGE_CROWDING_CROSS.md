@@ -36,7 +36,7 @@ Nur für den Fall, dass Philip später `k ≠ 0` freigibt, ist ein Boden notiert
 \hat\sigma_t = \max\left(\sigma^{\mathrm{MAD}}_t,\ q_{0{,}10}\right)
 \]
 
-\(q_{0{,}10}\) ist das prior-only 10. Perzentil der eigenen \(\sigma^{\mathrm{MAD}}\)-Reihe, Rang \(\lceil 0{,}10 \cdot n \rceil\) der Werte strikt vor \(t\), fest vorab und nicht an eine Trefferquote angepasst. Solange `k = 0` gilt, bleibt \(\theta_t = 0\). Der Boden ändert den Schwellwert nicht.
+\(q_{0{,}10}\) ist das prior-only 10. Perzentil der eigenen \(\sigma^{\mathrm{MAD}}\)-Reihe, Rang \(\lceil 0{,}10 \cdot n \rceil\) der Werte strikt vor \(t\), fest vorab und nicht an eine Trefferquote angepasst. Solange `k = 0` gilt, bleibt \(\theta_t = 0\). Der Boden ändert den Schwellwert nicht. Ob `k ≠ 0` (ein 1σ-Band) jemals gilt, ist eine offene Frage an Philip. Bis zu seiner Antwort gilt `k = 0`.
 
 Spread und Sigma, wortgleich zur Implementierung (`:125–130`, `:142–157`, `:290–292`):
 
@@ -174,7 +174,7 @@ Kaplan–Meier auf den Episoden. \(c_i = h_i\), wenn der Treffer vor dem Probene
 
 \(n_k\): Episoden mit \(c_i \ge k\). \(d_k\): Treffer genau bei \(k\). Eine Episode, die vor \(H\) endet, ohne getroffen zu haben, ist zensiert. Sie ist kein Nicht-Treffer.
 
-Anzeige: \(\hat p\) und das Band nur, wenn die Risikomenge \(n_H \ge 8\). Darunter null und die Risikomenge als Zahl. Acht ist `DISPLAY_MIN_RISK_SET` im Studien-Skript, keine Kursschwelle. Bei acht Episoden verschiebt ein einzelner Treffer \(\hat p\) um 0,125; das Band ist die Aussage, der Punkt nicht.
+Anzeige: \(\hat p\) und das Band nur, wenn die Risikomenge \(n_H \ge 8\). Darunter steht im Feld der Text `n_H = x < 8, keine Schätzung`, mit `x` gleich der gezählten Risikomenge. Das Feld bleibt nicht leer, und es wird keine Zahl als Schätzung eingesetzt. Acht ist `DISPLAY_MIN_RISK_SET` im Studien-Skript, keine Kursschwelle. Bei acht Episoden verschiebt ein einzelner Treffer \(\hat p\) um 0,125; das Band ist die Aussage, der Punkt nicht. Release 1 benennt das offen als Anzeige ohne Schätzung, solange die Zahl unter 8 bleibt.
 
 Bedingte Passage: dieselbe KM-Rechnung getrennt für Episoden mit `CrowdingHigh` = true am `detectedIndex` und für Episoden mit `CrowdingHigh` = false. Null im Crowding fällt aus beiden Mengen. Keine Renormierung auf „nicht hoch“.
 
@@ -221,7 +221,7 @@ Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/tes
 - Pfad, der die Barriere nie trifft und \(L \ge H\) hat: Beitrag 0, nicht null.
 - Pfad mit \(L < H\) ohne Treffer: zensiert, kein Nicht-Treffer. KM auf einer Mischung aus Treffer, Überleben und Zensur stimmt mit der Handrechnung überein.
 - Zwei Commits im Abstand \(H/2\) sind eine Episode.
-- \(n_H < 8\): Rückgabe null, Risikomenge gesetzt. \(n_H = 8\): Punkt und Band vorhanden.
+- Zuerst die nicht überlappenden Episoden je Seite auf der eingecheckten Tagesreihe zählen, ohne Live-Abruf. \(n_H < 8\): der Feldtext ist genau `n_H = x < 8, keine Schätzung`. \(n_H = 8\): Punkt und Band vorhanden.
 - Bootstrap mit festem Seed und \(B = 200\) auf einer festen Episode-Liste ist bytegleich bei zweimaligem Lauf.
 - \(\sigma_{30}\) am Tag 0 ändert sich nicht, wenn Schlüsse nach Tag 0 geändert werden. \(D^\star\) benutzt dieses \(\sigma\).
 - Ein Gegen-Cross mitten im Fenster zensiert \(h\) nicht.
@@ -237,7 +237,24 @@ Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/tes
 
 Akzeptanz, bevor irgendetwas davon eine Anzeige verlässt: die drei Skripte exit 0, und kein Aufruf schreibt ein Score-Feld, ein Gate oder `bullConditions`.
 
-Abnahme durch den Bau-Agenten, unabhängig neu gerechnet aus dem Archiv, nicht aus dieser Datei abgeschrieben:
+Seitwärts-Fixture, damit Philip die Kosten von `k = 0` sieht, bevor er über `k` entscheidet. \(s_t = +0{,}001\), wenn \(t \bmod 6 < 3\), sonst \(s_t = -0{,}001\). Das liegt in \([-0{,}2\,\%,\ +0{,}2\,\%]\). `HYSTERESIS_BARS` = 3, Freeze nach 10 Bars. Die nicht preisbasierte Familie ist null, deshalb wird nichts `CONFIRMED`. Gezählt wird jeder Eintritt in `PARTIAL`, `CONFIRMED`, `false_signal` oder `SUPERSEDED`. `PARTIAL` beginnt erst nach dem ersten Commit, einmal je unvollständiger Gegenseite. Die festen Zahlen:
 
-- Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz. \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
-- Tiefs, positive Tiefe \(|D^\star|\), Toleranz ±0.05. Am 22.11.2022 ist das Ziel 0.90. Für 2026 gilt das laufende Minimum am Prüftag; das Ziel 1.41 gilt nur, wenn es kein neueres Tief gibt. Liegt am Prüftag ein neues laufendes Minimum, gilt 1.41 nicht, und der Agent weist den neu gerechneten Wert an diesem Minimum aus.
+| Bars | k | PARTIAL | CONFIRMED | false_signal | SUPERSEDED | Summe |
+|---|---:|---:|---:|---:|---:|---:|
+| 90 | 0 | 29 | 0 | 29 | 0 | 58 |
+| 365 | 0 | 121 | 0 | 120 | 0 | 241 |
+| 90 | 1 | 0 | 0 | 0 | 0 | 0 |
+| 365 | 1 | 0 | 0 | 0 | 0 | 0 |
+
+`k = 1` benutzt den \(\hat\sigma\)-Boden (prior-only 10. Perzentil) und ist nur der Vergleich. Er ist nicht der Default. Auf dieser Reihe liegt \(|s_t|\) unter dem Band, sobald \(\sigma^{\mathrm{MAD}}\) positiv ist. MAD = 0 überspringt den Tag.
+
+Episodenzahl der First-Passage: der Test zählt zuerst die nicht überlappenden Episoden je Seite in der eingecheckten BTC-Tagesreihe. Liegt \(n_H\) unter 8, zeigt das Feld `n_H = x < 8, keine Schätzung`. Release 1 ist damit eine Anzeige ohne Schätzung, solange die Zahl unter 8 bleibt.
+
+**Offene Designfrage an Philip.** Optionale Zeile `Status-Wechsel in den letzten 90 Tagen: n`. Sie wird ohne sein OK nicht gebaut.
+
+Abnahme durch den Bau-Agenten. Kein Live-Abruf in CI. Die Schlüsse stehen als Binance-USD-M-Tagesreihe unter `script/fixtures/`. \(D^\star\) an einem festen Tief braucht nur die Daten bis zu diesem Tag (\(\sigma_{30}\) und \(T\) am Tief). \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
+
+- Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz.
+- Festwert 2022: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
+- Festwert 2026: Snapshot bis zum Tief 01.07.2026. Ziel \(|D^\star| = 1{,}41\), Toleranz ±0.05. Das Referenzdatum des Laufs, der 1.41 geliefert hat, ist offen. Quelle: Infrastruktur-Engineer, Agent `bc-228b1f71-1118-5fe9-9b05-5bbe33928af2`. Kann der Bau-Agent dieses Datum nicht belegen, rechnet er den Wert auf dem Snapshot neu und weist ihn aus, bevor er zum Zielwert wird.
+- Laufendes Minimum, eigener Test, ohne festen Zielwert. Eine schnelle Fixture setzt den nächsten Schluss unter das bisherige Tief, eine langsame hält das Tief über mehrere Bars und unterschreitet es erst danach. Beide prüfen nur, dass das Tiefdatum wandert und \(|D^\star|\) am neuen Tief neu gerechnet wird.
