@@ -577,7 +577,35 @@ Der Crowding-Index ist oben bei `:152` und `:162` definiert. Auf `origin/main` `
 
 Archiv, in diesem Lauf geprüft, ohne Key. `data.binance.vision` Tagesdatei `futures/um/daily/metrics/BTCUSDT`: 2020-08-31 HTTP 404, 2020-09-01 HTTP 200, 2026-12-01 HTTP 200. Die Kopfzeile vom 2020-09-01 enthält `sum_open_interest`, `sum_open_interest_value`, `count_long_short_ratio`, Top-Trader-Ratio und Taker-Ratio, 5-Minuten-Zeilen. Monats-ZIPs derselben Metrics-Familie für 2020-08 und 2020-09: HTTP 404. Funding bleibt wie oben, 2020-01 bis 2026-11, 8h.
 
-Von den 3 unter Variante A unbestätigten Kreuzen liegt nur 2023-09-12 nach dem 2020-09-01. Die anderen zwei liegen davor. Damit ist n = 1 auf der unbestätigten Seite mit OI. Eine Trennung „bestätigt gegen unbestätigt“ wird nicht behauptet. Ein lückenfreies Crowding am Kreuztag ist in diesem Lauf nicht gerechnet: eine Tagesdatei lieferte ein leeres Feld, die Reihe wurde nicht aufgefüllt. Erfundene z-Werte stehen hier nicht.
+Rechnung im vollen Archiv-Lauf, nicht in `--fixtures-only`. `load_metrics` und `load_funding_daily` in `script/btc-hysteresis-k-comparison.py`. Quelle `data.binance.vision`, ohne Key. Metrics-Tage mit verwertbarer letzter Zeile: 2264, vom 2020-09-01 bis 2026-12-01. Funding-Tage mit Mittel: 2526, Monatsarchive 2020-01 bis 2026-11. CME fehlt, kein zweiter Index.
+
+Der Impuls folgt `:152`: letzter 5-Minuten-Druck von `sum_open_interest` (Coin) geteilt durch den Median der 30 Vortage, minus 1. `sum_open_interest_value` liegt in derselben Datei und geht nicht in den Index, weil USD-OI mit dem Preis skaliert. Funding ist das Tagesmittel von \(f_{8h}\cdot 3\cdot 365\). Long/Short ist das Tagesmittel von `count_long_short_ratio`. Robustes z braucht 250 Punkte strikt davor, sonst null. Der Index ist das Mittel von mindestens zwei z, sonst null. Perzentil und Q90 nur aus Indexwerten strikt vor t und nur bei \(n \ge 250\). Sonst `kein Wert`. `CrowdingHigh` ist Index > Q90, sonst null, nicht false.
+
+| Kreuz | Index | Perzentil | CrowdingHigh | z OI | z Funding | z L/S |
+|---|---:|---:|---|---:|---:|---:|
+| 2018-03-31 DC | kein Wert | kein Wert | kein Wert | | | |
+| 2019-04-24 GC | kein Wert | kein Wert | kein Wert | | | |
+| 2019-10-26 DC | kein Wert | kein Wert | kein Wert | | | |
+| 2020-02-18 GC | kein Wert | kein Wert | kein Wert | | | |
+| 2020-03-25 DC | kein Wert | kein Wert | kein Wert | | | |
+| 2020-05-21 GC | kein Wert | kein Wert | kein Wert | | | |
+| 2021-06-19 DC | 0.258 | kein Wert | kein Wert | 1.740 | −0.857 | −0.110 |
+| 2021-09-15 GC | −0.550 | kein Wert | kein Wert | −0.841 | 0.000 | −0.809 |
+| 2022-01-14 DC | kein Wert | kein Wert | kein Wert | | | |
+| 2023-02-07 GC | −0.059 | 0.627 | nein | 0.097 | 0.000 | −0.275 |
+| 2023-09-12 DC | −0.288 | 0.452 | nein | −0.017 | −1.241 | 0.395 |
+| 2023-10-30 GC | −0.481 | 0.297 | nein | −0.680 | 0.264 | −1.027 |
+| 2024-08-10 DC | −1.317 | 0.006 | nein | −1.726 | −1.955 | −0.269 |
+| 2024-10-28 GC | −0.316 | 0.424 | nein | 0.241 | 0.053 | −1.243 |
+| 2025-04-07 DC | −0.023 | 0.665 | nein | −0.267 | −0.592 | 0.790 |
+| 2025-05-22 GC | −0.149 | 0.589 | nein | 0.919 | 0.230 | −1.596 |
+| 2025-11-16 DC | 1.830 | 0.991 | ja | 2.792 | 0.038 | 2.660 |
+| 2026-09-08 GC | −0.180 | 0.568 | nein | −0.246 | 0.064 | −0.359 |
+| letzte Kerze 2026-12-01 | 1.125 | 0.962 | ja | 0.664 | kein Wert | 1.587 |
+
+Kreuze vor dem 2020-09-01 haben kein Metrics-Archiv. 2021-06-19 und 2021-09-15 haben einen Index, aber noch keine 250 Indexwerte davor, deshalb kein Perzentil. 2022-01-14 hat in der zusammengesetzten Reihe keinen Index. Funding am 2026-12-01 fehlt, weil das Monatsarchiv nur bis 2026-11 geprüft ist. Zwei Komponenten reichen an dem Tag.
+
+Trennung, in-sample, keine Inferenz. `CrowdingHigh` ist nur vergleichbar, wo Q90 nicht null ist. Variante A: bestätigt 1 hoch und 7 nicht hoch, 7 ohne Wert. Unbestätigt: 0 hoch, 1 nicht hoch (2023-09-12), 2 ohne Wert. Variante B: die einzige unbestätigte Marke, 2020-02-18, hat keinen Wert. Bestätigt dort 1 hoch und 8 nicht hoch. Hohes Crowding markiert die unbestätigten Kreuze nicht. n der unbestätigten Seite mit einem vergleichbaren Wert ist 1 bei A und 0 bei B.
 
 Vorschlag, nicht eingebunden. Schwellen kommen aus der eigenen Verteilung, prior-only, nicht als feste Zahl. Robustes z über ein benanntes Fenster: Median und MAD der Werte strikt vor t, Skala 1.4826. OI-Änderung und Kursänderung bleiben das Vorzeichenpaar aus dem Formelteil. Funding-Perzentil und Long/Short-Perzentil sind Ränge gegen die eigene Vorgeschichte. CrowdingHigh ist das robuste z über dem eigenen Q90. Fehlt ein Feld oder sind weniger als 250 Vorgänger da, ist der Wert null, Anzeige `kein Wert`, nicht false. Retail gegen institutionell, etwa RSL aus `shared/valuation-signal.ts:788`, ist eine spätere Erweiterung und keine BTC-Hebelquelle auf main. Ob das in Score oder Ampel kommt, entscheidet Philip.
 

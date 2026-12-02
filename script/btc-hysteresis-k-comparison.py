@@ -24,7 +24,8 @@ import math
 import random
 import sys
 import zipfile
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -1342,6 +1343,208 @@ def report_chain_and_funding() -> None:
         print(f"FUNDING rows={len(times)} delta_ms median={deltas[len(deltas)//2]} min={deltas[0]} max={deltas[-1]}")
 
 
+def calendar_days(start: str, end: str) -> list[str]:
+    cursor = datetime.fromisoformat(start).date()
+    stop = datetime.fromisoformat(end).date()
+    days: list[str] = []
+    while cursor <= stop:
+        days.append(cursor.isoformat())
+        cursor += timedelta(days=1)
+    return days
+
+
+def parse_number(text: str) -> float | None:
+    raw = text.strip().strip('"')
+    if raw == "":
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def metrics_day(day: str) -> tuple[str, tuple[float, float, float] | None]:
+    url = f"https://data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/BTCUSDT-metrics-{day}.zip"
+    try:
+        blob = fetch(url)
+    except Exception:
+        return day, None
+    archive = zipfile.ZipFile(io.BytesIO(blob))
+    lines = [line for line in archive.read(archive.namelist()[0]).decode().splitlines() if line]
+    if len(lines) < 2:
+        return day, None
+    header = lines[0].split(",")
+    index = {name: pos for pos, name in enumerate(header)}
+    needed = ("sum_open_interest", "sum_open_interest_value", "count_long_short_ratio")
+    if any(name not in index for name in needed):
+        return day, None
+    last_coin = None
+    last_usd = None
+    ratios: list[float] = []
+    for line in lines[1:]:
+        parts = line.split(",")
+        coin = parse_number(parts[index["sum_open_interest"]]) if len(parts) > index["sum_open_interest"] else None
+        usd = parse_number(parts[index["sum_open_interest_value"]]) if len(parts) > index["sum_open_interest_value"] else None
+        ratio = parse_number(parts[index["count_long_short_ratio"]]) if len(parts) > index["count_long_short_ratio"] else None
+        if coin is not None:
+            last_coin = coin
+        if usd is not None:
+            last_usd = usd
+        if ratio is not None:
+            ratios.append(ratio)
+    if last_coin is None or last_usd is None or not ratios:
+        return day, None
+    return day, (last_coin, last_usd, sum(ratios) / len(ratios))
+
+
+def load_metrics(start: str, end: str) -> dict[str, tuple[float, float, float]]:
+    found: dict[str, tuple[float, float, float]] = {}
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        jobs = [pool.submit(metrics_day, day) for day in calendar_days(start, end)]
+        for job in as_completed(jobs):
+            day, row = job.result()
+            if row is not None:
+                found[day] = row
+    return found
+
+
+def load_funding_daily(start_ym: tuple[int, int], end_ym: tuple[int, int]) -> dict[str, float]:
+    bucket: dict[str, list[float]] = {}
+    year, month = start_ym
+    while (year, month) <= end_ym:
+        ym = f"{year:04d}-{month:02d}"
+        url = f"https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-{ym}.zip"
+        try:
+            blob = fetch(url)
+        except Exception:
+            blob = None
+        if blob is not None:
+            archive = zipfile.ZipFile(io.BytesIO(blob))
+            lines = [line for line in archive.read(archive.namelist()[0]).decode().splitlines() if line and not line.startswith("calc")]
+            for line in lines:
+                parts = line.split(",")
+                if len(parts) < 3:
+                    continue
+                stamp = parse_number(parts[0])
+                rate = parse_number(parts[2])
+                if stamp is None or rate is None:
+                    continue
+                day = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc).date().isoformat()
+                bucket.setdefault(day, []).append(rate * 3 * 365)
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    return {day: sum(values) / len(values) for day, values in bucket.items() if values}
+
+
+def robust_z(prior: list[float], current: float) -> float | None:
+    if len(prior) < SIGMA_WINDOW:
+        return None
+    center = median(prior)
+    mad = median([abs(value - center) for value in prior])
+    if not math.isfinite(mad) or mad == 0:
+        return None
+    return (current - center) / (MAD_SCALE * mad)
+
+
+def report_crowding(dates: list[str], spreads: list[float | None]) -> None:
+    if not dates:
+        print("CROWDING no price dates")
+        return
+    metrics = load_metrics("2020-09-01", dates[-1])
+    funding = load_funding_daily((2020, 1), (int(dates[-1][:4]), int(dates[-1][5:7])))
+    print(f"\n== crowding metrics_days={len(metrics)} funding_days={len(funding)} CME=missing")
+    ordered = sorted(metrics)
+    coin = [metrics[day][0] for day in ordered]
+    usd = [metrics[day][1] for day in ordered]
+    ratio = [metrics[day][2] for day in ordered]
+    impulse: list[float | None] = [None] * len(ordered)
+    for index in range(30, len(ordered)):
+        window = coin[index - 30 : index]
+        center = median(window)
+        if center > 0:
+            impulse[index] = coin[index] / center - 1
+    fund = [funding.get(day) for day in ordered]
+    index_by_day: dict[str, dict[str, float | None]] = {}
+    history_oi: list[float] = []
+    history_f: list[float] = []
+    history_ls: list[float] = []
+    history_index: list[float] = []
+    for index, day in enumerate(ordered):
+        z_oi = None if impulse[index] is None else robust_z(history_oi, impulse[index])
+        z_f = None if fund[index] is None else robust_z(history_f, fund[index])
+        z_ls = robust_z(history_ls, ratio[index])
+        parts = [value for value in (z_oi, z_f, z_ls) if value is not None]
+        score = sum(parts) / len(parts) if len(parts) >= 2 else None
+        percentile = None
+        q90 = None
+        if score is not None and len(history_index) >= SIGMA_WINDOW:
+            percentile = empirical_percentile(score, history_index)
+            q90 = percentile_ceil(history_index, 0.90)
+        index_by_day[day] = {
+            "score": score,
+            "pct": percentile,
+            "q90": q90,
+            "high": None if score is None or q90 is None else score > q90,
+            "z_oi": z_oi,
+            "z_f": z_f,
+            "z_ls": z_ls,
+            "usd": usd[index],
+        }
+        if impulse[index] is not None:
+            history_oi.append(impulse[index])
+        if fund[index] is not None:
+            history_f.append(fund[index])
+        history_ls.append(ratio[index])
+        if score is not None:
+            history_index.append(score)
+
+    def show(label: str, day: str) -> None:
+        row = index_by_day.get(day)
+        if row is None or row["score"] is None:
+            print(f"  {label} {day} kein Wert")
+            return
+        high = "kein Wert" if row["high"] is None else str(row["high"]).lower()
+        pct = "kein Wert" if row["pct"] is None else f"{row['pct']:.3f}"
+        print(
+            f"  {label} {day} score={row['score']:.3f} pct={pct} high={high} "
+            f"z_oi={display_value(row['z_oi'])} z_f={display_value(row['z_f'])} z_ls={display_value(row['z_ls'])}"
+        )
+
+    raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
+    print("== crowding crosses")
+    for cross in raw:
+        if cross["date"] < "2020-09-01":
+            print(f"  {cross['date']} {cross['type']} kein Wert")
+            continue
+        show(cross["type"], cross["date"])
+    show("last", ordered[-1] if ordered else "")
+    unconfirmed_a = {"2020-02-18", "2020-03-25", "2023-09-12"}
+    unconfirmed_b = {"2020-02-18"}
+
+    def split(name: str, missed: set[str]) -> None:
+        high_yes = high_no = missing = 0
+        groups = {"confirmed_high": 0, "confirmed_low": 0, "confirmed_na": 0, "open_high": 0, "open_low": 0, "open_na": 0}
+        for cross in raw:
+            row = index_by_day.get(cross["date"])
+            kind = "open" if cross["date"] in missed else "confirmed"
+            if row is None or row["high"] is None:
+                groups[f"{kind}_na"] += 1
+                missing += 1
+                continue
+            if row["high"]:
+                groups[f"{kind}_high"] += 1
+                high_yes += 1
+            else:
+                groups[f"{kind}_low"] += 1
+                high_no += 1
+        print(f"  split {name} {groups} usable_high={high_yes} usable_low={high_no} missing={missing}")
+
+    split("A", unconfirmed_a)
+    split("B", unconfirmed_b)
+
+
 def pinned_fixture() -> list[dict]:
     return [
         {"date": "2020-02-18", "type": "golden", "index": 0},
@@ -1462,6 +1665,7 @@ def main() -> None:
         dstar(spot, high, spot_low[0], "SPOT-2026")
         if "2026-07-01" in spot:
             dstar(spot, high, "2026-07-01", "SPOT-0701")
+    report_crowding(dates, series)
     report_chain_and_funding()
 
 
