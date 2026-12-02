@@ -79,12 +79,16 @@ Auswertung der Bestätigung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index
 | `UNAVAILABLE` | SMA50, SMA200 oder Spread null. Kein Ersatz durch false. |
 | `PARTIAL` | Spread hat die Null (bei \(k=0\)) passiert, die drei Bars sind noch nicht voll. |
 | `UNCONFIRMED` | Dreierfolge steht, die nicht preisbasierte Familie ist null oder widerspricht nicht aktiv, Freeze noch nicht bestätigt. |
-| `CONFIRMED` | Am Freeze: OI-Zustand in Regime-Richtung und Crowding nicht über dem expandierenden Q90. Beide vorhanden. |
+| `LEVERAGE_CONFIRMED` | Am Freeze: OI-Zustand in Regime-Richtung und Crowding nicht über dem expandierenden Q90. Beide vorhanden. Das ist ein neuer, hebel-spezifischer Status, nicht der Code-Status `confirmed` aus `c441f5c7`. |
 | `CONFLICTED` | Am Freeze mindestens ein nicht-nulles Gegensignal: Crowding über Q90, OI-Zustand gegen das Regime, oder Fragilitäts-Divergenz. |
 | `false_signal` | Gegen-Cross vor dem Freeze, also `detectedIndex` des Gegners ≤ `index + 10`. Anzeige grau. |
 | `SUPERSEDED` | Gegen-Cross nach dem Freeze, also `detectedIndex` des Gegners > `index + 10`. Die Episode ist nicht mehr das aktive Regime. Die Farbe bleibt Grün bei Golden und Rot bei Death. Es gibt keine Umfärbung. `SUPERSEDED` färbt ein Cross nie grau. |
 
 Angezeigt werden nur Episoden, deren Status nicht `CONFIRMED` ist. `CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann. `false_signal` erscheint grau. Ein nach dem Freeze als `SUPERSEDED` markiertes Cross behält die eingefrorene Farbe.
+
+HOLD: Philip's answer pending (where confirmed crosses appear in green).
+
+Ist auf `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d`: `client/src/components/sections/CrossStatusBanner.tsx` und `client/src/lib/taCrossConfirmation.ts` fehlen (`git cat-file -e` schlägt fehl). Das grüne bzw. rote Element ohne Bestätigungslogik ist das rohe MA-Banner `client/src/pages/BTCDashboard.tsx:1514–1530` (Golden emerald ab `:1521`, Death rot). `c441f5c7` (#506, Commit `c441f5c76919c3b27566ad841033d187d9ea6af3`) ist Ancestor von main, die Datei ist nicht im Baum: Revert #520, Squash `65ba08dd5ea9faa00a6f8fdc8cc5277ba95c7e46`. Das ist eine Abhängigkeit und eine mögliche Regression. Nichts davon wird hier wiederhergestellt. Karte 11b und eine Verlinkung von einer Karte zu einem Banner sind offene Designfragen und nicht entschieden.
 
 Gegen das Regime, Golden: OI-Zustand `SHORT_BUILD` oder `LONG_LIQUIDATION`, Crowding über Q90, oder Retail-z positiv bei institutionellem z negativ (Spanne der robusten z größer als 1). Death ist die Vorzeichen-Spiegelung derselben Regel, eine Funktion von `side ∈ {+1,−1}`, kein zweites handgeschriebenes Regelwerk.
 
@@ -233,13 +237,13 @@ Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/tes
 - Q90-Rang \(\lceil 0{,}90 n \rceil\). Der aktuelle Punkt liegt nicht in seiner eigenen Schwelle.
 - Perp- und CME-OI werden nicht addiert. Ein USD-OI, das nur wegen des Preises steigt, ändert den Coin-OI-Zustand nicht.
 - Fehlende Funding-, OI- oder Crowding-Felder bleiben null und werden nicht zu false oder 0.
-- Invertieren von Funding-Vorzeichen, Long/Short (Kehrwert) und der Preisänderungen spiegelt `CONFIRMED` und `CONFLICTED`.
+- Invertieren von Funding-Vorzeichen, Long/Short (Kehrwert) und der Preisänderungen spiegelt `LEVERAGE_CONFIRMED` und `CONFLICTED`.
 
 Akzeptanz, bevor irgendetwas davon eine Anzeige verlässt: die drei Skripte exit 0, und kein Aufruf schreibt ein Score-Feld, ein Gate oder `bullConditions`.
 
-Seitwärts-Fixture, damit Philip die Kosten von `k = 0` sieht, bevor er über `k` entscheidet. \(s_t = +0{,}001\), wenn \(t \bmod 6 < 3\), sonst \(s_t = -0{,}001\). Das liegt in \([-0{,}2\,\%,\ +0{,}2\,\%]\). `HYSTERESIS_BARS` = 3, Freeze nach 10 Bars. Die nicht preisbasierte Familie ist null, deshalb wird nichts `CONFIRMED`. Gezählt wird jeder Eintritt in `PARTIAL`, `CONFIRMED`, `false_signal` oder `SUPERSEDED`. `PARTIAL` beginnt erst nach dem ersten Commit, einmal je unvollständiger Gegenseite. Die festen Zahlen:
+Seitwärts-Fixture, damit Philip die Kosten von `k = 0` sieht, bevor er über `k` entscheidet. \(s_t = +0{,}001\), wenn \(t \bmod 6 < 3\), sonst \(s_t = -0{,}001\). Das liegt in \([-0{,}2\,\%,\ +0{,}2\,\%]\). `HYSTERESIS_BARS` = 3, Freeze nach 10 Bars. Die nicht preisbasierte Familie ist null, deshalb wird nichts `LEVERAGE_CONFIRMED`. Gezählt wird jeder Eintritt in `PARTIAL`, `LEVERAGE_CONFIRMED`, `false_signal` oder `SUPERSEDED`. `PARTIAL` beginnt erst nach dem ersten Commit, einmal je unvollständiger Gegenseite. Die festen Zahlen:
 
-| Bars | k | PARTIAL | CONFIRMED | false_signal | SUPERSEDED | Summe |
+| Bars | k | PARTIAL | LEVERAGE_CONFIRMED | false_signal | SUPERSEDED | Summe |
 |---|---:|---:|---:|---:|---:|---:|
 | 90 | 0 | 29 | 0 | 29 | 0 | 58 |
 | 365 | 0 | 121 | 0 | 120 | 0 | 241 |
@@ -256,5 +260,71 @@ Abnahme durch den Bau-Agenten. Kein Live-Abruf in CI. Die Schlüsse stehen als B
 
 - Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz.
 - Festwert 2022: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
-- Festwert 2026: Snapshot bis zum Tief 01.07.2026. Ziel \(|D^\star| = 1{,}41\), Toleranz ±0.05. Das Referenzdatum des Laufs, der 1.41 geliefert hat, ist offen. Quelle: Infrastruktur-Engineer, Agent `bc-228b1f71-1118-5fe9-9b05-5bbe33928af2`. Kann der Bau-Agent dieses Datum nicht belegen, rechnet er den Wert auf dem Snapshot neu und weist ihn aus, bevor er zum Zielwert wird.
+- Festwert 2026: Snapshot bis zum Tief 01.07.2026. Ziel \(|D^\star| = 1{,}41\), Toleranz ±0.05. Der Test scheitert, wenn das Tief nicht auf 2026-07-01 liegt. Die Zielwerte 01.07.2026 und 1.41 werden dadurch nicht geändert. Das Referenzdatum des Laufs, der 1.41 geliefert hat, ist offen. Quelle: Infrastruktur-Engineer, Agent `bc-228b1f71-1118-5fe9-9b05-5bbe33928af2`. Kann der Bau-Agent dieses Datum nicht belegen, rechnet er den Wert auf dem Snapshot neu und weist ihn aus, bevor er zum Zielwert wird.
 - Laufendes Minimum, eigener Test, ohne festen Zielwert. Eine schnelle Fixture setzt den nächsten Schluss unter das bisherige Tief, eine langsame hält das Tief über mehrere Bars und unterschreitet es erst danach. Beide prüfen nur, dass das Tiefdatum wandert und \(|D^\star|\) am neuen Tief neu gerechnet wird.
+
+## Entscheidungsstütze k = 0 gegen k = 1
+
+`k = 0` bleibt bindend. Die Tabelle ist nur eine Entscheidungsstütze für Philips offene 1σ-Frage. Die Konstanten stammen aus `c441f5c7` (`HYSTERESIS_BARS` = 3, `SIGMA_WINDOW` = 250, `SIGMA_LAG` = 20, `MAD_SCALE` = 1.4826, `MIN_EVENT_INDEX` = 199, `CONFIRM_WINDOW_BARS` = 10) und liegen auf `origin/main` `679d069` nicht im Baum. `k = 1` benutzt den \(\hat\sigma\)-Boden. Ein Hysterese-Commit ist der dritte Bar jenseits von \(\theta\) (`detectedIndex`). Das ist nicht `LEVERAGE_CONFIRMED`.
+
+Quelle der Kurse: Binance-Spot BTCUSDT 1d über `data.binance.vision`, 2017-08-17 bis zur letzten geschlossenen Kerze 2026-12-01. Rechnung: `script/btc-hysteresis-k-comparison.py`. Spread \(s_t = \ln(\mathrm{SMA50}/\mathrm{SMA200})\).
+
+Statuswechsel je Jahr (Summe aus `PARTIAL`, `false_signal`, `SUPERSEDED` und gehaltenem Hysterese-Commit). In dieser Stichprobe sind `false_signal` und `SUPERSEDED` beide 0, weil die Roh-Crosses mehr als 10 Bars auseinanderliegen.
+
+| Fenster | k = 0 | k = 1 |
+|---|---:|---:|
+| 2018 | 3 | 3 |
+| 2019 | 4 | 4 |
+| 2019 Q3/Q4 | 2 | 2 |
+| 2020 | 6 | 3 |
+| 2021 | 4 | 4 |
+| 2022 | 2 | 2 |
+| 2023 | 6 | 2 |
+| 2023 Q2/Q3 | 2 | 0 |
+| 2024 | 4 | 4 |
+| 2025 | 6 | 2 |
+| 2026 bis 2026-12-01 | 2 | 2 |
+| 2018-01-01 bis 2026-12-01 | 37 | 26 |
+
+Roh-Cross seit 2018, Bestätigungsbar = `detectedIndex`. Verzögerung in Bars. Median bei k = 0: 2 (18 von 18). Median bei k = 1: 20 (12 von 18; die sechs ohne Commit zählen nicht in den Median).
+
+| Roh-Cross | Art | Bar | Commit k = 0 | Verzug k = 0 | Commit k = 1 | Verzug k = 1 |
+|---|---|---:|---|---:|---|---:|
+| 2018-03-31 | Death | 226 | 2018-04-02 | 2 | 2018-04-06 | 6 |
+| 2019-04-24 | Golden | 615 | 2019-04-26 | 2 | 2019-05-05 | 11 |
+| 2019-10-26 | Death | 800 | 2019-10-28 | 2 | 2019-12-17 | 52 |
+| 2020-02-18 | Golden | 915 | 2020-02-20 | 2 | keiner | |
+| 2020-03-25 | Death | 951 | 2020-03-27 | 2 | keiner | |
+| 2020-05-21 | Golden | 1008 | 2020-05-23 | 2 | 2020-06-13 | 23 |
+| 2021-06-19 | Death | 1402 | 2021-06-21 | 2 | 2021-07-01 | 12 |
+| 2021-09-15 | Golden | 1490 | 2021-09-17 | 2 | 2021-10-30 | 45 |
+| 2022-01-14 | Death | 1611 | 2022-01-16 | 2 | 2022-02-17 | 34 |
+| 2023-02-07 | Golden | 2000 | 2023-02-09 | 2 | 2023-02-20 | 13 |
+| 2023-09-12 | Death | 2217 | 2023-09-14 | 2 | keiner | |
+| 2023-10-30 | Golden | 2265 | 2023-11-01 | 2 | keiner | |
+| 2024-08-10 | Death | 2550 | 2024-08-12 | 2 | 2024-09-11 | 32 |
+| 2024-10-28 | Golden | 2629 | 2024-10-30 | 2 | 2024-11-14 | 17 |
+| 2025-04-07 | Death | 2790 | 2025-04-09 | 2 | keiner | |
+| 2025-05-22 | Golden | 2835 | 2025-05-24 | 2 | keiner | |
+| 2025-11-16 | Death | 3013 | 2025-11-18 | 2 | 2025-11-28 | 12 |
+| 2026-09-08 | Golden | 3309 | 2026-09-10 | 2 | 2026-10-01 | 23 |
+
+Von k = 1 nie committet: 2020-02-18 Golden, 2020-03-25 Death, 2023-09-12 Death, 2023-10-30 Golden, 2025-04-07 Death, 2025-05-22 Golden. Der Death Cross 2022-01-14 wird bei k = 1 committet, mit 34 Bars Verzug. Der Golden Cross 2020-05-21 ebenfalls, mit 23 Bars Verzug.
+
+## Tief nach dem Hoch 07.10.2025
+
+Binance USD-M BTCUSDT 1d, `data.binance.vision` `futures/um`, letzte geschlossene Kerze 2026-12-01. Argmin der Schlüsse nach 2025-10-07: **2026-06-30, Schluss 58605.4**. Das ist nicht 2026-07-01 (Schluss an diesem Tag 59999.6). Abweichung vom erwarteten Tiefdatum. Die Zielwerte 2026-07-01 und \(|D^\star| = 1{,}41\) bleiben stehen. Der Festwert-Test scheitert an diesem Datum.
+
+\(|D^\star|\) an diesem Tief, mit \(\sigma_{30}\) und \(T\) am Tief: Schluss 2025-10-07 = 121286.5, \(T = 266\) Bars, \(\sigma_{30} = 0{,}023080\), \(|D^\star| = 1{,}373\), neben dem unveränderten Ziel 1.41.
+
+## Data source and failure mode
+
+Der Server liest nur `data.binance.vision`, Pfad `futures/um/daily/metrics/BTCUSDT`: `sum_open_interest`, `sum_open_interest_value`, `count_long_short_ratio`, Top-Trader-Ratio, Taker-Ratio. `fapi.binance.com` wird nicht aufgerufen. Prod und Previews laufen in Render Oregon; von dort liefert `fapi` vermutlich 451. Das ist die Begründung, es nicht zu nutzen, kein in diesem Lauf gemessener Oregon-Code.
+
+Das Metrics-Archiv beginnt am 2020-09-01 (HTTP 200, Zeile mit allen genannten Feldern). 2020-01-01 und 2020-08-31 liefern 404. Vom 2020-09-01 bis 2021-11-09 fehlen keine Tagesdateien (435 von 435). Ein robustes z braucht mindestens 250 Werte strikt davor. Der erste Tag mit 250 Vorgängern ist der 2021-05-09. Das Hoch 2021-11-09 hat 434 Vorgänger und damit genug.
+
+Der Bau-Agent legt einen JSON-Seed im Repo an, mit Quelle und Datendatum. Der HTTP-Status des täglichen Zugs geht ins Server-Log, ohne Keys, und ist im Preview-Build ein Pflichtbeleg. Bei 405 auf `https://api.hyperliquid.xyz/info` (GET, dieser Lauf) und bei jedem anderen Hyperliquid-Zug gilt dasselbe: der Statuscode wird dokumentiert, kein Key, kein erfundener Kurs.
+
+Bei 451 oder jedem anderen Fehler zeigt die Karte den Seed als `Stand <Datum>` und den Live-Wert als n/a mit Grund. Kein Abbruch, keine erfundenen Werte.
+
+Live ist höchstens T−1, weil die Archivdatei nach Tagesende erscheint. Die Karte zeigt das Datum des letzten Datenpunkts, nicht das Abrufdatum. Lücken (fehlende Tage, leere Spalten) werden gezählt und ausgewiesen und nicht aufgefüllt.
