@@ -36,6 +36,8 @@ MIN_EVENT_INDEX = 199
 HYSTERESIS_FREEZE_BARS = 10
 CONFIRM_WINDOW_BARS = 90
 SIGMA_NORM_WINDOW = 365
+SIGNAL_MOVE_K = 1.0
+PRIOR_HORIZON_MIN = 20
 
 
 def fetch(url: str) -> bytes:
@@ -336,6 +338,48 @@ def percentile_ceil(values: list[float], p: float) -> float | None:
     return ordered[rank - 1]
 
 
+def signal_path(closes: list[float], index: int, side: str, horizon: int) -> dict | None:
+    if index < 0 or index + horizon >= len(closes):
+        return None
+    base = closes[index]
+    if base <= 0:
+        return None
+    signed = []
+    for step in range(1, horizon + 1):
+        raw = closes[index + step] / base - 1
+        signed.append(raw if side == "golden" else -raw)
+    return {"ret": signed[-1], "mae": min(signed), "mfe": max(signed)}
+
+
+def prior_horizon_sigma(closes: list[float], index: int, horizon: int) -> float | None:
+    last = index - 1
+    returns = []
+    for cursor in range(horizon, last + 1):
+        prev = closes[cursor - horizon]
+        now = closes[cursor]
+        if prev <= 0 or now <= 0:
+            continue
+        returns.append(now / prev - 1)
+    if len(returns) < PRIOR_HORIZON_MIN:
+        return None
+    center = sum(returns) / len(returns)
+    variance = sum((value - center) ** 2 for value in returns) / (len(returns) - 1)
+    if not math.isfinite(variance) or variance < 0:
+        return None
+    return math.sqrt(variance)
+
+
+def move_label(ret: float | None, sigma: float | None) -> str:
+    if ret is None or sigma is None:
+        return "Fenster unvollständig"
+    threshold = SIGNAL_MOVE_K * sigma
+    if ret > threshold:
+        return "echte Bewegung verpasst"
+    if ret < -threshold:
+        return "Fehlsignal korrekt geschluckt"
+    return "unter der Schwelle"
+
+
 def forward_window(closes: list[float], index: int | None, horizon: int) -> dict | None:
     if index is None or index < 0 or index + horizon >= len(closes):
         return None
@@ -457,6 +501,15 @@ def run_fixtures() -> None:
     assert ampel_color(None, "death") == "yellow"
     assert n_h_field(7) == "n_H = 7 < 8, keine Schätzung"
     assert n_h_field(8) is None
+    climb = [100.0, 110.0, 90.0]
+    golden = signal_path(climb, 0, "golden", 2)
+    death = signal_path(climb, 0, "death", 2)
+    assert golden is not None and death is not None
+    assert math.isclose(golden["ret"], -0.1) and math.isclose(golden["mae"], -0.1) and math.isclose(golden["mfe"], 0.1)
+    assert math.isclose(death["ret"], 0.1) and math.isclose(death["mae"], -0.1) and math.isclose(death["mfe"], 0.1)
+    assert move_label(0.2, 0.1) == "echte Bewegung verpasst"
+    assert move_label(-0.2, 0.1) == "Fehlsignal korrekt geschluckt"
+    assert move_label(0.05, 0.1) == "unter der Schwelle"
     path = [100.0 * math.exp(0.001 * i) for i in range(400)]
     before_shock = sigma_norm(path, 300, 30)
     shocked = path[:]
@@ -671,6 +724,55 @@ def report_ampel(dates: list[str], closes: list[float], spreads: list[float | No
                         f"{rule}h{horizon} ret={stats['ret']:.4f} adv={adverse(row['cross']['type'], stats):.4f}"
                     )
         print(" | ".join(bits))
+    report_unconfirmed(closes, rows)
+
+
+def report_unconfirmed(closes: list[float], rows: list[dict]) -> None:
+    def fmt(value: float | None) -> str:
+        return "na" if value is None else f"{value:.4f}"
+
+    def quartiles(values: list[float]) -> str:
+        if not values:
+            return "n=0"
+        return (
+            f"n={len(values)} med={median(values):.4f} "
+            f"p25={percentile_ceil(values, 0.25):.4f} p75={percentile_ceil(values, 0.75):.4f}"
+        )
+
+    missed = [row for row in rows if row["hit"] is None]
+    confirmed = [row for row in rows if row["hit"] is not None]
+    print(f"\n== unconfirmed n={len(missed)} k={SIGNAL_MOVE_K:g} prior_min={PRIOR_HORIZON_MIN}")
+    for row in missed:
+        cross = row["cross"]
+        sigma = prior_horizon_sigma(closes, cross["index"], 90)
+        path30 = signal_path(closes, cross["index"], cross["type"], 30)
+        path90 = signal_path(closes, cross["index"], cross["type"], 90)
+        label = move_label(None if path90 is None else path90["ret"], sigma)
+        print(
+            f" {cross['date']} {cross['type']} gap={row['gap']} "
+            f"sig30={fmt(None if path30 is None else path30['ret'])} "
+            f"mae30={fmt(None if path30 is None else path30['mae'])} "
+            f"mfe30={fmt(None if path30 is None else path30['mfe'])} "
+            f"sig90={fmt(None if path90 is None else path90['ret'])} "
+            f"mae90={fmt(None if path90 is None else path90['mae'])} "
+            f"mfe90={fmt(None if path90 is None else path90['mfe'])} "
+            f"sigma90={fmt(sigma)} {label}"
+        )
+    bags: dict[str, list[float]] = {key: [] for key in ("gap", "sig30", "mae30", "mfe30", "sig90", "mae90", "mfe90")}
+    for row in confirmed:
+        cross = row["cross"]
+        if row["gap"] is not None:
+            bags["gap"].append(float(row["gap"]))
+        for horizon, prefix in ((30, "30"), (90, "90")):
+            path = signal_path(closes, cross["index"], cross["type"], horizon)
+            if path is None:
+                continue
+            bags[f"sig{prefix}"].append(path["ret"])
+            bags[f"mae{prefix}"].append(path["mae"])
+            bags[f"mfe{prefix}"].append(path["mfe"])
+    print(f"== confirmed n={len(confirmed)} from raw bar")
+    for key, values in bags.items():
+        print(f"  {key} {quartiles(values)}")
 
 
 def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:

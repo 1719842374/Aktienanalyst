@@ -439,7 +439,7 @@ Live ist höchstens T−1, weil die Archivdatei nach Tagesende erscheint. Die Ka
 
 ## Ampel 4/4
 
-`client/src/lib/taCrossConfirmation.ts` liegt nicht auf `main` `679d069758a7037f236b1aa678b8944f1eb50f6d` und nicht in diesem PR. Die vier historischen Kriterien, SHA `c441f5c7`, Historie: Preis auf der Regime-Seite des MA200, mindestens 3 von 5 (`:166`), MACD-Histogramm 3 Bars in Regime-Richtung (`:182`), relative Stärke 20 Bars (`:204`, ohne Benchmark `null` ab `:210`), Volumen V5/V20 an Up-Tagen (`:240`). `CONFIRM_MIN_HITS` ist dort 3 (`:15`). `CONFIRM_WINDOW_BARS` ist dort 10 (`:13`) und ist der Hysterese-Freeze, nicht dieses Fenster.
+`client/src/lib/taCrossConfirmation.ts` liegt nicht auf `main` `cf3f12a942643ec7a7982db31c86cb6eedabf07b` und nicht in diesem PR. Gegen `679d0697` ist auf main nur #532 dazugekommen. Die vier Zeilen `btcAnalysis.ts:1022–1029` sind dieselben. Die vier historischen Kriterien, SHA `c441f5c7`, Historie: Preis auf der Regime-Seite des MA200, mindestens 3 von 5 (`:166`), MACD-Histogramm 3 Bars in Regime-Richtung (`:182`), relative Stärke 20 Bars (`:204`, ohne Benchmark `null` ab `:210`), Volumen V5/V20 an Up-Tagen (`:240`). `CONFIRM_MIN_HITS` ist dort 3 (`:15`). `CONFIRM_WINDOW_BARS` ist dort 10 (`:13`) und ist der Hysterese-Freeze, nicht dieses Fenster.
 
 `btcAnalysis.ts:593–601` auf diesem `main` ist keine 4/4. Die Zeilen hängen den Tageskurs an die Historie. Die laufende BTC-4/4 steht in `client/src/lib/btcAnalysis.ts:1022–1029`: `priceAboveMA200`, `ma50AboveMA200`, `macdAboveZero`, `macdAboveSignal`. `isBull` (`:1029`) verbindet diese vier. `macdRising` wird berechnet und gehört nicht zu `isBull`. Die Aktien-Ampel in `shared/ta-phase.ts:4–7` und `:86` sowie `server/analyze-route.ts:384–394` nimmt als viertes `macdRising`, nicht `macdAboveSignal`.
 
@@ -463,6 +463,30 @@ Maßgeblich für die BTC-Statistik ist `isBull`, damit Banner und Karte später 
 
 „Falsch“ heißt: die Ampel war Grün oder Rot und ein Gegen-Cross kam danach. Bei roh und bei Freeze 10 ist das 17 von 18, weil jeder Cross außer dem letzten irgendwann abgelöst wird. Wilson 95 % für 17/18: 0.74 bis 0.99. Für k = 1: 0.39 bis 0.80. Für 4/4: 0.55 bis 0.91. Die Bänder überlappen.
 
+Die Spalte „advers“ ist nicht die signalgerichtete Rendite. Beim Golden Cross ist sie der tiefste Schluss im Fenster, \(\min(P/P_0 - 1)\). Beim Death Cross ist sie der höchste Schluss, \(\max(P/P_0 - 1)\). Ein negativer Golden-Wert und ein positiver Death-Wert sind beide gegen das Signal. MAE und MFE drehen das Death-Vorzeichen: die signalgerichtete Rendite ist beim Golden Cross \(P_h/P_0 - 1\) und beim Death Cross \(-(P_h/P_0 - 1)\). MAE ist das Minimum dieses Pfads, MFE das Maximum. Positiv heißt in Signalrichtung.
+
+Die Schwelle heißt `SIGNAL_MOVE_K`, Default 1. Die Skala ist die Stichproben-Standardabweichung (Teiler \(n-1\)) der 90-Bar-Renditen, deren Fenster am Tag vor dem Cross endet. Weniger als `PRIOR_HORIZON_MIN` = 20 solche Renditen: keine Einordnung. Liegt die signalgerichtete 90-Bar-Rendite über \(k \cdot \sigma\), heißt das „echte Bewegung verpasst“. Liegt sie darunter mit umgekehrtem Vorzeichen, heißt das „Fehlsignal korrekt geschluckt“. Dazwischen: „unter der Schwelle“. \(n = 3\) ist Beschreibung, keine Inferenz.
+
+| Cross | Art | Bars | σ90 davor | Signal 30 | MAE 30 | MFE 30 | Signal 90 | MAE 90 | MFE 90 | Einordnung |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 2020-02-18 | GC | 36 | 0.764 | −0.394 | −0.528 | −0.023 | −0.042 | −0.528 | −0.018 | unter der Schwelle |
+| 2020-03-25 | DC | 57 | 0.750 | −0.124 | −0.124 | 0.119 | −0.441 | −0.528 | 0.119 | unter der Schwelle |
+| 2023-09-12 | DC | 48 | 0.643 | −0.036 | −0.083 | −0.015 | −0.597 | −0.709 | −0.015 | unter der Schwelle |
+
+Keiner der drei liegt außerhalb einer historischen 90-Bar-Standardabweichung. Der 12.09.2023 kommt am nächsten: −0.597 gegen 0.643. Alle drei signalgerichteten 90-Bar-Renditen sind negativ, also gegen das Signal, aber kleiner als die Schwelle. Das ist keine Aussage, dass das Schlucken richtig war.
+
+Dieselben Kennzahlen für die 15 bestätigten Crosses, gemessen am Roh-Tag. Der letzte Cross hat kein 90-Bar-Fenster und keinen Gegen-Cross, deshalb stehen dort 14 Werte.
+
+| Kennzahl | n | Median | P25 | P75 |
+|---|---:|---:|---:|---:|
+| Abstand | 14 | 182 | 115 | 296 |
+| Signal 30 | 15 | 0.064 | −0.086 | 0.230 |
+| MAE 30 | 15 | −0.036 | −0.124 | −0.030 |
+| MFE 30 | 15 | 0.114 | 0.069 | 0.252 |
+| Signal 90 | 14 | 0.095 | 0.005 | 0.259 |
+| MAE 90 | 14 | −0.099 | −0.256 | −0.033 |
+| MFE 90 | 14 | 0.297 | 0.155 | 0.362 |
+
 Die drei Paare, Rendite und adverses Extrem ab dem rohen Tag und ab der Farbe. 4/4 bleibt bei den ersten beiden Gelb.
 
 | Paar | Abstand | 4/4 | roh 30 / 90 | Freeze-10 30 / 90 | 4/4 30 / 90 |
@@ -473,7 +497,7 @@ Die drei Paare, Rendite und adverses Extrem ab dem rohen Tag und ab der Farbe. 4
 
 Von den drei Paaren färbt 4/4 eines falsch (2025-04-07, Rot am Cross-Tag, Gegen-Cross 45 Bars später). Die anderen zwei bleiben Gelb. k = 1 färbt keines der drei.
 
-Vorschlag, nicht entschieden: 4/4 ersetzt \(k\) und den 10-Bar-Freeze nicht. \(k = 0\) bleibt der Gültigkeitsfilter des Cross. 4/4 ist die einzige Farbe. Der Freeze malt nicht. Begründung: 4/4 und 4/4 plus Hysterese färben dieselben 15 Crosses, der Verzug-Median ist beide Male 2. Der Freeze färbt auch die zwei Paare, die 4/4 nie erreicht. \(n = 18\). 90 auf das beobachtete Maximum 20 zu kürzen wäre Data-Snooping. Nach Fensterablauf ohne 4/4: Gelb mit „nicht bestätigt“. Das ist der offene Vorschlag an Philip, keine `false_signal`-Entscheidung.
+Vorschlag, nicht entschieden: 4/4 ersetzt \(k\) und den 10-Bar-Freeze nicht. \(k = 0\) bleibt der Gültigkeitsfilter des Cross. 4/4 ist die einzige Farbe. Der Freeze malt nicht. Begründung: 4/4 und 4/4 plus Hysterese färben dieselben 15 Crosses, der Verzug-Median ist beide Male 2. Der Freeze färbt auch die drei Crosses, die 4/4 nie erreicht: 2020-02-18, 2020-03-25 und 2023-09-12. \(n = 18\). 90 auf das beobachtete Maximum 20 zu kürzen wäre Data-Snooping. Nach Fensterablauf ohne 4/4: Gelb mit „nicht bestätigt“. Das ist der offene Vorschlag an Philip, keine `false_signal`-Entscheidung.
 
 ## Funding
 
