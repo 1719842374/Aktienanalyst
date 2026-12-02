@@ -24,6 +24,7 @@ import {
   resolveStockPodcastVoice,
 } from "../shared/podcast-types";
 import { buildPodcastFacts, hashPodcastFacts } from "../shared/podcast-facts";
+import { readCardValuation } from "./podcast-card-valuation";
 import { priceLabelFor } from "../shared/podcast-speak";
 import { callLLMJsonOutcome, isLLMAvailable } from "./llm-openrouter";
 import {
@@ -229,7 +230,8 @@ export async function handleStockPodcastScript(
   const analyzeMs = Date.now() - analyzeStarted;
   const scriptStarted = Date.now();
 
-  const facts = buildPodcastFacts(pack, now);
+  const card = readCardValuation(ticker);
+  const facts = buildPodcastFacts(pack, now, card);
   const factsHash = hashPodcastFacts(facts.values, facts.narrativeKey);
   const voice = resolveStockPodcastVoice(parsed.data.voice, language);
   const scriptHit = !regenerate ? readCachedScript({ ticker, day: pack.day, source, factsHash, voiceId: voice.id, language }) : null;
@@ -271,7 +273,7 @@ export async function handleStockPodcastScript(
     const outcome = await callLLMJsonOutcome(opts);
     return outcome.ok ? { data: outcome.data, modelUsed: outcome.modelUsed } : { data: null, modelUsed: null, reason: outcome.reason };
   });
-  const rendered = await renderStockPodcastScript({ pack, source, voiceId: voice.id, language, llm, now });
+  const rendered = await renderStockPodcastScript({ pack, source, voiceId: voice.id, language, llm, now, card });
   if (!rendered.ok) {
     podcastDailyRefund(ticker, now);
     return {

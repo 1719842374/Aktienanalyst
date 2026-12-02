@@ -335,6 +335,36 @@ function plainSectorFlag(flag: string | null): string | null {
   return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 
+/** Risikosatz, PT und Kurs der offenen Karte 10. Keine frischen Risiken. */
+export interface PodcastCardValuation {
+  analystPt: number;
+  price: number;
+  totalDamagePct: number;
+}
+
+function damageInRange(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+/** Dieselben Felder wie Section8: expectedDamage-Summe, Analyst-PT-Median, Kurs. */
+export function podcastCardValuation(data: unknown): PodcastCardValuation | null {
+  if (!data || typeof data !== "object") return null;
+  const row = data as { risks?: unknown; analystPT?: { median?: unknown }; currentPrice?: unknown };
+  if (!Array.isArray(row.risks) || row.risks.length === 0) return null;
+  let totalDamagePct = 0;
+  for (const risk of row.risks) {
+    const damage = risk && typeof risk === "object" ? (risk as { expectedDamage?: unknown }).expectedDamage : null;
+    if (!damageInRange(damage)) return null;
+    totalDamagePct += damage;
+  }
+  if (!Number.isFinite(totalDamagePct)) return null;
+  const analystPt = row.analystPT?.median;
+  const price = row.currentPrice;
+  if (typeof analystPt !== "number" || !Number.isFinite(analystPt) || analystPt <= 0) return null;
+  if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) return null;
+  return { analystPt, price, totalDamagePct };
+}
+
 export function hashPodcastFacts(values: PodcastFactValues, narrative = ""): string {
   const keys = Object.keys(values).sort();
   const canon = JSON.stringify({
@@ -466,6 +496,22 @@ function rateFor(currency: string, reported: string, reportedFx: number | null, 
   return null;
 }
 
+function valuationFromCard(card: PodcastCardValuation): PodcastValuationAnchor {
+  const target = card.analystPt * (1 - card.totalDamagePct / 100);
+  return {
+    analystPt: card.analystPt,
+    totalDamagePct: card.totalDamagePct,
+    target,
+    upsideVsPricePct: (target / card.price - 1) * 100,
+    analystVsPricePct: (card.analystPt / card.price - 1) * 100,
+    priceUsd: card.price,
+    invertedPerShare: null,
+    invertedVsPtPct: null,
+    gapNegative: false,
+    wideDivergence: false,
+  };
+}
+
 function readValuation(
   analysis: any,
   priceUsd: number | null,
@@ -473,7 +519,10 @@ function readValuation(
   listingFx: number | null,
   reported: string,
   reportedFx: number | null,
+  card?: PodcastCardValuation | null,
 ): PodcastValuationAnchor | null {
+  if (card === null) return null;
+  if (card) return valuationFromCard(card);
   const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
   if (!risks.length || !risks.every((row: any) => finite(row?.expectedDamage))) return null;
   const totalDamagePct = risks.reduce((sum: number, row: any) => sum + row.expectedDamage, 0);
@@ -548,7 +597,7 @@ function narrativeKeyOf(input: {
   return JSON.stringify(input);
 }
 
-export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFacts {
+export function buildPodcastFacts(pack: FullAiPack, now = new Date(), card?: PodcastCardValuation | null): PodcastFacts {
   const analysis = pack.analysis ?? {};
   const input = buildExecSummaryInputFromAnalysis(analysis);
   const internals = analysis._podcastInternals ?? {};
@@ -610,7 +659,7 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
   const upsides = catalystUpsides(analysis, riskRows);
   const regionPack = readRegions(analysis);
   const chinaGeo = readChinaGeo(analysis);
-  const valuation = readValuation(analysis, priceForValuation, listing, listingFx, reported, reportedFx);
+  const valuation = readValuation(analysis, priceForValuation, listing, listingFx, reported, reportedFx, card);
   const catalystLogic = proseWithoutDigits(analysis?.catalystReasoning?.whyInteresting);
   const thesisEn = proseWithoutDigits(analysis?.growthThesisEn) ?? proseWithoutDigits(analysis?.thesisEn);
   const fcfMargin = finite(analysis.fcfMargin) && analysis.fcfMargin !== 0 ? analysis.fcfMargin : null;

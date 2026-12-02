@@ -5,7 +5,9 @@
  *   env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx --tsconfig script/tsconfig.jsx.json script/test-ki-podcast-s10-s17.ts
  */
 import assert from "node:assert/strict";
-import { buildPodcastFacts } from "../shared/podcast-facts";
+import { buildPodcastFacts, hashPodcastFacts, podcastCardValuation } from "../shared/podcast-facts";
+import { readCardValuation } from "../server/podcast-card-valuation";
+import { buildAnalyzeCacheKey } from "../server/peer-cache-key";
 import { speakPercent, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
 import { invertedDcf } from "../shared/valuation-signal";
 import {
@@ -588,6 +590,45 @@ function main(): void {
   assert.equal(/\[member\]/i.test(xbrlSpoken), false, xbrlSpoken);
   assert.match(xbrlSpoken, /Europe Middle East and Africa/);
   assert.match(xbrlSpoken, /Data Center/);
+
+  const nvdaDamage = (1 - 146.79 / 230) * 100;
+  const cardPrice = 151.52;
+  const card = { analystPt: 230, price: cardPrice, totalDamagePct: nvdaDamage };
+  const fresh = nvdaAnalysis({
+    currentPrice: 100,
+    analystPT: { median: 999 },
+    risks: [{ name: "Frisch", category: "Binary", ew: 10, impact: 10, expectedDamage: 50 }],
+  });
+  const cardFacts = buildPodcastFacts(pack(fresh), NOON, card);
+  const cardVal = cardFacts.measures?.valuation;
+  assert.ok(cardVal);
+  assert.equal(cardVal.analystPt, 230);
+  assert.equal(Math.round(cardVal.totalDamagePct * 10) / 10, 36.2);
+  assert.equal(Math.round(cardVal.target * 100) / 100, 146.79);
+  assert.equal(Math.round(cardVal.upsideVsPricePct * 10) / 10, -3.1);
+  assert.equal(Math.round(cardVal.analystVsPricePct * 10) / 10, 51.8);
+  const cardSpoken = fallbackParagraph("inversion", buildSpeechSheet(cardFacts, "de"));
+  assert.ok(cardSpoken.includes(speakPriceShown(146.79) ?? ""), cardSpoken);
+  assert.ok(cardSpoken.includes(speakPriceShown(230) ?? ""), cardSpoken);
+  const otherCard = buildPodcastFacts(pack(fresh), NOON, { ...card, totalDamagePct: nvdaDamage + 1 });
+  assert.notEqual(
+    hashPodcastFacts(cardFacts.values, cardFacts.narrativeKey),
+    hashPodcastFacts(otherCard.values, otherCard.narrativeKey),
+  );
+  const missingCard = buildPodcastFacts(pack(fresh), NOON, null);
+  assert.equal(missingCard.measures?.valuation, null);
+  const missingSpoken = fallbackParagraph("inversion", buildSpeechSheet(missingCard, "de"));
+  assert.equal(/risikoadjustierte Zielkurs|Analysten-Zielkurs/.test(missingSpoken), false, missingSpoken);
+  const stored = {
+    currentPrice: cardPrice,
+    analystPT: { median: 230 },
+    risks: [{ name: "Export", expectedDamage: nvdaDamage }],
+  };
+  assert.equal(podcastCardValuation(stored)?.analystPt, 230);
+  assert.equal(podcastCardValuation({ ...stored, risks: [{ expectedDamage: 120 }] }), null);
+  const cardKey = buildAnalyzeCacheKey("NVDA", true, [], []);
+  const loaded = readCardValuation("nvda", asked => asked === cardKey ? stored : null);
+  assert.equal(loaded?.totalDamagePct, nvdaDamage);
 
   console.log("ok ki podcast s10 s17 s3");
 }
