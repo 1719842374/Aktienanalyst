@@ -36,6 +36,7 @@
  * IMMER identisch auf diesen Randfall.
  */
 import type { StockAnalysis } from "./schema";
+import { FX_RATE_UNAVAILABLE_REASON } from "./data-source";
 import { LYNCH_DCF_DEFAULTS, resolveLynchDcfOverrides, type LynchDcfOverrides } from "./lynch-dcf-defaults";
 import type { LynchClass } from "../server/catalyst-engine";
 import {
@@ -337,13 +338,16 @@ function buildRawDefaultDcfParams(data: StockAnalysis): FCFFDCFParams {
   const taxR = DCF_DEFAULT_TAX;
   const rd = DCF_DEFAULT_RD;
 
-  // EBIT margin — prefer actual operating income, fall back to EBITDA proxy
-  const ebitMarginDefault =
-    data.operatingIncome > 0 && data.revenue > 0
+  // EBIT margin — prefer actual operating income, fall back to EBITDA proxy.
+  // Fehlender FX-Kurs: kein 15-%-Platzhalter.
+  const fxNa = data.dcfNaReason === FX_RATE_UNAVAILABLE_REASON;
+  const ebitMarginDefault = fxNa
+    ? Number.NaN
+    : data.operatingIncome > 0 && data.revenue > 0
       ? +((data.operatingIncome / data.revenue) * 100).toFixed(1)
       : data.ebitda > 0 && data.revenue > 0
-      ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
-      : 15;
+        ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
+        : 15;
 
   // Capex — prefer real CapEx from cash flow statement (Section5 logic, authoritative)
   const fsCapex = data.financialStatements?.cashFlow?.capex;
@@ -362,12 +366,13 @@ function buildRawDefaultDcfParams(data: StockAnalysis): FCFFDCFParams {
   // im lokalen State, siehe Section5.tsx `params`/`updateParam`; buildDefaultDCFParams() wird
   // NIE erneut aufgerufen, nachdem der Nutzer manuell etwas geändert hat).
   const lynchClass = (data.lynchClass ?? null) as LynchClass | null;
-  const ebitMarginPhase1ForLynch =
-    data.operatingIncome > 0 && data.revenue > 0
+  const ebitMarginPhase1ForLynch = fxNa
+    ? Number.NaN
+    : data.operatingIncome > 0 && data.revenue > 0
       ? +((data.operatingIncome / data.revenue) * 100).toFixed(1)
       : data.ebitda > 0 && data.revenue > 0
-      ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
-      : 15;
+        ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
+        : 15;
   const lynchOverrides = resolveLynchDcfOverrides({
     lynchClass,
     sectorG1: sp.growthAssumptions.g1 || 0,
