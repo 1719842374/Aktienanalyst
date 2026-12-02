@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 import math
+import random
 import zipfile
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
@@ -157,7 +158,7 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
     regime: str | None = None
     commits: list[dict] = []
     events: list[dict] = []
-    partial = false_signal = superseded = confirmed = 0
+    partial = false_signal = superseded = hysteresis_confirmed = 0
     prior_sigma: list[float] = []
     for index, _date in enumerate(dates):
         sigma = None if k == 0 else sigma_at(spreads, index)
@@ -224,16 +225,16 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                 regime = nxt
         for episode in commits:
             if episode["resolved"] == "open" and index >= episode["index"] + CONFIRM_WINDOW_BARS:
-                episode["resolved"] = "CONFIRMED"
-                confirmed += 1
+                episode["resolved"] = "HYSTERESIS_CONFIRMED"
+                hysteresis_confirmed += 1
                 freeze_at = episode["index"] + CONFIRM_WINDOW_BARS
-                events.append({"date": dates[freeze_at], "kind": "HYST_COMMIT_HELD"})
+                events.append({"date": dates[freeze_at], "kind": "HYSTERESIS_CONFIRMED"})
     return {
         "partial": partial,
         "false_signal": false_signal,
         "superseded": superseded,
-        "confirmed": confirmed,
-        "changes": partial + false_signal + superseded + confirmed,
+        "hysteresis_confirmed": hysteresis_confirmed,
+        "changes": partial + false_signal + superseded + hysteresis_confirmed,
         "commits": commits,
         "events": events,
     }
@@ -266,8 +267,175 @@ def match_crosses(raw: list[dict], commits: list[dict]) -> list[dict]:
             None,
         )
         delay = None if hit is None else hit["detected"] - cross["index"]
-        rows.append({**cross, "confirmed": hit["date"] if hit else None, "detected": None if hit is None else hit["detected"], "delay": delay})
+        rows.append({**cross, "commit_date": hit["date"] if hit else None, "detected": None if hit is None else hit["detected"], "delay": delay})
     return rows
+
+
+MIN_PRIOR_GAPS = 5
+BOOTSTRAP_B = 2000
+BOOTSTRAP_SEED = 20261202
+
+
+def percentile_ceil(values: list[float], p: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = math.ceil(p * len(ordered))
+    rank = min(max(rank, 1), len(ordered))
+    return ordered[rank - 1]
+
+
+def forward_window(closes: list[float], index: int | None, horizon: int) -> dict | None:
+    if index is None or index < 0 or index + horizon >= len(closes):
+        return None
+    base = closes[index]
+    path = [closes[index + step] / base - 1 for step in range(1, horizon + 1)]
+    return {"ret": path[-1], "trough": min(path), "peak": max(path)}
+
+
+def gap_status(gap: int | None, freeze: float | None) -> str:
+    if gap is None:
+        return "held"
+    if freeze is None:
+        return "n/a"
+    if gap <= freeze:
+        return "false_signal"
+    return "SUPERSEDED"
+
+
+def bootstrap_median_interval(gaps: list[int]) -> tuple[float, float, float]:
+    rng = random.Random(BOOTSTRAP_SEED)
+    count = len(gaps)
+    draws = []
+    for _ in range(BOOTSTRAP_B):
+        sample = [gaps[rng.randrange(count)] for _ in range(count)]
+        draws.append(median([float(value) for value in sample]))
+    draws.sort()
+    low = draws[math.ceil(0.025 * BOOTSTRAP_B) - 1]
+    high = draws[math.ceil(0.975 * BOOTSTRAP_B) - 1]
+    return median([float(value) for value in gaps]), low, high
+
+
+def signed_return(kind: str, value: float) -> float:
+    return value if kind == "golden" else -value
+
+
+def summarize_returns(rows: list[dict], horizon: int) -> str:
+    usable = [row for row in rows if row.get(f"ret{horizon}") is not None]
+    if not usable:
+        return f"h{horizon} n=0"
+    returns = [row[f"ret{horizon}"] for row in usable]
+    hits = sum(1 for row in usable if signed_return(row["type"], row[f"ret{horizon}"]) > 0)
+    return (
+        f"h{horizon} n={len(usable)} mean={sum(returns)/len(returns):.4f} "
+        f"median={median(returns):.4f} hit={hits/len(usable):.3f}"
+    )
+
+
+def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
+    raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
+    gaps = [raw[i + 1]["index"] - raw[i]["index"] for i in range(len(raw) - 1)]
+    point, low, high = bootstrap_median_interval(gaps)
+    print(
+        f"\n== gaps n={len(gaps)} median={point:.1f} "
+        f"boot2.5={low:.1f} boot97.5={high:.1f} B={BOOTSTRAP_B} seed={BOOTSTRAP_SEED}"
+    )
+    print("gaps", " ".join(str(gap) for gap in gaps))
+
+    matched = {k: match_crosses(raw, run_machine(dates, spreads, k)["commits"]) for k in (0.0, 0.5, 1.0)}
+    print(f"k=0.5 missed {sum(1 for row in matched[0.5] if row['commit_date'] is None)} "
+          f"median_delay={median([float(row['delay']) for row in matched[0.5] if row['delay'] is not None])}")
+    print("k=0.5 MISSED")
+    for row in matched[0.5]:
+        if row["commit_date"] is None:
+            print(f"  {row['date']} {row['type']}")
+
+    print("\n== per cross")
+    for i, cross in enumerate(raw):
+        gap = gaps[i] if i < len(gaps) else None
+        prior = gaps[: i - 1] if i else []
+        adaptive = len(prior) >= MIN_PRIOR_GAPS
+        freeze_med = median([float(value) for value in prior]) if adaptive else 10.0
+        freeze_p25 = percentile_ceil([float(value) for value in prior], 0.25) if adaptive else 10.0
+        pair = gap is not None and adaptive and gap <= freeze_med
+        within60 = gap is not None and gap <= 60
+        bits = [
+            cross["date"], cross["type"],
+            f"gap={gap}", f"w60={'yes' if within60 else 'no'}",
+            f"adapt={'yes' if adaptive else 'no'}",
+            f"frMed={freeze_med:.1f}", f"frP25={None if freeze_p25 is None else round(freeze_p25, 1)}",
+            f"pair={'yes' if pair else 'no'}",
+        ]
+        for k in (0.0, 1.0):
+            row = matched[k][i]
+            label = "kein Commit" if row["commit_date"] is None else gap_status(gap, 10)
+            bits.append(f"k{k:g}:{label}")
+            for horizon in (30, 90):
+                stats = forward_window(closes, row["detected"], horizon)
+                if stats is None:
+                    bits.append(f"k{k:g}h{horizon}=na")
+                else:
+                    adverse = stats["trough"] if cross["type"] == "golden" else stats["peak"]
+                    bits.append(f"k{k:g}h{horizon} ret={stats['ret']:.4f} adv={adverse:.4f}")
+        for length in (10, 20, 40):
+            bits.append(f"F{length}:{gap_status(gap, length)}")
+        bits.append(f"Fmed:{gap_status(gap, freeze_med)}")
+        bits.append(f"Fp25:{gap_status(gap, freeze_p25)}")
+        print(" | ".join(bits))
+
+    def cohort(rows: list[dict], rule: str) -> list[dict]:
+        kept = []
+        for row in rows:
+            if row["status_" + rule] == "false_signal":
+                continue
+            if row.get("ret90") is None and row.get("ret30") is None:
+                continue
+            kept.append(row)
+        return kept
+
+    enriched = []
+    for i, cross in enumerate(raw):
+        gap = gaps[i] if i < len(gaps) else None
+        prior = gaps[: i - 1] if i else []
+        adaptive = len(prior) >= MIN_PRIOR_GAPS
+        freeze_med = median([float(value) for value in prior]) if adaptive else 10.0
+        freeze_p25 = percentile_ceil([float(value) for value in prior], 0.25) if adaptive else 10.0
+        base = matched[0.0][i]
+        item = {
+            "date": cross["date"],
+            "type": cross["type"],
+            "delay": base["delay"],
+            "status_f10": gap_status(gap, 10),
+            "status_med": gap_status(gap, freeze_med),
+            "status_p25": gap_status(gap, freeze_p25),
+        }
+        for horizon in (30, 90):
+            stats = forward_window(closes, base["detected"], horizon)
+            item[f"ret{horizon}"] = None if stats is None else stats["ret"]
+        enriched.append(item)
+
+    def report_split(name: str, rows: list[dict], status_key: str) -> None:
+        survivors = [row for row in rows if row[status_key] != "false_signal"]
+        print(f"  {name} n={len(rows)} false={sum(1 for row in rows if row[status_key]=='false_signal')} "
+              f"super={sum(1 for row in rows if row[status_key]=='SUPERSEDED')} "
+              f"held={sum(1 for row in rows if row[status_key]=='held')} "
+              f"delay_median={median([float(row['delay']) for row in rows if row['delay'] is not None])}")
+        print("   all", summarize_returns(rows, 30), summarize_returns(rows, 90))
+        print("   survive", summarize_returns(survivors, 30), summarize_returns(survivors, 90))
+
+    print("\n== IS/OOS k=0")
+    ins = [row for row in enriched if row["date"] < "2023-01-01"]
+    oos = [row for row in enriched if row["date"] >= "2023-01-01"]
+    for label, rows in (("IS", ins), ("OOS", oos)):
+        for key in ("status_f10", "status_med", "status_p25"):
+            report_split(f"{label} {key}", rows, key)
+
+    print("\n== fixed freeze counts")
+    for length in (10, 20, 40):
+        labels = [gap_status(gap, length) for gap in gaps]
+        last = "held"
+        labels.append(last)
+        print(f"  F{length} false={labels.count('false_signal')} super={labels.count('SUPERSEDED')} held={labels.count('held')}")
 
 
 def in_span(date: str, start: str, end: str) -> bool:
@@ -279,7 +447,7 @@ def count_between(result: dict, start: str, end: str) -> int:
     # PARTIAL dates were stored only as a counter. Recompute from commit/resolve dates in range
     # plus the stored partial counter is global. Count resolved events and commits by date.
     changes = 0
-    changes += sum(1 for commit in result["commits"] if in_span(commit["date"], start, end) and commit["resolved"] == "CONFIRMED")
+    changes += sum(1 for commit in result["commits"] if in_span(commit["date"], start, end) and commit["resolved"] == "HYSTERESIS_CONFIRMED")
     changes += sum(1 for commit in result["commits"] if commit.get("resolved") in ("false_signal", "SUPERSEDED") and False)
     return changes
 
@@ -326,25 +494,26 @@ def main() -> None:
         "2023Q2Q3": ("2023-04-01", "2023-09-30"),
         "2018-heute": ("2018-01-01", dates[-1]),
     }
-    for k in (0.0, 1.0):
+    for k in (0.0, 0.5, 1.0):
         result = run_machine(dates, series, k)
-        print(f"\n== k={k:g} total changes {result['changes']} P {result['partial']} held {result['confirmed']} F {result['false_signal']} S {result['superseded']} commits {len(result['commits'])}")
+        print(f"\n== k={k:g} total changes {result['changes']} P {result['partial']} hysteresis_confirmed {result['hysteresis_confirmed']} F {result['false_signal']} S {result['superseded']} commits {len(result['commits'])}")
         for year in range(2018, 2027):
             start, end = f"{year}-01-01", f"{year}-12-31"
             kinds = [event["kind"] for event in result["events"] if start <= event["date"] <= end]
-            print(f"  {year} changes {len(kinds)} " + " ".join(f"{kind} {kinds.count(kind)}" for kind in ("PARTIAL", "false_signal", "SUPERSEDED", "HYST_COMMIT_HELD")))
+            print(f"  {year} changes {len(kinds)} " + " ".join(f"{kind} {kinds.count(kind)}" for kind in ("PARTIAL", "false_signal", "SUPERSEDED", "HYSTERESIS_CONFIRMED")))
         for name, (start, end) in windows.items():
             kinds = [event["kind"] for event in result["events"] if start <= event["date"] <= end]
-            print(f"  window {name} changes {len(kinds)} " + " ".join(f"{kind} {kinds.count(kind)}" for kind in ("PARTIAL", "false_signal", "SUPERSEDED", "HYST_COMMIT_HELD")))
+            print(f"  window {name} changes {len(kinds)} " + " ".join(f"{kind} {kinds.count(kind)}" for kind in ("PARTIAL", "false_signal", "SUPERSEDED", "HYSTERESIS_CONFIRMED")))
 
+    report_freeze_and_paths(dates, closes, series)
     raw = [cross for cross in raw_crosses(dates, series) if cross["date"] >= "2018-01-01"]
     for k in (0.0, 1.0):
         matched = match_crosses(raw, run_machine(dates, series, k)["commits"])
         delays = [row["delay"] for row in matched if row["delay"] is not None]
-        missed = [row for row in matched if row["confirmed"] is None]
+        missed = [row for row in matched if row["commit_date"] is None]
         print(f"\n== crosses k={k:g} n={len(matched)} missed={len(missed)} median_delay={median([float(d) for d in delays]) if delays else None}")
         for row in matched:
-            print(f"  {row['date']} {row['type']:6} raw#{row['index']} conf={row['confirmed']} delay={row['delay']}")
+            print(f"  {row['date']} {row['type']:6} raw#{row['index']} commit={row['commit_date']} delay={row['delay']}")
         print("  MISSED")
         for row in missed:
             print(f"  {row['date']} {row['type']}")

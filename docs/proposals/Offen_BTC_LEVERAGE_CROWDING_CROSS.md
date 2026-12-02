@@ -84,7 +84,7 @@ Auswertung der Bestätigung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index
 | `false_signal` | Gegen-Cross vor dem Freeze, also `detectedIndex` des Gegners ≤ `index + 10`. Anzeige grau. |
 | `SUPERSEDED` | Gegen-Cross nach dem Freeze, also `detectedIndex` des Gegners > `index + 10`. Die Episode ist nicht mehr das aktive Regime. Die Farbe bleibt Grün bei Golden und Rot bei Death. Es gibt keine Umfärbung. `SUPERSEDED` färbt ein Cross nie grau. |
 
-Angezeigt werden nur Episoden, deren Status nicht `CONFIRMED` ist. `CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann. `false_signal` erscheint grau. Ein nach dem Freeze als `SUPERSEDED` markiertes Cross behält die eingefrorene Farbe.
+Angezeigt werden nur Episoden, deren Status nicht `LEVERAGE_CONFIRMED` ist. `LEVERAGE_CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann. `false_signal` erscheint grau. Ein nach dem Freeze als `SUPERSEDED` markiertes Cross behält die eingefrorene Farbe.
 
 HOLD: Philip's answer pending (where confirmed crosses appear in green).
 
@@ -265,7 +265,7 @@ Die Festwerte sind auf blockchain.info `market-price` gerechnet, ein Punkt je Da
 | 2026 | 07.10.2025, 124777 USD | 01.07.2026, 58534 USD | 267 Tage | −53,1 % | 1.41 |
 | 2022 | 09.11.2021, 67562 USD | 22.11.2022, 15760 USD | 378 Tage | −76,7 % | 0.90 |
 
-Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: dann wird \(|D^\star|\) auf diesem Snapshot neu gerechnet und vor der Übernahme als Ziel ausgewiesen (Argmin-Datum, Schluss, \(\sigma_{30}\)). Ein anderer Tief-Tag oder eine Abweichung jenseits von ±0.05, die nur vom Quellenwechsel kommt, ist ein Quellenunterschied und kein Fehlschlag. Die Zielwerte der blockchain.info-Zeile werden dabei nicht ersetzt.
+Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: dann wird \(|D^\star|\) auf diesem Snapshot neu gerechnet und vor der Übernahme als Ziel ausgewiesen (Argmin-Datum, Schluss, \(\sigma_{30}\)). Ein anderer Tief-Tag oder eine Abweichung jenseits von ±0.05, die nur vom Quellenwechsel kommt, ist ein Quellenunterschied und kein Fehlschlag. Die Zielwerte der blockchain.info-Zeile werden dabei nicht ersetzt. Kommt später eine Schwelle auf \(|D^\star|\) dazu, muss sie mehr als 0.05 von 1.41 und von 0.90 entfernt liegen, sonst entscheidet die Datenquelle den Status.
 
 - Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz.
 - Festwert 2022, blockchain.info: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
@@ -274,26 +274,26 @@ Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: d
 
 ## Entscheidungsstütze k = 0 gegen k = 1
 
-`k = 0` bleibt bindend. Die Tabelle ist nur eine Entscheidungsstütze für Philips offene 1σ-Frage. Die Konstanten stammen aus `c441f5c7` (`HYSTERESIS_BARS` = 3, `SIGMA_WINDOW` = 250, `SIGMA_LAG` = 20, `MAD_SCALE` = 1.4826, `MIN_EVENT_INDEX` = 199, `CONFIRM_WINDOW_BARS` = 10) und liegen auf `origin/main` `679d069` nicht im Baum. `k = 1` benutzt den \(\hat\sigma\)-Boden. Ein Hysterese-Commit ist der dritte Bar jenseits von \(\theta\) (`detectedIndex`). Das ist nicht `LEVERAGE_CONFIRMED`.
+`k = 0` bleibt bindend. Voraussetzung der k-Frage, Bezug head `163580d8` und `c441f5c7:13` sowie `:319`, nicht der Baum von `main`: welches k auch gewählt wird, wird nichts grün, bevor #506 per Revert-PR zurück ist. Die Tabelle ist nur eine Entscheidungsstütze für Philips offene 1σ-Frage. Philip entscheidet hier nichts durch diese Zahlen. Die Konstanten stammen aus `c441f5c7` (`HYSTERESIS_BARS` = 3, `SIGMA_WINDOW` = 250, `SIGMA_LAG` = 20, `MAD_SCALE` = 1.4826, `MIN_EVENT_INDEX` = 199, `CONFIRM_WINDOW_BARS` = 10) und liegen auf `origin/main` `679d069` nicht im Baum. `k = 1` benutzt den \(\hat\sigma\)-Boden. Ein Hysterese-Commit ist der dritte Bar jenseits von \(\theta\) (`detectedIndex`). Das ist nicht `LEVERAGE_CONFIRMED`.
 
 Quelle der Kurse: Binance-Spot BTCUSDT 1d über `data.binance.vision`, 2017-08-17 bis zur letzten geschlossenen Kerze 2026-12-01. Rechnung: `script/btc-hysteresis-k-comparison.py`. Spread \(s_t = \ln(\mathrm{SMA50}/\mathrm{SMA200})\).
 
-Statuswechsel je Jahr (Summe aus `PARTIAL`, `false_signal`, `SUPERSEDED` und gehaltenem Hysterese-Commit). In dieser Stichprobe sind `false_signal` und `SUPERSEDED` beide 0, weil die Roh-Crosses mehr als 10 Bars auseinanderliegen.
+Statuswechsel je Jahr (Summe aus `PARTIAL`, `false_signal`, `SUPERSEDED` und `HYSTERESIS_CONFIRMED`). Das Skript friert den Halt am 10-Bar-Freeze ein und zählt einen späteren Gegen-Cross nicht noch einmal. In dieser Zählung sind `false_signal` und `SUPERSEDED` beide 0. Die Nachrechnung darunter wendet die Spec-Regel an.
 
-| Fenster | k = 0 | k = 1 |
-|---|---:|---:|
-| 2018 | 3 | 3 |
-| 2019 | 4 | 4 |
-| 2019 Q3/Q4 | 2 | 2 |
-| 2020 | 6 | 3 |
-| 2021 | 4 | 4 |
-| 2022 | 2 | 2 |
-| 2023 | 6 | 2 |
-| 2023 Q2/Q3 | 2 | 0 |
-| 2024 | 4 | 4 |
-| 2025 | 6 | 2 |
-| 2026 bis 2026-12-01 | 2 | 2 |
-| 2018-01-01 bis 2026-12-01 | 37 | 26 |
+| Fenster | k = 0 | k = 0.5 | k = 1 |
+|---|---:|---:|---:|
+| 2018 | 3 | 3 | 3 |
+| 2019 | 4 | 4 | 4 |
+| 2019 Q3/Q4 | 2 | 2 | 2 |
+| 2020 | 6 | 6 | 3 |
+| 2021 | 4 | 4 | 4 |
+| 2022 | 2 | 2 | 2 |
+| 2023 | 6 | 5 | 2 |
+| 2023 Q2/Q3 | 2 | 1 | 0 |
+| 2024 | 4 | 4 | 4 |
+| 2025 | 6 | 6 | 2 |
+| 2026 bis 2026-12-01 | 2 | 2 | 2 |
+| 2018-01-01 bis 2026-12-01 | 37 | 36 | 26 |
 
 Roh-Cross seit 2018, Bestätigungsbar = `detectedIndex`. Verzögerung in Bars. Median bei k = 0: 2 (18 von 18). Median bei k = 1: 20 (12 von 18; die sechs ohne Commit zählen nicht in den Median).
 
@@ -318,7 +318,61 @@ Roh-Cross seit 2018, Bestätigungsbar = `detectedIndex`. Verzögerung in Bars. M
 | 2025-11-16 | Death | 3013 | 2025-11-18 | 2 | 2025-11-28 | 12 |
 | 2026-09-08 | Golden | 3309 | 2026-09-10 | 2 | 2026-10-01 | 23 |
 
-Von k = 1 nie committet: 2020-02-18 Golden, 2020-03-25 Death, 2023-09-12 Death, 2023-10-30 Golden, 2025-04-07 Death, 2025-05-22 Golden. Der Death Cross 2022-01-14 wird bei k = 1 committet, mit 34 Bars Verzug. Der Golden Cross 2020-05-21 ebenfalls, mit 23 Bars Verzug.
+Von k = 1 nie committet: 2020-02-18 Golden, 2020-03-25 Death, 2023-09-12 Death, 2023-10-30 Golden, 2025-04-07 Death, 2025-05-22 Golden. Der Death Cross 2022-01-14 wird bei k = 1 committet, mit 34 Bars Verzug. Der Golden Cross 2020-05-21 ebenfalls, mit 23 Bars Verzug. k = 0.5 committet alle 18 Roh-Crosses, Median-Verzug 10 Bars, keine verschluckte Marke.
+
+## Gegen-Cross und Freeze
+
+Dieselbe Spot-Reihe und dieselben Konstanten aus `c441f5c7:13` (`CONFIRM_WINDOW_BARS` = 10) und `:319` (`freeze = event.index + CONFIRM_WINDOW_BARS`). Bezug der Spec-Zeilen: head `163580d8`, nicht der Baum von `main`. `LEVERAGE_CONFIRMED` kommt hier nicht vor. Der Hysterese-Halt im Skript heißt `HYSTERESIS_CONFIRMED`.
+
+Die sechs von k = 1 nicht committeten Roh-Crosses sind drei Paare. Gemessener Abstand der Roh-Bars: 2020-02-18 → 2020-03-25 = 36, 2023-09-12 → 2023-10-30 = 48, 2025-04-07 → 2025-05-22 = 45. Alle drei liegen nach dem 10-Bar-Freeze. `false_signal = 0` bei Freeze 10 ist deshalb kein fehlender Gegen-Cross. Unter der Spec-Regel (Gegen-Cross nach dem Freeze = `SUPERSEDED`) sind 17 Crosses `SUPERSEDED` und das letzte, 2026-09-08, `held`, weil noch kein Gegen-Cross da ist. Das Skript zählt diese 17 nicht als `SUPERSEDED`, weil es den Halt am Freeze einfriert und den späteren Gegen-Cross nicht mehr setzt. Die Umbenennung nach `HYSTERESIS_CONFIRMED` ändert die Zählung nicht: k = 0 bleibt 37 / 18 / 19 / 0 / 0, k = 1 bleibt 26 / 13 / 13 / 0 / 0.
+
+Abstand = nächster Roh-Cross minus dieser Roh-Bar. Paar = dieser Abstand liegt im punktgenauen Median-Freeze aus den Abständen, die strikt vor diesem Cross bekannt sind, und erst ab 5 solchen Abständen. Vorher gilt Freeze 10, und Paar ist dort no. Innerhalb von 60 Bars ist eine eigene Spalte, kein Freeze.
+
+| Roh-Cross | Art | Bars | ≤60 | Paar | Status Freeze 10, k = 0 | Status Freeze 10, k = 1 |
+|---|---|---:|---|---|---|---|
+| 2018-03-31 | Death | 389 | no | no | SUPERSEDED | SUPERSEDED |
+| 2019-04-24 | Golden | 185 | no | no | SUPERSEDED | SUPERSEDED |
+| 2019-10-26 | Death | 115 | no | no | SUPERSEDED | SUPERSEDED |
+| 2020-02-18 | Golden | 36 | yes | no | SUPERSEDED | kein Commit |
+| 2020-03-25 | Death | 57 | yes | no | SUPERSEDED | kein Commit |
+| 2020-05-21 | Golden | 394 | no | no | SUPERSEDED | SUPERSEDED |
+| 2021-06-19 | Death | 88 | no | yes | SUPERSEDED | SUPERSEDED |
+| 2021-09-15 | Golden | 121 | no | yes | SUPERSEDED | SUPERSEDED |
+| 2022-01-14 | Death | 389 | no | no | SUPERSEDED | SUPERSEDED |
+| 2023-02-07 | Golden | 217 | no | no | SUPERSEDED | SUPERSEDED |
+| 2023-09-12 | Death | 48 | yes | yes | SUPERSEDED | kein Commit |
+| 2023-10-30 | Golden | 285 | no | no | SUPERSEDED | kein Commit |
+| 2024-08-10 | Death | 79 | no | yes | SUPERSEDED | SUPERSEDED |
+| 2024-10-28 | Golden | 161 | no | no | SUPERSEDED | SUPERSEDED |
+| 2025-04-07 | Death | 45 | yes | yes | SUPERSEDED | kein Commit |
+| 2025-05-22 | Golden | 178 | no | no | SUPERSEDED | kein Commit |
+| 2025-11-16 | Death | 296 | no | no | SUPERSEDED | SUPERSEDED |
+| 2026-09-08 | Golden | keiner | no | no | held | held |
+
+Rendite und adverses Extrem nach dem Commit-Bar. Golden: advers = tiefster Schluss relativ zum Commit. Death: advers = höchster Schluss relativ zum Commit. Treffer: Golden mit positiver Horizont-Rendite, Death mit negativer. Fehlendes Fenster zählt nicht.
+
+| k | Art | Horizont | n | Mittel | Median | Treffer |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | Golden | 30 | 9 | 0.118 | 0.084 | 0.667 |
+| 0 | Golden | 90 | 8 | 0.260 | 0.234 | 0.875 |
+| 0 | Death | 30 | 9 | 0.059 | 0.017 | 0.333 |
+| 0 | Death | 90 | 9 | 0.195 | 0.318 | 0.444 |
+| 1 | Golden | 30 | 6 | 0.069 | 0.036 | 0.500 |
+| 1 | Golden | 90 | 5 | 0.155 | 0.097 | 0.800 |
+| 1 | Death | 30 | 6 | 0.186 | 0.164 | 0.167 |
+| 1 | Death | 90 | 6 | 0.021 | −0.126 | 0.667 |
+
+Feste Freezes 10, 20 und 40 sind nur eine Sensitivität, keine Empfehlung. 40 Bars wäre nachträglich an die drei bekannten Paare angepasst. Das sind etwa 9 Paare aus 17 Abständen, also Overfitting. 40 fängt in dieser Reihe nur den Abstand 36. 45 und 48 bleiben `SUPERSEDED`.
+
+| Freeze | false_signal | SUPERSEDED | held |
+|---:|---:|---:|---:|
+| 10 | 0 | 17 | 1 |
+| 20 | 0 | 17 | 1 |
+| 40 | 1 | 16 | 1 |
+
+Der adaptive Freeze gilt erst ab 5 früheren Abständen. Davor bleibt Freeze 10. Erster Tag: 2021-06-19 (Death), Median der fünf früheren Abstände 115, P25 = 57. Danach liegt der punktgenaue Median zwischen 115 und 161. 17 Abstände, die Ordnungstatistik ist unsicher. Bootstrap des Medians, Seed `20261202`, B = 2000: 161, Band 79 bis 285.
+
+Kalibriert an 2018–2022, bewertet an 2023–2026, nur k = 0, Commit-Bar unverändert (Median-Verzug bleibt 2). In-sample markiert der Median zwei Crosses als `false_signal`, P25 keines. Out-of-sample gegen Freeze 10: Median hebt die 90-Bar-Trefferquote der Überlebenden von 0.625 (n = 8) auf 1.000 (n = 5), der Median der 90-Bar-Rendite fällt von 0.292 auf 0.212. P25: Trefferquote 0.833 (n = 6), Median 0.239. Das ist out-of-sample nicht klar besser als Freeze 10. Die ehrliche Option, ohne dass diese Datei sie entscheidet, ist k = 0 mit festem Freeze plus der Hinweis „Gegen-Cross innerhalb von N Bars“. Philip entscheidet.
 
 ## Tief nach dem Hoch 07.10.2025
 
