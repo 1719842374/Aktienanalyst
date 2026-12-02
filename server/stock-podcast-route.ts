@@ -24,7 +24,7 @@ import {
   resolveStockPodcastVoice,
 } from "../shared/podcast-types";
 import { buildPodcastFacts, hashPodcastFacts } from "../shared/podcast-facts";
-import { readCardValuation } from "./podcast-card-valuation";
+import { parsePodcastCard } from "../shared/risk-adjusted-target";
 import { priceLabelFor } from "../shared/podcast-speak";
 import { callLLMJsonOutcome, isLLMAvailable } from "./llm-openrouter";
 import {
@@ -65,6 +65,12 @@ export const stockPodcastRequestSchema = z.object({
   fullAi: z.boolean().optional().default(true),
   voice: z.string().max(80).optional(),
   language: z.enum(["de", "en"]).optional().default("de"),
+  card: z.object({
+    analystPt: z.number(),
+    price: z.number(),
+    totalDamagePct: z.number(),
+    currency: z.string(),
+  }).strict().optional(),
 }).strict();
 
 export interface StockPodcastRouteError {
@@ -230,7 +236,7 @@ export async function handleStockPodcastScript(
   const analyzeMs = Date.now() - analyzeStarted;
   const scriptStarted = Date.now();
 
-  const card = readCardValuation(ticker);
+  const card = parsePodcastCard(parsed.data.card ?? null);
   const facts = buildPodcastFacts(pack, now, card);
   const factsHash = hashPodcastFacts(facts.values, facts.narrativeKey);
   const voice = resolveStockPodcastVoice(parsed.data.voice, language);

@@ -51,7 +51,7 @@ const baseAnalysis = {
 };
 
 function factsOf(analysis: Record<string, unknown>, extra: Partial<FullAiPack> = {}): PodcastFacts {
-  return buildPodcastFacts(pack(analysis, extra), new Date("2026-11-26T12:00:00.000Z"));
+  return buildPodcastFacts(pack(analysis, extra), new Date("2026-11-26T12:00:00.000Z"), null);
 }
 
 function main() {

@@ -30,6 +30,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { OPENROUTER_NO_KEY_MESSAGE } from "@shared/openrouter-no-key";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
 export const PODCAST_SCRIPT_PATH = "/api/podcast/script";
 
@@ -266,6 +267,7 @@ export interface PodcastScriptRequest {
   fullAi: true;
   language: PodcastLanguage;
   voice?: string;
+  card?: PodcastCardValuation;
 }
 
 /** Kapitel, wie der Player sie spricht. `src` ist die aufgelöste Audio-URL, kein Serverfeld. */
@@ -499,6 +501,7 @@ export function buildPodcastScriptRequest(input: {
   voice: string;
   regenerate: boolean;
   language?: PodcastLanguage;
+  card?: PodcastCardValuation | null;
 }): PodcastScriptRequest {
   const request: PodcastScriptRequest = {
     ticker: input.ticker.trim(),
@@ -508,6 +511,7 @@ export function buildPodcastScriptRequest(input: {
     language: input.language ?? "de",
   };
   if (isServerVoice(input.voice)) request.voice = input.voice;
+  if (input.card) request.card = input.card;
   return request;
 }
 
@@ -661,6 +665,7 @@ export interface UsePodcastOptions {
   asOfLabel: string;
   priceLabel: string;
   audioRef: RefObject<HTMLAudioElement>;
+  podcastCard?: PodcastCardValuation | null;
 }
 
 export interface UsePodcastResult {
@@ -691,7 +696,7 @@ export interface UsePodcastResult {
   changeVoice: (voiceId: string) => void;
 }
 
-export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef }: UsePodcastOptions): UsePodcastResult {
+export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard = null }: UsePodcastOptions): UsePodcastResult {
   const [source, setSource] = useState<PodcastSource>("ki");
   const [language, setLanguage] = useState<PodcastLanguage>(() => readPodcastLanguage(browserStorage()));
   const [voiceId, setVoiceId] = useState(() => defaultVoiceForLanguage(readPodcastLanguage(browserStorage())));
@@ -726,6 +731,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef }: UsePodca
   const speechTimer = useRef(0);
   const asOfFallback = useRef(asOfLabel);
   const priceFallback = useRef(priceLabel);
+  const cardRef = useRef(podcastCard);
+  cardRef.current = podcastCard;
 
   sourceRef.current = source;
   languageRef.current = language;
@@ -1084,6 +1091,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef }: UsePodca
           voice: voiceRef.current,
           regenerate,
           language: languageRef.current,
+          card: cardRef.current,
         }),
         PODCAST_SCRIPT_TIMEOUT_MS,
       );

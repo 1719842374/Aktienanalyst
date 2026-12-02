@@ -125,7 +125,7 @@ function main() {
       managementInterpret: false, earningsBrief: false, regulatory: false, thesisStrength: false,
     },
   } as FullAiPack;
-  const built = buildPodcastFacts(pack);
+  const built = buildPodcastFacts(pack, new Date("2026-11-26T12:00:00.000Z"), null);
   assert.equal(built.values.quarter_yoy, null);
   assert.equal(built.values.ttm_revenue, null);
   assert.equal(built.values.dcf_low, null);
@@ -161,7 +161,7 @@ function main() {
       _podcastInternals: { revenueY1: 10, fiscalYear: "2026", fxRateToUsd: 1.1, reportedCurrency: "EUR" },
     },
   } as FullAiPack;
-  const fx = buildPodcastFacts(fxPack);
+  const fx = buildPodcastFacts(fxPack, new Date("2026-11-26T12:00:00.000Z"), null);
   assert.match(fx.values.price ?? "", /Dollar/);
   assert.equal(fx.values.price?.includes("Euro"), false);
   ok("Fremdwährung wird vor der Sprechform in Dollar gerechnet");
@@ -173,7 +173,7 @@ function main() {
       financialStatements: { incomeStatement: { revenue: 10, revenueGrowth: 0 } },
       _podcastInternals: { revenueY1: null, fiscalYear: null, fxRateToUsd: 1, reportedCurrency: "USD" },
     },
-  } as FullAiPack);
+  } as FullAiPack, new Date("2026-11-26T12:00:00.000Z"), null);
   assert.equal(noPrior.values.fy_yoy, null);
   const noPriorChapters = assemblePodcastChapters("pdf", noPrior, null);
   assert.equal(/liegt nicht vor/.test(noPriorChapters.find(c => c.id === "umsatz")?.spoken ?? ""), false);

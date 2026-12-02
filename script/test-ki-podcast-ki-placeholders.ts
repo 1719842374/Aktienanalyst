@@ -60,7 +60,7 @@ function main() {
       impliedGStar: 11.4,
     },
   });
-  const nvdaFacts = buildPodcastFacts(nvda);
+  const nvdaFacts = buildPodcastFacts(nvda, new Date("2026-11-26T12:00:00.000Z"), null);
   const nvdaKi = assemblePodcastChapters("ki", nvdaFacts, {
     chapters: [
       { id: "earnings", sentences: ["Der Call nennt call_date, call_quarter und top_segment_share."] },
@@ -100,7 +100,7 @@ function main() {
       newsItems: [{ title: "Zulassung", pubDate: "2026-11-20T08:00:00.000Z" }],
     },
   });
-  const nvoKi = assemblePodcastChapters("ki", buildPodcastFacts(nvo), {
+  const nvoKi = assemblePodcastChapters("ki", buildPodcastFacts(nvo, new Date("2026-11-26T12:00:00.000Z"), null), {
     chapters: [
       { id: "s14", sentences: ["PESTEL verweist auf fy_yoy."] },
       { id: "earnings", sentences: ["Offen bleiben call_date, call_quarter, gj_year und news_age."] },
@@ -130,7 +130,7 @@ function main() {
     ticker: "NVDA",
     analysis: { ticker: "NVDA", companyName: "NVIDIA", currency: "USD" },
   });
-  const emptyPdf = assemblePodcastChapters("pdf", buildPodcastFacts(empty), null);
+  const emptyPdf = assemblePodcastChapters("pdf", buildPodcastFacts(empty, new Date("2026-11-26T12:00:00.000Z"), null), null);
   assert.equal(/liegt nicht vor/.test(emptyPdf.map(c => c.spoken).join(" ")), false);
   assert.equal(emptyPdf.find(c => c.id === "dcf"), undefined);
   assertNoLeak("leer", emptyPdf.map(c => c.spoken).join(" "));

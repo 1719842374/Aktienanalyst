@@ -125,7 +125,7 @@ export async function renderStockPodcastScript(opts: {
 } | { ok: false; reason: "timeout" | "empty" }> {
   const language = opts.language ?? "de";
   const voice = resolveStockPodcastVoice(opts.voiceId, language);
-  const facts = buildPodcastFacts(opts.pack, opts.now ?? new Date(), opts.card);
+  const facts = buildPodcastFacts(opts.pack, opts.now ?? new Date(), opts.card ?? null);
   const factsHash = hashPodcastFacts(facts.values, facts.narrativeKey);
   const cacheKey = scriptCacheId(opts.pack.ticker, opts.pack.day, opts.source, factsHash, language);
   const cached = peekPodcastScript(cacheKey);

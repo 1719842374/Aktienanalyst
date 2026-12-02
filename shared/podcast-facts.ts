@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { currencyWord } from "../server/exec-summary";
 import { buildExecSummaryInputFromAnalysis } from "../server/exec-summary-attach";
 import type { FullAiPack } from "../server/stock-podcast-full-ai";
-import { invertedDcf } from "./valuation-signal";
+import { parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "./risk-adjusted-target";
 import { keepCompleteSentences, priceLabelDe, rankAfterRounding, speakIsoDate, speakNewsAge, speakNormalize, speakPercent, speakPriceUsd, speakQuarterPhrase, speakYear } from "./podcast-speak";
 
 export const PODCAST_PLACEHOLDERS = [
@@ -135,6 +135,8 @@ export interface PodcastValuationAnchor {
   /** Abstand zum Analysten-Zielkurs ist negativ. Unabhängig vom Betrag. */
   gapNegative: boolean;
   wideDivergence: boolean;
+  /** Anzeigewährung der Karte, zum Beispiel USD oder EUR. */
+  currency: string;
 }
 
 export interface PodcastRiskFigure {
@@ -335,35 +337,8 @@ function plainSectorFlag(flag: string | null): string | null {
   return /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 
-/** Risikosatz, PT und Kurs der offenen Karte 10. Keine frischen Risiken. */
-export interface PodcastCardValuation {
-  analystPt: number;
-  price: number;
-  totalDamagePct: number;
-}
-
-function damageInRange(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
-}
-
-/** Dieselben Felder wie Section8: expectedDamage-Summe, Analyst-PT-Median, Kurs. */
-export function podcastCardValuation(data: unknown): PodcastCardValuation | null {
-  if (!data || typeof data !== "object") return null;
-  const row = data as { risks?: unknown; analystPT?: { median?: unknown }; currentPrice?: unknown };
-  if (!Array.isArray(row.risks) || row.risks.length === 0) return null;
-  let totalDamagePct = 0;
-  for (const risk of row.risks) {
-    const damage = risk && typeof risk === "object" ? (risk as { expectedDamage?: unknown }).expectedDamage : null;
-    if (!damageInRange(damage)) return null;
-    totalDamagePct += damage;
-  }
-  if (!Number.isFinite(totalDamagePct)) return null;
-  const analystPt = row.analystPT?.median;
-  const price = row.currentPrice;
-  if (typeof analystPt !== "number" || !Number.isFinite(analystPt) || analystPt <= 0) return null;
-  if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) return null;
-  return { analystPt, price, totalDamagePct };
-}
+export type { PodcastCardValuation };
+export const podcastCardValuation = parsePodcastCard;
 
 export function hashPodcastFacts(values: PodcastFactValues, narrative = ""): string {
   const keys = Object.keys(values).sort();
@@ -486,88 +461,26 @@ function readChinaGeo(analysis: any): PodcastChinaGeo | null {
     ?? null;
 }
 
-function rateFor(currency: string, reported: string, reportedFx: number | null, info: any): number | null {
-  const cur = currency.toUpperCase();
-  if (cur === "USD") return 1;
-  if (cur === reported.toUpperCase()) return reportedFx;
-  const infoCur = text(info?.reportedCurrency)?.toUpperCase() ?? "";
-  const trading = text(info?.tradingCurrency)?.toUpperCase() ?? "";
-  if (infoCur === cur && trading === "USD" && finite(info?.fxRate) && info.fxRate > 0) return info.fxRate;
-  return null;
-}
-
 function valuationFromCard(card: PodcastCardValuation): PodcastValuationAnchor {
-  const target = card.analystPt * (1 - card.totalDamagePct / 100);
+  const priced = riskAdjustedTarget(card.analystPt, card.totalDamagePct, card.price);
   return {
     analystPt: card.analystPt,
     totalDamagePct: card.totalDamagePct,
-    target,
-    upsideVsPricePct: (target / card.price - 1) * 100,
-    analystVsPricePct: (card.analystPt / card.price - 1) * 100,
+    target: priced.target,
+    upsideVsPricePct: priced.vsPricePct,
+    analystVsPricePct: priced.ptVsPricePct,
     priceUsd: card.price,
     invertedPerShare: null,
     invertedVsPtPct: null,
     gapNegative: false,
     wideDivergence: false,
+    currency: card.currency,
   };
 }
 
-function readValuation(
-  analysis: any,
-  priceUsd: number | null,
-  listing: string,
-  listingFx: number | null,
-  reported: string,
-  reportedFx: number | null,
-  card?: PodcastCardValuation | null,
-): PodcastValuationAnchor | null {
-  if (card === null) return null;
-  if (card) return valuationFromCard(card);
-  const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
-  if (!risks.length || !risks.every((row: any) => finite(row?.expectedDamage))) return null;
-  const totalDamagePct = risks.reduce((sum: number, row: any) => sum + row.expectedDamage, 0);
-  const ptRaw = finite(analysis?.analystPT?.median) && analysis.analystPT.median > 0 ? analysis.analystPT.median : null;
-  const analystPt = ptRaw == null ? null : usd(ptRaw, listing, listingFx);
-  if (analystPt == null || priceUsd == null || !(priceUsd > 0) || !Number.isFinite(totalDamagePct)) return null;
-  const target = analystPt * (1 - totalDamagePct / 100);
-  if (!Number.isFinite(target)) return null;
-  const profile = analysis?.sectorProfile ?? {};
-  const gBase = finite(profile?.growthAssumptions?.g1) ? profile.growthAssumptions.g1 : null;
-  const wacc = finite(profile?.waccScenarios?.kons) ? profile.waccScenarios.kons : null;
-  const terminalG = finite(profile?.growthAssumptions?.terminal) ? profile.growthAssumptions.terminal : null;
-  const fcfBase = finite(analysis?.fcfTTM) ? analysis.fcfTTM : null;
-  const shares = finite(analysis?.sharesOutstanding) ? analysis.sharesOutstanding : null;
-  const debt = finite(analysis?.totalDebt) ? analysis.totalDebt : null;
-  const cash = finite(analysis?.cashEquivalents) ? analysis.cashEquivalents : null;
-  const haircut = finite(analysis?.fcfHaircut) ? analysis.fcfHaircut : null;
-  let invertedPerShare: number | null = null;
-  if (gBase != null && wacc != null && terminalG != null && fcfBase != null && shares != null && debt != null && cash != null && haircut != null && shares > 0) {
-    const inverted = invertedDcf({
-      fcfBase,
-      gBase: Math.max(gBase, 1),
-      wacc,
-      terminalG,
-      sharesOutstanding: shares,
-      netDebt: debt - cash,
-      sigmaGbDown: -totalDamagePct / 100,
-      mode: "growth",
-      haircut,
-    });
-    invertedPerShare = usd(finite(inverted.perShare) && inverted.perShare > 0 ? inverted.perShare : null, reported, reportedFx);
-  }
-  const invertedVsPtPct = invertedPerShare == null || !(analystPt > 0) ? null : (invertedPerShare / analystPt - 1) * 100;
-  return {
-    analystPt,
-    totalDamagePct,
-    target,
-    upsideVsPricePct: (target / priceUsd - 1) * 100,
-    analystVsPricePct: (analystPt / priceUsd - 1) * 100,
-    priceUsd,
-    invertedPerShare,
-    invertedVsPtPct,
-    gapNegative: invertedVsPtPct != null && invertedVsPtPct < 0,
-    wideDivergence: invertedVsPtPct != null && Math.abs(invertedVsPtPct) > 50,
-  };
+function readValuation(card: PodcastCardValuation | null): PodcastValuationAnchor | null {
+  if (card == null) return null;
+  return valuationFromCard(card);
 }
 
 function proseWithoutDigits(value: unknown): string | null {
@@ -597,20 +510,17 @@ function narrativeKeyOf(input: {
   return JSON.stringify(input);
 }
 
-export function buildPodcastFacts(pack: FullAiPack, now = new Date(), card?: PodcastCardValuation | null): PodcastFacts {
+export function buildPodcastFacts(pack: FullAiPack, now: Date, card: PodcastCardValuation | null): PodcastFacts {
   const analysis = pack.analysis ?? {};
   const input = buildExecSummaryInputFromAnalysis(analysis);
   const internals = analysis._podcastInternals ?? {};
-  const listing = (text(analysis.currency) ?? "USD").toUpperCase();
-  const reported = (text(internals.reportedCurrency) ?? listing).toUpperCase();
+  const reported = (text(internals.reportedCurrency) ?? text(analysis.currency) ?? "USD").toUpperCase();
   const reportedFx = reported === "USD" ? 1 : (finite(internals.fxRateToUsd) && internals.fxRateToUsd > 0 ? internals.fxRateToUsd : null);
-  const listingFx = rateFor(listing, reported, reportedFx, analysis.currencyInfo);
   const fx = reportedFx;
   const stamp = text(analysis.dataTimestamp) ?? text(analysis._cachedAt) ?? pack.generatedAt;
   const asOf = isoDay(stamp, now);
   const priceRaw = finite(input.price) && input.price > 0 ? input.price : null;
   const priceN = usd(priceRaw, reported, fx);
-  const priceForValuation = usd(priceRaw, listing, listingFx);
   const fairN = usd(finite(input.dcfConservative) && input.dcfConservative > 0 ? input.dcfConservative : null, reported, fx);
   const entryN = usd(finite(input.maxEntryCrv3) && input.maxEntryCrv3 > 0 ? input.maxEntryCrv3 : null, reported, fx);
   const rank = rankAfterRounding({ price: priceN, entry: entryN, fair: fairN, low: null, high: null });
@@ -659,7 +569,7 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date(), card?: Pod
   const upsides = catalystUpsides(analysis, riskRows);
   const regionPack = readRegions(analysis);
   const chinaGeo = readChinaGeo(analysis);
-  const valuation = readValuation(analysis, priceForValuation, listing, listingFx, reported, reportedFx, card);
+  const valuation = readValuation(card);
   const catalystLogic = proseWithoutDigits(analysis?.catalystReasoning?.whyInteresting);
   const thesisEn = proseWithoutDigits(analysis?.growthThesisEn) ?? proseWithoutDigits(analysis?.thesisEn);
   const fcfMargin = finite(analysis.fcfMargin) && analysis.fcfMargin !== 0 ? analysis.fcfMargin : null;

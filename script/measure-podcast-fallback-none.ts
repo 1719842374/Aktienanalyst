@@ -86,7 +86,7 @@ for (const language of ["de", "en"] as const satisfies readonly PodcastLanguage[
   let n = 0;
   const restNotes = new Map<string, number>();
   for (let i = 0; i < tickers.length; i++) {
-    const sheet = buildSpeechSheet(buildPodcastFacts(pack(tickers[i]!, companies[i]!) as never, at), language);
+    const sheet = buildSpeechSheet(buildPodcastFacts(pack(tickers[i]!, companies[i]!) as never, at, null), language);
     for (const id of chapters) {
       const base = fallbackParagraph(id, sheet);
       if (!base) continue;

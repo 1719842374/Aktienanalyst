@@ -22,7 +22,7 @@ const pack: any = { ticker: "NVO", day: "2026-11-26", generatedAt: "2026-11-26T1
   regulatory: { ticker: "NVO", exposures: [{ country: "USA", regulationAxis: "price_regulation", title: "IRA Preisverhandlung", description: "Medicare verhandelt Semaglutid-Preis.", revenueShareInCountry: 0.55, estimatedImpactOnSales: -0.08, probability: 0.9, timeHorizon: "0-12m", source: { url: "https://x", publishedAt: "2026-11-01", snippet: "s" }, confidence: "high", epsImpact: -0.3, material: true, badgeOnly: false }, { country: "EU", regulationAxis: "competition_antitrust", title: "EU Kartell", description: "Prüfung.", revenueShareInCountry: 0.2, estimatedImpactOnSales: -0.01, probability: 0.2, timeHorizon: "24-36m", source: { url: "https://y", publishedAt: "2026-10-01", snippet: "t" }, confidence: "low", epsImpact: 0, material: false, badgeOnly: true }], discarded: 1, gate: { id: "REGULATORY_EXPOSURE", active: true, cap: 6, severity: "warn", rationale: "US-Preisregulierung material." }, modelUsed: "x-ai/grok-4", generatedAt: "2026-11-26T11:00:00.000Z" },
   thesisStrength: null, policyContext: { usa: "Zölle auf Pharma angedroht.", moatImpact: "Gering." }, timedOut: [], sections: { analyze: true } };
 import { ALLOWED_CODE_PATTERNS, COMPOUND_FUGEN, COMPOUND_SUFFIXES, buildSpeechSheet, verifyChapter } from "../shared/podcast-fluent";
-const facts = buildPodcastFacts(pack, new Date("2026-11-26T13:00:00Z"));
+const facts = buildPodcastFacts(pack, new Date("2026-11-26T13:00:00Z"), null);
 const de = buildSpeechSheet(facts, "de"), en = buildSpeechSheet(facts, "en");
 console.log("packNames", JSON.stringify([...new Set(de.packNames)]));
 const DE: [string,string][] = [

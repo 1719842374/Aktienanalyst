@@ -15,6 +15,7 @@ import { execLageFromFazit } from "@/lib/execLageFromFazit";
 import { DividendNotableHint } from "@/components/sections/DividendYieldContext";
 import { PodcastPlayer } from "@/components/PodcastPlayer";
 import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
 export type ExecSummaryView = {
   headline?: string;
@@ -34,9 +35,10 @@ export type ExecSummaryView = {
   redFlags?: string[];
 };
 
-export function ExecSummaryCard({ data, sharedMonteCarlo }: {
+export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null }: {
   /** Derselbe Monte-Carlo-Lauf wie S18/S20 – sonst eigener Zufallslauf, der an Schwellen kippen kann. */
   sharedMonteCarlo?: GBMMonteCarloResult | null;
+  podcastCard?: PodcastCardValuation | null;
   data: StockAnalysis & {
     execSummary?: ExecSummaryView | null;
     growthThesis?: string | null;
@@ -119,6 +121,7 @@ export function ExecSummaryCard({ data, sharedMonteCarlo }: {
               ticker={data.ticker}
               asOfLabel={formatPodcastAsOf(data.dataTimestamp ?? "", "")}
               priceLabel={Number.isFinite(data.currentPrice) ? formatPodcastPrice(data.currentPrice) : ""}
+              podcastCard={podcastCard}
             />
           </div>
         )}

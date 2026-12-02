@@ -21,13 +21,15 @@ import {
   type CreditLevelReading,
   type CreditMetricReading,
 } from "../../../../shared/credit";
+import { parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
   useLLM?: boolean; // Globaler KI-Toggle aus Dashboard
+  onCardValuation?: (ticker: string, card: PodcastCardValuation | null) => void;
 }
 
-export function Section8({ data, useLLM = false }: Props) {
+export function Section8({ data, useLLM = false, onCardValuation }: Props) {
   const GENERIC_RISK_NAMES = new Set([
     "Macro Recession / Demand Shock", "Earnings Miss / Guidance Cut",
     "Multiple Compression (Rising Rates)", "Regulatory / Antitrust Action",
@@ -165,12 +167,23 @@ export function Section8({ data, useLLM = false }: Props) {
   const hasPT = analystPT > 0;
 
   // === Primärer Risiko-adjustierter Zielkurs ===
-  // Logik: Analyst PT × (1 - TotalExpectedDamage%) ist realistischer als reiner DCF
-  const riskAdjTarget = hasPT
-    ? analystPT * (1 - totalExpectedDamage / 100)
-    : invertedDCF.perShare; // Fallback auf DCF wenn kein Analyst PT
-  const riskAdjVsPrice = (riskAdjTarget / data.currentPrice - 1) * 100;
-  const riskAdjVsPT = hasPT ? (riskAdjTarget / analystPT - 1) * 100 : 0;
+  // Dieselbe Funktion wie der Podcast. Die Anzeige rundet danach wie bisher.
+  const cardRa = hasPT ? riskAdjustedTarget(analystPT, totalExpectedDamage, data.currentPrice) : null;
+  const riskAdjTarget = cardRa ? cardRa.target : invertedDCF.perShare;
+  const riskAdjVsPrice = cardRa ? cardRa.vsPricePct : (invertedDCF.perShare / data.currentPrice - 1) * 100;
+  const riskAdjVsPT = cardRa ? cardRa.vsPtPct : 0;
+  useEffect(() => {
+    const card = hasPT
+      ? parsePodcastCard({
+        analystPt: analystPT,
+        price: data.currentPrice,
+        totalDamagePct: totalExpectedDamage,
+        currency: data.currency,
+      })
+      : null;
+    onCardValuation?.(data.ticker, card);
+    return () => onCardValuation?.(data.ticker, null);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation]);
   const belowReference = riskAdjTarget < data.currentPrice;
   // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
   const dcfCcy = statementCurrency(data);
@@ -481,7 +494,7 @@ export function Section8({ data, useLLM = false }: Props) {
             {hasPT && (
               <>
                 <div className="text-[10px] text-muted-foreground/60 mt-1 font-mono">
-                  = {formatCurrency(analystPT, 2, data.currency)} × {(1 - totalExpectedDamage / 100).toFixed(4)} = {formatCurrency(riskAdjTarget, 2, targetCcy)}
+                  = {formatCurrency(analystPT, 2, data.currency)} × {cardRa ? cardRa.factor.toFixed(4) : ""} = {formatCurrency(riskAdjTarget, 2, targetCcy)}
                 </div>
                 <div className="text-[9px] text-amber-500/60 mt-0.5">
                   Hinweis: Basis ist Analysten-Konsensus (potenziell optimistisch) — nicht der unabhängige DCF Fair Value.
@@ -562,7 +575,7 @@ export function Section8({ data, useLLM = false }: Props) {
           : `WACC_adj = Base WACC + λ × D− = ${formatPercentNoSign(baseWACC)} + 0.02 × ${formatPercentNoSign(invertedDCF.Dminus * 100, 1)} = ${formatPercentNoSign(invertedDCF.waccAdj, 2)} (Growth bleibt Base — nur eine Adjustierung)`,
         `Inverted DCF (konservativ, ${invertedDCF.mode === 'growth' ? 'Growth_adj' : 'WACC_adj'} — einzige Adjustierung) → ${formatCurrency(invertedDCF.perShare, 2, dcfCcy)} per share`,
         hasPT
-          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${(1 - totalExpectedDamage / 100).toFixed(4)} = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`
+          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${cardRa ? cardRa.factor.toFixed(4) : ""} = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`
           : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`,
         belowReference
           ? `⚠ WARNUNG: Risk-Adjusted Target (${formatCurrency(riskAdjTarget, 2, targetCcy)}) = ${riskAdjVsPrice.toFixed(1)}% vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`

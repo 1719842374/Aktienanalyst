@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { buildPodcastFacts, hashPodcastFacts, podcastCardValuation } from "../shared/podcast-facts";
-import { readCardValuation } from "../server/podcast-card-valuation";
-import { buildAnalyzeCacheKey } from "../server/peer-cache-key";
+import { parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
+import { readFileSync } from "node:fs";
 import { speakPercent, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
 import { invertedDcf } from "../shared/valuation-signal";
 import {
@@ -106,7 +106,7 @@ function nvdaAnalysis(extra: Record<string, unknown> = {}): Record<string, unkno
 }
 
 function sheetOf(analysis: Record<string, unknown>, language: "de" | "en") {
-  const facts = buildPodcastFacts(pack(analysis), NOON);
+  const facts = buildPodcastFacts(pack(analysis), NOON, podcastCardValuation(analysis));
   return { facts, sheet: buildSpeechSheet(facts, language) };
 }
 
@@ -139,10 +139,10 @@ function main(): void {
   assert.equal(valuation.analystPt, 235);
   assert.equal(valuation.totalDamagePct, 22);
   assert.equal(valuation.target, 235 * (1 - 22 / 100));
-  assert.equal(valuation.invertedPerShare, expectedInv.perShare);
-  assert.equal(valuation.gapNegative, true);
+  assert.equal(valuation.invertedPerShare, null);
+  assert.equal(valuation.gapNegative, false);
   assert.equal(valuation.upsideVsPricePct >= 0, true);
-  assert.equal(valuation.invertedPerShare != null && valuation.invertedPerShare < valuation.priceUsd, true);
+  assert.equal(valuation.target, riskAdjustedTarget(235, 22, 149.3).target);
 
   const inversion = fallbackParagraph("inversion", sheet);
   const upsideSpoken = sheet.facts.find(fact => fact.id === "ra_upside")?.spoken ?? "";
@@ -332,28 +332,20 @@ function main(): void {
   assert.match(taiwan, /Taiwan-Risiko/);
   assert.equal(/China/.test(taiwan), false, taiwan);
 
-  const adrFacts = buildPodcastFacts(pack({
-    ...nvdaAnalysis(),
-    ticker: "SAP",
-    currency: "USD",
-    currentPrice: 100,
-    analystPT: { median: 200 },
-    _podcastInternals: { fxRateToUsd: 1.25, reportedCurrency: "EUR" },
-  }), NOON);
-  assert.equal(adrFacts.measures?.valuation?.analystPt, 200);
-  assert.equal(adrFacts.measures?.valuation?.priceUsd, 100);
-  assert.equal(adrFacts.measures?.valuation?.invertedPerShare, expectedInv.perShare * 1.25);
-
-  const sameFx = buildPodcastFacts(pack({
+  const euroAnalysis = {
     ...nvdaAnalysis(),
     ticker: "BMW.DE",
     currency: "EUR",
     currentPrice: 50,
     analystPT: { median: 100 },
     _podcastInternals: { fxRateToUsd: 2, reportedCurrency: "EUR" },
-  }), NOON);
-  assert.equal(sameFx.measures?.valuation?.analystPt, 200);
-  assert.equal(sameFx.measures?.valuation?.invertedPerShare, expectedInv.perShare * 2);
+  };
+  const euroFacts = buildPodcastFacts(pack(euroAnalysis), NOON, podcastCardValuation(euroAnalysis));
+  assert.equal(euroFacts.measures?.valuation?.analystPt, 100);
+  assert.equal(euroFacts.measures?.valuation?.currency, "EUR");
+  const euroSpoken = fallbackParagraph("inversion", buildSpeechSheet(euroFacts, "de"));
+  assert.match(euroSpoken, /Euro/);
+  assert.equal(/Dollar/.test(euroSpoken), false, euroSpoken);
 
   const tickers = [
     { id: "NVDA", analysis: nvdaAnalysis() },
@@ -593,7 +585,7 @@ function main(): void {
 
   const nvdaDamage = (1 - 146.79 / 230) * 100;
   const cardPrice = 151.52;
-  const card = { analystPt: 230, price: cardPrice, totalDamagePct: nvdaDamage };
+  const card = { analystPt: 230, price: cardPrice, totalDamagePct: nvdaDamage, currency: "USD" as const };
   const fresh = nvdaAnalysis({
     currentPrice: 100,
     analystPT: { median: 999 },
@@ -621,14 +613,21 @@ function main(): void {
   assert.equal(/risikoadjustierte Zielkurs|Analysten-Zielkurs/.test(missingSpoken), false, missingSpoken);
   const stored = {
     currentPrice: cardPrice,
+    currency: "USD",
     analystPT: { median: 230 },
     risks: [{ name: "Export", expectedDamage: nvdaDamage }],
   };
   assert.equal(podcastCardValuation(stored)?.analystPt, 230);
   assert.equal(podcastCardValuation({ ...stored, risks: [{ expectedDamage: 120 }] }), null);
-  const cardKey = buildAnalyzeCacheKey("NVDA", true, [], []);
-  const loaded = readCardValuation("nvda", asked => asked === cardKey ? stored : null);
+  const loaded = parsePodcastCard({ ...stored, currency: "USD" });
   assert.equal(loaded?.totalDamagePct, nvdaDamage);
+  assert.equal(parsePodcastCard({ ...stored, currency: "XYZ" }), null);
+  const section8 = readFileSync(new URL("../client/src/components/sections/Section8.tsx", import.meta.url), "utf8");
+  const formula = readFileSync(new URL("../shared/risk-adjusted-target.ts", import.meta.url), "utf8");
+  assert.match(section8, /riskAdjustedTarget\(/);
+  assert.equal(/analystPT \* \(1 - totalExpectedDamage \/ 100\)/.test(section8), false);
+  assert.match(formula, /totalDamagePct \/ 100/);
+  assert.equal(riskAdjustedTarget(230, nvdaDamage, cardPrice).target, cardVal.target);
 
   console.log("ok ki podcast s10 s17 s3");
 }
