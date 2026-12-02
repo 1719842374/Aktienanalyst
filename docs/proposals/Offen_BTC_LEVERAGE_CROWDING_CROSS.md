@@ -1,6 +1,8 @@
 # Offen — BTC: Hysterese, Hebel-Formeln, First-Passage
 
-Stand: 2026-12-02. Ist-SHA `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d` (0 Commits nach der Referenz-SHA).
+Stand: 2026-12-02. Ist-SHA `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d` (0 Commits nach der Referenz-SHA; erneut geprüft vor dieser Korrektur).
+
+Diese Datei ist die einzige bindende Spec.
 
 Nur Vorschlag. Kein Trading-System, keine Score-, Rating-, Entry- oder Kursziel-Änderung, kein Push nach `main`. 15 % und 30 % sind keine Schwellen in diesem Vorschlag. Den Zyklusvergleich 2022/2026 und die Quellenprüfung (Hashrate, STH/LTH, Hyperliquid, OTC, Liquidationskarte) macht Infra; sie stehen hier nicht.
 
@@ -26,7 +28,15 @@ Quelle, nicht der heutige Baum: Commit `c441f5c76919c3b27566ad841033d187d9ea6af3
 | `MAD_SCALE` | 1.4826 | 11 |
 | `CONFIRM_WINDOW_BARS` | 10 | im selben Modul; Summe mit den 3 Bars ist `CROSS_POSITIVE_LAG_BARS` = 13, Zeile 26 |
 
-Der angewendete Schwellwert ist 0. `MAD_SCALE` skaliert die Streuung nur, wenn `k` später ungleich 0 gesetzt wird. Der Test im selben Commit sperrt das: `script/test-technical-confirmation.ts:151` „Live-k ist 0“. Kommentar im Modul: die Vola-Schwelle bleibt aus, bis Philip eine Zahl nennt. Dieser Vorschlag erfindet kein `k`.
+Der angewendete Schwellwert ist 0. `k = 0` aus `c441f5c7` ist der bindende Default. `MAD_SCALE` skaliert die Streuung nur, wenn `k` später ungleich 0 gesetzt wird. Der Test im selben Commit sperrt das: `script/test-technical-confirmation.ts:151` „Live-k ist 0“. Kommentar im Modul: die Vola-Schwelle bleibt aus, bis Philip eine Zahl nennt. Dieser Vorschlag erfindet kein `k`.
+
+Nur für den Fall, dass Philip später `k ≠ 0` freigibt, ist ein Boden notiert, nicht aktiv:
+
+\[
+\hat\sigma_t = \max\left(\sigma^{\mathrm{MAD}}_t,\ q_{0{,}10}\right)
+\]
+
+\(q_{0{,}10}\) ist das prior-only 10. Perzentil der eigenen \(\sigma^{\mathrm{MAD}}\)-Reihe, Rang \(\lceil 0{,}10 \cdot n \rceil\) der Werte strikt vor \(t\), fest vorab und nicht an eine Trefferquote angepasst. Solange `k = 0` gilt, bleibt \(\theta_t = 0\). Der Boden ändert den Schwellwert nicht.
 
 Spread und Sigma, wortgleich zur Implementierung (`:125–130`, `:142–157`, `:290–292`):
 
@@ -48,13 +58,13 @@ für \(u = t-249,\ldots,t\). Fehlende Spreads werden ausgelassen. Kein Delta →
 \theta_t = \begin{cases} 0 & \text{wenn } k = 0 \\ k \cdot \sigma^{\mathrm{MAD}}_t & \text{wenn } k \neq 0 \text{ und } \sigma^{\mathrm{MAD}}_t \text{ endlich} \end{cases}
 \]
 
-Bei \(k \neq 0\) und fehlendem Sigma wird der Tag übersprungen (`:290`). Ein fehlendes Sigma ist nicht „unter der Schwelle“.
+Bei \(k \neq 0\) und fehlendem Sigma wird der Tag übersprungen (`:290`). Ein fehlendes Sigma ist nicht „unter der Schwelle“. Die Gleichung gilt mit \(\sigma^{\mathrm{MAD}}\), solange der Boden nicht freigegeben ist. Tritt Philip `k ≠ 0` frei, ersetzt \(\hat\sigma_t\) das \(\sigma^{\mathrm{MAD}}_t\) in der zweiten Zeile.
 
 Golden-Commit an Tag \(t\): die drei Spreads \(s_t, s_{t-1}, s_{t-2}\) sind je strikt größer als \(\theta\), und das zuletzt committete Regime ist nicht schon Golden. Death ist die Spiegelung (strikt kleiner als \(-\theta\)). `detectedIndex` ist \(t\), der dritte Bar. `index` ist \(t-2\), der erste der drei Bars (`:288`).
 
 Für BTC sind die drei Bars drei aufeinanderfolgende UTC-Tageskerzen. Der Commit spricht von Handelstagen, weil er für Aktien geschrieben ist. BTC handelt kalendertäglich (`btcTaWindow.ts:4–6`). Eine Lücke setzt den Spread auf null und bricht die Dreierfolge. SMA kommt aus `smaAt`, nicht aus einem zweiten Mittel.
 
-Die Größe \((SMA50 - SMA200) / (\sigma_{20} P)\) wird daneben als Skala ausgewiesen. Sie ist nicht das Band. Das Band bleibt \(\theta_t\) aus dem Commit, damit nicht zwei Sigmas (Rendite-σ20 und MAD der Spread-Änderung) gleichzeitig eine Schwelle definieren.
+Die Größe \((SMA50 - SMA200) / (\sigma_{20} P)\) wird daneben als Skala ausgewiesen. Sie ist nicht das Band. Das Band bleibt \(\theta_t\) aus dem Commit, damit nicht zwei Sigmas (Rendite-σ20 und MAD der Spread-Änderung) gleichzeitig eine Schwelle definieren. Die Fixture benutzt \(s_t = \ln(\mathrm{SMA50}/\mathrm{SMA200})\), nicht einen Abstand relativ zum Preis.
 
 Preisbasis jeder Schicht: Tagesschluss. Für die bestehende BTC-Reihe ist der Schluss der Tagespunkt der Spot-Pipeline. Kein Intraday-Cross.
 
@@ -62,7 +72,7 @@ Preisbasis jeder Schicht: Tagesschluss. Für die bestehende BTC-Reihe ist der Sc
 
 Nur die Geometrie (3 Bars, Freeze nach 10 Bars, Gegenregime) kommt aus dem Commit. Die dortigen vier Preiskriterien (Kursseite, MACD, Relative Stärke, Volumen, 3 von 4) gelten für diese BTC-Schicht nicht. Bestätigung ist die nicht preisbasierte Familie unten. Score, Fazit und die rohe Bedingung MA50 > MA200 bleiben, wie der Commit-Text es für die Aktien-Ampel schon festgehalten hat.
 
-Auswertung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index}+10)\). Danach wird der Status nicht mehr umetikettiert, wenn spätere Tage anders aussehen. Das ist der Lookahead-Schutz des Freezes.
+Auswertung der Bestätigung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index}+10)\), mit `CONFIRM_WINDOW_BARS` = 10. Die Farbe friert dort ein. Das ist der Lookahead-Schutz des Freezes und die Korrektur des #506-Fehlers, bei dem ein späterer Gegen-Cross bestätigte Kreuze grau gefärbt hat.
 
 | Status | Bedingung am Freeze bzw. davor |
 |---|---|
@@ -71,9 +81,10 @@ Auswertung am Freeze-Index \(\min(\mathrm{asOf},\ \mathrm{index}+10)\). Danach w
 | `UNCONFIRMED` | Dreierfolge steht, die nicht preisbasierte Familie ist null oder widerspricht nicht aktiv, Freeze noch nicht bestätigt. |
 | `CONFIRMED` | Am Freeze: OI-Zustand in Regime-Richtung und Crowding nicht über dem expandierenden Q90. Beide vorhanden. |
 | `CONFLICTED` | Am Freeze mindestens ein nicht-nulles Gegensignal: Crowding über Q90, OI-Zustand gegen das Regime, oder Fragilitäts-Divergenz. |
-| `SUPERSEDED` | Das Gegenregime committet an oder vor dem Freeze (im alten Modul der Counter, dort `false_signal`). Die Episode bleibt in der Historie; sie ist nicht mehr das aktive Regime. |
+| `false_signal` | Gegen-Cross vor dem Freeze, also `detectedIndex` des Gegners ≤ `index + 10`. Anzeige grau. |
+| `SUPERSEDED` | Gegen-Cross nach dem Freeze, also `detectedIndex` des Gegners > `index + 10`. Die Episode ist nicht mehr das aktive Regime. Die Farbe bleibt Grün bei Golden und Rot bei Death. Es gibt keine Umfärbung. `SUPERSEDED` färbt ein Cross nie grau. |
 
-Angezeigt werden nur Episoden, deren Status nicht `CONFIRMED` ist. `CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann.
+Angezeigt werden nur Episoden, deren Status nicht `CONFIRMED` ist. `CONFIRMED` wird berechnet, damit die Anzeige es ausfiltern kann. `false_signal` erscheint grau. Ein nach dem Freeze als `SUPERSEDED` markiertes Cross behält die eingefrorene Farbe.
 
 Gegen das Regime, Golden: OI-Zustand `SHORT_BUILD` oder `LONG_LIQUIDATION`, Crowding über Q90, oder Retail-z positiv bei institutionellem z negativ (Spanne der robusten z größer als 1). Death ist die Vorzeichen-Spiegelung derselben Regel, eine Funktion von `side ∈ {+1,−1}`, kein zweites handgeschriebenes Regelwerk.
 
@@ -197,9 +208,12 @@ Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/tes
 - Handgerechnetes \(\sigma^{\mathrm{MAD}}\) auf einer kurzen Spread-Reihe, inklusive ausgelassener nulls.
 - Bei \(k = 0\) committet eine Dreierfolge mit Spread knapp über 0, eine Folge mit einem Rücksetzer unter 0 committet nicht.
 - Bei einem Test-\(k > 0\) liegt die Schwelle auf \(k \cdot \sigma^{\mathrm{MAD}}\). MAD = 0 ergibt null, der Tag wird übersprungen.
-- Lookahead: Ändern des Bars \(t+1\) lässt Event, Sigma und Status an \(t\) unverändert. Der Freeze-Status an `index+10` ändert sich nicht, wenn Bars nach dem Freeze geändert werden.
+- Lookahead: Ändern des Bars \(t+1\) lässt Event, Sigma und die eingefrorene Farbe an \(t\) unverändert. Der Kriterienschnappschuss am `index+10` bleibt, wenn spätere Bars sich ändern.
+- Gegen-Cross mit `detectedIndex` ≤ `index+10` ergibt `false_signal` und die Farbmarke grau.
+- Gegen-Cross mit `detectedIndex` > `index+10` ergibt `SUPERSEDED`. Die Farbmarke bleibt die Freeze-Farbe und wird nicht grau.
 - Eine Lücke in den UTC-Daten macht den Spread null und verhindert den Commit.
 - Death auf der negierten Spread-Reihe ist das Spiegelbild von Golden.
+- Die Fixture setzt \(s_t = \ln(\mathrm{SMA50}/\mathrm{SMA200})\). Sie setzt nicht \((SMA50-SMA200)/P\) und nicht \((SMA50-SMA200)/(\sigma P)\).
 
 `script/test-btc-first-passage.ts`
 
@@ -222,3 +236,8 @@ Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/tes
 - Invertieren von Funding-Vorzeichen, Long/Short (Kehrwert) und der Preisänderungen spiegelt `CONFIRMED` und `CONFLICTED`.
 
 Akzeptanz, bevor irgendetwas davon eine Anzeige verlässt: die drei Skripte exit 0, und kein Aufruf schreibt ein Score-Feld, ein Gate oder `bullConditions`.
+
+Abnahme durch den Bau-Agenten, unabhängig neu gerechnet aus dem Archiv, nicht aus dieser Datei abgeschrieben:
+
+- Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz. \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
+- Tiefs, positive Tiefe \(|D^\star|\), Toleranz ±0.05. Am 22.11.2022 ist das Ziel 0.90. Für 2026 gilt das laufende Minimum am Prüftag; das Ziel 1.41 gilt nur, wenn es kein neueres Tief gibt. Liegt am Prüftag ein neues laufendes Minimum, gilt 1.41 nicht, und der Agent weist den neu gerechneten Wert an diesem Minimum aus.
