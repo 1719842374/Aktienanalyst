@@ -495,6 +495,57 @@ function main(): void {
   assert.equal(thirtyFiveVerdict.ok, false);
   assert.ok(thirtyFiveVerdict.reasons.includes("forbidden_valuation"), thirtyFiveVerdict.notes.join("|"));
 
+  const enHundred = sheetOf(nvdaAnalysis({
+    currentPrice: 100,
+    analystPT: { median: 150 },
+    dcfFairValue: 35,
+    dcfConservative: 32.5,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 35, impact: 20, expectedDamage: 10 }],
+  }), "en");
+  const enHundredSpoken = fallbackParagraph("inversion", enHundred.sheet);
+  assert.match(enHundredSpoken, /one hundred thirty five point zero zero dollars/);
+  assert.match(enHundredSpoken, /thirty five percent/);
+  assert.equal(verifyChapter("inversion", enHundredSpoken, enHundred.sheet).ok, true, enHundredSpoken);
+  const enMix = "The target stands at one hundred thirty five point zero zero dollars and the weight is thirty five percent for the firm this year.";
+  const enMixVerdict = verifyChapter("inversion", enMix, enHundred.sheet);
+  assert.equal(enMixVerdict.ok, true, enMixVerdict.notes.join("|"));
+
+  const thousandDe = sheetOf(nvdaAnalysis({
+    currentPrice: 1000,
+    analystPT: { median: 1150 },
+    dcfFairValue: 35,
+    dcfConservative: 32.5,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 20, impact: 50, expectedDamage: 10 }],
+  }), "de");
+  const thousandDeSpoken = fallbackParagraph("inversion", thousandDe.sheet);
+  assert.ok(thousandDeSpoken.includes(speakPriceShown(1035) ?? ""), thousandDeSpoken);
+  assert.equal(verifyChapter("inversion", thousandDeSpoken, thousandDe.sheet).ok, true, thousandDeSpoken);
+  const thousandEn = sheetOf(nvdaAnalysis({
+    currentPrice: 1000,
+    analystPT: { median: 1150 },
+    dcfFairValue: 35,
+    dcfConservative: 32.5,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 20, impact: 50, expectedDamage: 10 }],
+  }), "en");
+  const thousandEnSpoken = fallbackParagraph("inversion", thousandEn.sheet);
+  assert.match(thousandEnSpoken, /one thousand thirty five point zero zero dollars/);
+  assert.equal(verifyChapter("inversion", thousandEnSpoken, thousandEn.sheet).ok, true, thousandEnSpoken);
+
+  const revenueDe = "Das Umsatzwachstum von neun Prozent trägt die Firma im neuen Jahr. Der Markt bleibt der Maßstab.";
+  assert.equal(verifyChapter("umsatz", revenueDe, growthNine.sheet).ok, true, revenueDe);
+  const growthNineEn = sheetOf(nvdaAnalysis({
+    financialStatements: { incomeStatement: { revenueGrowth: 9 } },
+    _podcastInternals: { revenueY1: 1, fiscalYear: "2026", fxRateToUsd: 1, reportedCurrency: "USD" },
+    waccPct: 9,
+    impliedGStar: 4,
+  }), "en");
+  const revenueEn = "Revenue growth of nine percent carries the firm this year. The market stays the verified view.";
+  assert.equal(verifyChapter("umsatz", revenueEn, growthNineEn.sheet).ok, true, revenueEn);
+  const rateSentence = "Die Wachstumsrate liegt bei neun Prozent und trägt die Firma im neuen Jahr. Der Markt bleibt der Maßstab.";
+  const rateVerdict = verifyChapter("umsatz", rateSentence, growthNine.sheet);
+  assert.equal(rateVerdict.ok, false);
+  assert.ok(rateVerdict.reasons.includes("forbidden_valuation"), rateVerdict.notes.join("|"));
+
   console.log("ok ki podcast s10 s17 s3");
 }
 

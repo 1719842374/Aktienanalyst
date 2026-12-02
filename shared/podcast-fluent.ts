@@ -1559,12 +1559,78 @@ export function applyFactTokens(text: string, facts: SpeechFact[]): string {
 
 const FORBIDDEN_VALUATION_TOKEN = /\[\[(?:dcf_fair|wacc|g_star)\]\]|\{(?:dcf_fair|wacc|g_star)\}/;
 
-function boundedPhrase(spoken: string, phrase: string): boolean {
-  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![0-9A-Za-zÄÖÜäöüß])${escaped}(?![0-9A-Za-zÄÖÜäöüß])`, "i").test(spoken);
+const EN_NUMBER_WORD = new Set([
+  ...ONES,
+  ...TENS.filter(Boolean),
+  "hundred", "thousand", "million", "billion", "trillion", "point", "negative",
+]);
+const NUMBER_CONNECTOR = new Set(["and", "und", "point", "komma", "negative", "minus"]);
+const NUMBER_UNIT = new Set(["dollar", "dollars", "percent", "prozent"]);
+const DE_NUMBER_STEM = /^(?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|und|million|millionen|milliarde|milliarden|billion|billionen)+$/;
+
+function plainWord(raw: string): string {
+  return raw.toLowerCase().replace(/^[^a-zäöüß0-9]+|[^a-zäöüß0-9]+$/gi, "");
 }
 
-const RATE_LABEL = /\b(?:WACC|Kapitalkosten|cost of capital|ewiges Wachstum|terminal growth|implied growth)\b/i;
+const DE_ATOM = new Set([
+  "null", "ein", "eins", "eine", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+  "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn",
+  "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig",
+  "hundert", "tausend", "million", "millionen", "milliarde", "milliarden", "minus",
+]);
+
+function isDeNumberWord(word: string): boolean {
+  if (DE_ATOM.has(word)) return true;
+  if (word === "und" || word === "komma") return false;
+  return DE_NUMBER_STEM.test(word) && /(?:hundert|tausend|und|million|milliard)/.test(word);
+}
+
+function isNumberToken(word: string): boolean {
+  return EN_NUMBER_WORD.has(word) || NUMBER_CONNECTOR.has(word) || isDeNumberWord(word);
+}
+
+/** Längste gesprochene Zahl bis zur Einheit. Ein längerer Betrag ist nicht derselbe Wert. */
+function numberPhrases(spoken: string): string[] {
+  const words = spoken.split(/\s+/).map(plainWord).filter(Boolean);
+  const phrases: string[] = [];
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index] ?? "";
+    if (!isNumberToken(word) || (NUMBER_CONNECTOR.has(word) && word !== "minus" && word !== "negative")) {
+      index += 1;
+      continue;
+    }
+    const parts = [word];
+    index += 1;
+    while (index < words.length) {
+      const next = words[index] ?? "";
+      if (NUMBER_UNIT.has(next)) {
+        parts.push(next);
+        index += 1;
+        break;
+      }
+      if (!isNumberToken(next)) break;
+      parts.push(next);
+      index += 1;
+    }
+    phrases.push(parts.join(" "));
+  }
+  return phrases;
+}
+
+function boundedPhrase(spoken: string, phrase: string): boolean {
+  const target = phrase.toLowerCase().replace(/\s+/g, " ").trim();
+  return numberPhrases(spoken).some(item => item === target);
+}
+
+function rateLabel(sentence: string): string | null {
+  const named = sentence.match(/\b(?:WACC|Kapitalkosten|Kapitalkostensatz|Wachstumsrate|eingepreist|cost of capital|discount rate|priced in)\b/i);
+  if (named?.[0]) return named[0];
+  const bent = sentence.match(/\bewige[nrs]?\s+Wachstum\b/i);
+  if (bent?.[0]) return bent[0];
+  if (/\b(?:terminal|perpetual|implied)\b/i.test(sentence) && /\bgrowth(?:\s+rate)?\b/i.test(sentence)) return "growth";
+  return null;
+}
 const ANCHOR_SENTENCE = /\bAbwärtsanker\b|invertierte[rn]?\s+DCF|\bdownside anchor\b|\binverted DCF\b/i;
 
 function tokenBesidePlaceholder(spoken: string): string | null {
@@ -1577,8 +1643,9 @@ function tokenBesidePlaceholder(spoken: string): string | null {
 
 function rateLabelWithNumber(spoken: string): string | null {
   for (const sentence of podcastSentences(spoken)) {
-    if (!RATE_LABEL.test(sentence)) continue;
-    if (/\d|\b(?:Prozent|percent|Dollar|dollars?)\b/i.test(sentence)) return RATE_LABEL.exec(sentence)?.[0] ?? "rate";
+    const label = rateLabel(sentence);
+    if (!label) continue;
+    if (/\d|\b(?:Prozent|percent|Dollar|dollars?)\b/i.test(sentence)) return label;
   }
   return null;
 }
