@@ -7,7 +7,7 @@ main_sha: 679d069758a7037f236b1aa678b8944f1eb50f6d
 
 # Segment-TAM: Quellenwahl, Zeitfenster, Log-CAGR
 
-Entwurf der Ideengenerierung (Analyse-Analyst). Philip, 02.12.2026 22:13 Europe/Madrid, plus die Gruppen-Ergänzungen vom selben Abend. Der Text schlägt vor. Er ändert keine Scores, Ratings, Entries oder Peers und enthält keine festen TAM-Werte pro Ticker.
+Entwurf der Ideengenerierung (Analyse-Analyst). Philip, 02.12.2026 22:13 Europe/Madrid, plus die Gruppen-Ergänzungen vom selben Abend. Nachtrag derselben Nacht: Schwellen kommen aus den Daten, Gewichte sind benannte Parameter. Der Text schlägt vor. Er ändert keine Scores, Ratings, Entries oder Peers und enthält keine festen TAM-Werte pro Ticker.
 
 main zum Abgleich: `679d069758a7037f236b1aa678b8944f1eb50f6d` (2026-12-02 21:31 +0100, `#535`).
 
@@ -19,10 +19,11 @@ main zum Abgleich: `679d069758a7037f236b1aa678b8944f1eb50f6d` (2026-12-02 21:31 
 | AAPL und NVO in der Segment-Tabelle | Namensabgleich ohne Treffer. Karte `tamTotal` null, `tamCAGR` null, Label „Segment-TAM unzuverlässig“. Siehe Abschnitt 4. | Dieselbe Tabelle zeigt nur einen belegten Wert oder den Satz „keine belegte Quelle“, ohne Zahl. |
 | Weg, wenn der Katalog leer ist | Button „N/A mit KI schätzen“ (`client/src/components/sections/Section7.tsx:348-372`) ruft `POST /api/segment-tam-estimate` auf. Der Prompt bittet um eine Zahl und einen freien Quellennamen (`server/tam-na-fill.ts:144-166`). | Kein stiller Rückfall auf eine freie Schätzung. Die KI darf nur belegte Quellen extrahieren. Fehlt jede Quelle, bleibt die Zelle ohne Zahl. |
 | CAGR | Übernommene Katalogzahl oder Modellzahl. Kein Nachrechnen aus Basis- und Endwert. UI-Text „p.a. (5Y Prognose)“ ist fest (`Section7.tsx:318`). | `g = ln(V_end / V_base) / n` mit `n = Endjahr − Basisjahr`. Vergleich mit der angegebenen Rate nur in derselben Konvention. |
-| Zeitfenster | Wird nicht gespeichert. | Veröffentlichungsdatum, Basisjahr, Endjahr. Report älter als 24 Monate oder Basisjahr mehr als 2 Jahre alt: Markierung „veraltet“. Kein Hochrechnen auf heute. |
-| Mehrere Quellen | Eine Zeichenkette `tamSource`. | Gleicher Markt, gleiche Preisbasis, gleicher Mengenbegriff, gleiches Fenster: n = 1 Einzelquelle, n = 2 der kleinere Wert plus Spanne, n ≥ 3 der Median. Min und Max immer sichtbar. Das Maximum wird nicht gewählt. |
-| Ausreißer | Keiner. CAGR −30 bis +80 wird akzeptiert (`shared/tam-na-fill.ts:21-22`). Segmentwachstum bis +200 (`:24-25`). | Nur bei n ≥ 3. `|g_i − med(g)| > max(2 pp, 0,5 · \|med(g)\|)` . Startwerte, Rechnung in Abschnitt 7. |
-| Währung | Abschlüsse zum Spot (`server/fmp.ts:906-980`). Segmentzeilen tragen `reportedCurrency` (`server/fmp.ts:361-372`), das Mapping in `server/analyze-route.ts:1043-1068` lässt das Feld weg. `#505` (Spot auf Segmenten) ist durch `#520` aus dem Tree. | TAM-Niveau zum FX des Basisjahrs der Quelle. Keine zweite Umrechnung, wenn der laufende Währungsfix die Zeile schon in USD hat. |
+| Zeitfenster | Wird nicht gespeichert. | Veröffentlichungsdatum, Basisjahr, Endjahr. Veraltet ist relativ zum jüngsten Kandidaten derselben Definition, plus eine absolute Obergrenze. Beides benannte Parameter. Kein Hochrechnen auf heute. |
+| Mehrere Quellen | Eine Zeichenkette `tamSource`. | Gewählt wird der Kandidat mit dem kleinsten belegten Prognosefehler. Der Median ist nur der Rückfall ohne Ist-Paar und trägt das Label „ohne Prognose-Track-Record“. |
+| Ausreißer | Keiner. CAGR −30 bis +80 wird akzeptiert (`shared/tam-na-fill.ts:21-22`). Segmentwachstum bis +200 (`:24-25`). | Nur bei n ≥ 3, über MAD: `\|g_i − med\| > c · 1,4826 · MAD`. Darunter nur die Spanne. |
+| Zugang | Katalognamen und, auf Knopf, eine freie KI-Zahl. IQVIA steht als Text im Healthcare-Dummy (`sector-data.ts:491-493`), ohne Abruf. | Laut `bc-fa8dc840` liefern die angebundenen freien Quellen keinen Segment-TAM in USD. IQVIA, Evaluate und Statista sind nicht zugänglich. Bis ein öffentliches Zitat die Pflichtfelder erfüllt, zeigen NVO und AAPL „keine belegte Quelle“. |
+| Währung | Abschlüsse zum Spot (`server/fmp.ts:906-980`). Segmentzeilen tragen `reportedCurrency` (`server/fmp.ts:361-372`), das Mapping in `server/analyze-route.ts:1043-1068` lässt das Feld weg. `#505` ist durch `#520` aus dem Tree. | Keine TAM-Umrechnung, bevor `#474` (FX null statt 1) auf main liegt. Den Währungsteil von `#505` nicht neu bauen. Philip entscheidet. |
 | Score | `tamCAGR` steckt nicht in `qualityScore`, Gates, Moat oder Entry. Beleg in Abschnitt 5. | So lassen. Ein Anschluss an `dcfGrowthRate` wäre eine Score-Änderung und braucht Philips Vorher/Nachher für NVO und AAPL. |
 
 ## 2. Git-Historie
@@ -47,11 +48,11 @@ Gemergt, im heutigen Tree durch `#520` wieder auf dem Stand von `4220d4e9` (16.1
 Offen, Draft, nicht mergen aus diesem Entwurf:
 
 - `#492` Bereich für fehlende Segmente und Regionen. Betrifft Lückenzeilen unter dem Elternsegment, nicht die TAM-Quellenwahl. `server/segment-gap-route.ts` fehlt auf main.
-- `#515` will die 5-%-Branchenanzeige aus `#316` zurück. `#522` will das Gegenteil: Branchenwachstum ohne unbeschriftete 5 %. `#514` will bei fehlendem `tamCAGR` den Peer-Median statt n/a. Die drei PRs hängen an derselben Zeile `Section7.tsx:40`.
+- `#515` will die 5-%-Branchenanzeige aus `#316` zurück. `#514` will bei fehlendem `tamCAGR` den Peer-Median statt n/a. `#522` nimmt das `?? 5` heraus und setzt eine eigene Peer-Kette. Befund in Abschnitt 12. Die drei PRs hängen an `Section7.tsx:40`.
 - `#431` SAP.DE nur mit Beleg. Keine `.DE`-Tests in diesem Entwurf.
-- `#474` FX-Fehler soll Cache-Kurs oder null liefern. Betrifft den Kurs, nicht das TAM-Basisjahr.
+- `#474` FX-Fehler soll Cache-Kurs oder null liefern statt Kurs 1. Jede spätere TAM-Umrechnung setzt diesen PR voraus. Diesen Entwurf baut ihn nicht.
 
-Der Währungsagent `bc-fa8dc840` war von hier nicht lesbar (0 Treffer). Die Anbindung unten beschreibt den Vertrag, ohne seinen Diff zu raten.
+`bc-fa8dc840` war von hier nicht als Transcript lesbar. Sein Zugangsbefund ist in Abschnitt 4 als Ist übernommen, ohne seinen Diff zu raten.
 
 ### Was seit Anfang November in der Anzeige fehlt oder n/a wurde
 
@@ -109,6 +110,8 @@ Gelaufen ist `matchSegmentTAM` und `generateTAMAnalysis` lokal gegen den Katalog
 
 Karte bei diesen Zeilen, beide Titel: `tamTotal` null, `tamCAGR` null, `tamSource` „Mapping unvollständig“, `quality` unreliable, `coveragePct` 0, `marketShare` null. Die UI zeigt die Segment-TAM-Zellen als n/a, bis jemand den KI-Button drückt. Was die KI dann liefert, ist sitzungsweise und hier nicht belegt.
 
+Zugang, laut `bc-fa8dc840`, hier nicht erneut gegen die Quellen geprüft: die angebundenen freien Quellen liefern keinen Segment-TAM in USD. IQVIA, Evaluate und Statista sind nicht zugänglich. Kandidaten kommen deshalb vorerst nur aus öffentlichen Zitaten, etwa Unternehmensberichten oder Pressemitteilungen, und nur mit URL und wörtlichem Zitat. Folge auf diesem Stand: NVO und AAPL zeigen „keine belegte Quelle“, solange kein Zitat die Pflichtfelder aus Abschnitt 6.1 erfüllt. Ob ein Zugang zu IQVIA, Evaluate oder Statista gebaut wird, entscheidet Philip. Der Katalogtext „IQVIA Pharma Market Forecast“ ist keine solche Quelle.
+
 Nur zur Abgrenzung, nicht der Pfad dieser beiden Titel: unter zwei Segmenten liefert der Healthcare-Dummy 1.700 Mrd. USD, 6 %, „IQVIA Pharma Market Forecast“, und der Technology-Dummy 5.500 Mrd. USD, 8 %, „Gartner IT Spending Forecast“ (`sector-data.ts:484-493`). Das sind Katalogkonstanten ohne Jahr. AAPL und NVO erreichen diesen Pfad nicht, sobald die Segmentliste mindestens zwei Zeilen hat.
 
 ## 5. Score, Rating, Entry
@@ -124,7 +127,7 @@ Geprüft auf `679d0697`. TAM und TAM-CAGR fließen nicht in Score, Rating oder E
 
 Folge für die Freigabe: ein neuer Anzeigewert in der Segment-Tabelle ist auf diesem Stand keine Score-Änderung. Sobald eine Umsetzung `dcfGrowthRate`, `qualityScore`, `moatRating`, ein Gate oder einen Entry aus der neuen CAGR speist, ist jeder neue Wert eine Score-Änderung. Dann braucht es Philips Vorher/Nachher für NVO und AAPL, bevor etwas gemergt wird. Ein automatischer Abschlag auf die Prognose wäre genau so eine Score-Frage. Dieser Entwurf sieht keinen Abschlag vor.
 
-`TAM_SHARE_WARN` von 25 (`sector-data.ts:255`) setzt quality auf `weak` (`:438`) und kann damit die gewichtete Karte verändern. Die neuen Anteilsschwellen 60 % und 1 % ersetzen diese 25 nicht.
+`TAM_SHARE_WARN` von 25 (`sector-data.ts:255`) setzt quality auf `weak` (`:438`) und kann damit die gewichtete Karte verändern. Die Anteilshinweise in Abschnitt 6.7 ersetzen diese 25 nicht.
 
 ## 6. Soll
 
@@ -177,78 +180,100 @@ Prüfung gegen die angegebene Rate, gleiche Konvention:
 - Steht `log`, wird `statedCagr` direkt mit `g` verglichen.
 - Steht `unknown`, gilt die Branchenüblichkeit compound, und der Vergleich läuft über `ln(1 + statedCagr)`.
 
-Abstand über 0,5 Prozentpunkte: Quelle verwerfen, nicht speichern. Begründung der Schwelle: sie fängt einen falschen Endwert oder ein falsch gelesenes Fenster, nicht den Unterschied der beiden Formeln. Der Formelunterschied selbst liegt bei 6 % compound schon bei 0,17 pp und bei 10 % bei 0,47 pp. Ab etwa 10,5 % compound liegt er über 0,5 pp (Abschnitt 7). Ein Vergleich von log-`g` mit der untransformierten compound-Angabe würde jede konsistente GLP-1-Quelle und viele Technologiemärkte verwerfen. Die 0,5 pp gelten deshalb nur nach der Umrechnung in dieselbe Konvention. Die Schwelle bleibt zur Freigabe offen, weil sie Quellen löscht. Sie ändert auf dem heutigen Stand keinen Score.
+Abstand über `TAM_CAGR_CONVENTION_TOLERANCE_PP` (0,5): Quelle verwerfen, nicht speichern. Das ist eine Rundungs- und Konventionstoleranz, kein Markturteil. Sie gilt nur nach der Umrechnung in dieselbe Konvention. Eine veröffentlichte Ganzzahl „18 %“ kann intern 17,6 bis 18,4 sein. `ln(1,184) − ln(1,18)` liegt bei etwa 0,34 pp. 0,5 pp lässt diese Rundung zu und fängt danach noch einen widersprüchlichen Endwert. Der reine Formelunterschied ohne Umrechnung liegt bei 18 % compound schon bei 1,45 pp und würde eine konsistente Quelle löschen (Abschnitt 7). Die Toleranz ändert auf dem heutigen Stand keinen Score.
 
 Fehlen die beiden Niveaus im Zitat, kann `g` nicht geprüft werden. Die Quelle ist dann für die Rate unbelegt und wird nicht gespeichert. Eine nackte „CAGR 18 %“ ohne Basis und Ende reicht nicht.
 
 ### 6.4 Auswahl
 
-Gezählt werden nur gespeicherte Quellen desselben Schlüssels und desselben Fensters, die nicht „veraltet“ sind.
+Gezählt werden gespeicherte Quellen desselben Schlüssels und desselben Fensters, die nicht „veraltet“ sind. Die frühere Regel „bei n = 2 den kleineren Wert“ ist ersetzt. Fest steht weiter: Minimum und Maximum werden gezeigt, und das Maximum wird nicht als eigener Auswahlgrund genommen.
 
-| n | Gewählter Wert | Ausreißer |
-| --- | --- | --- |
-| 0 | „keine belegte Quelle“, keine Zahl | — |
-| 1 | die eine Rate, Kennzeichnung „Einzelquelle“ | keine Ausreißer-Logik |
-| 2 | der kleinere der beiden Werte, dazu die Spanne | keine Ausreißer-Logik |
-| ≥ 3 | der Median | Flag nach Abschnitt 6.5, der Punkt bleibt im Median |
+Für jede Quelle, wo frühere Prognosen derselben Quelle und derselben Definition später einem Ist gegenüberstehen, wird der mittlere absolute Fehler der log-CAGR gebildet: Mittel von `|g_Prognose − g_realisiert|` über die Paare. Die Anzahl der Paare steht daneben.
 
-Min und Max der gezählten Quellen werden immer angezeigt. Das Maximum wird nie als gewählter Wert genommen. Bei n ≥ 3 ist der Median der gewählte Wert, auch wenn das Maximum geflaggt ist. Das Flag entfernt den Punkt nicht aus n. Würde man ihn vorher streichen, fiele das Beispiel 2 % / 3 % / 6 % auf die n = 2-Regel und der gewählte Wert wäre 2 % statt des Medians 3 %. Das steht hier nicht.
+Gewählt wird der Kandidat mit dem kleinsten belegten Fehler. Liegt die Paarzahl unter `TAM_TRACK_MIN_PAIRS`, bleibt diese Wahl sichtbar, trägt aber den Zusatz „Rangfolge unsicher“. Ohne jedes Ist-Paar gibt es keinen Track-Record. Dann ist der Median der Rückfall, mit dem Label „ohne Prognose-Track-Record“. Das gilt auch für zwei Quellen: der Median ist dann der Mittelpunkt der Spanne, nicht der kleinere Wert und nicht das Maximum.
 
-Dieselbe Zählung gilt für das Niveau in USD, aber nur wenn jede Quelle dasselbe Basisjahr hat und der FX-Schritt aus Abschnitt 8 gelaufen ist. Unterschiedliche Basisjahre: Niveaus nebeneinander, kein Median.
+| n mit Track-Record | Gewählter Wert |
+| --- | --- |
+| 0 belegte Quellen | „keine belegte Quelle“, keine Zahl |
+| 1 | diese Rate, Kennzeichnung „Einzelquelle“ |
+| ≥ 2 und mindestens ein Ist-Paar | kleinster belegter MAE, bei zu wenigen Paaren mit „Rangfolge unsicher“ |
+| ≥ 2 und kein Ist-Paar | Median, Label „ohne Prognose-Track-Record“ |
+
+Dieselbe Reihenfolge gilt für das Niveau in USD, aber nur wenn jede Quelle dasselbe Basisjahr hat und der FX-Schritt aus Abschnitt 8 überhaupt laufen darf. Unterschiedliche Basisjahre: Niveaus nebeneinander, kein Median.
 
 ### 6.5 Ausreißer
 
-Nur bei n ≥ 3:
+Nur bei n ≥ 3. Darunter gibt es keine Ausreißerprüfung, nur die Spanne.
 
 ```
-|g_i − med(g)| > max(δ_abs, ρ · |med(g)|)
+MAD = Median von |g_i − med(g)|
+|g_i − med(g)| > TAM_OUTLIER_MAD_C · 1,4826 · MAD
 ```
 
-Startwerte nach der Korrektur vom 02.12.2026: `δ_abs = 2` Prozentpunkte, `ρ = 0,5`. Beide sind relativ zum Median gesetzt, damit eine feste Spanne nicht in einem reifen Markt zu weit und in einem schnellen Markt zu eng ist. `δ_abs` ist der Boden in Prozentpunkten. `ρ` skaliert mit dem Niveau der Rate. Die Rechnung, warum 3 pp den AAPL-Fall nicht markiert, steht in Abschnitt 7. Festgelegt ist der Startwert 2 pp erst, wenn Philip die Rechnung so akzeptiert. Bis dahin bleiben 2 und 0,5 Diskussionswerte und sind als solche im Code zu benennen, nicht als stille Konstante ohne Kommentar.
+`1,4826` ist der übliche Faktor, mit dem die MAD bei einer Normalverteilung zur Standardabweichung wird. `TAM_OUTLIER_MAD_C` ist der benannte Gewichtsfaktor, Startwert 3, also etwa drei robuste Standardabweichungen. Das Flag streicht den Punkt nicht aus n und ändert den Median nicht. Bei drei Punkten hebt ein einzelner ferner Wert die MAD selbst an. Die Reihe 2 %, 3 %, 6 % hat MAD = 1 und eine Schwelle von `3 · 1,4826 = 4,45` pp. Der Abstand 3 pp fällt darunter und wird nicht markiert. Das ist die Grenze der kleinen Stichprobe, kein Grund, wieder eine feste Punktzahl einzuziehen. Die feste Schwelle `max(2 pp, 0,5 · |Median|)` aus dem ersten Nachtrag entfällt. Abschnitt 7 behält die Rechnung, warum eine feste 3-pp-Schwelle die 6 % ebenfalls nicht markiert hat.
 
 ### 6.6 Zeitsample
 
 Gespeichert werden Veröffentlichungsdatum, Basisjahr und Endjahr.
 
-- Report älter als 24 Monate gegenüber dem Analysetag, oder Basisjahr mehr als zwei Kalenderjahre vor dem Analysetag: Markierung „veraltet“. Die Quelle zählt nicht ins n. Sie bleibt sichtbar, damit man sieht, warum sie nicht gewählt wurde.
+- Aktualität ist relativ zum jüngsten Kandidaten derselben Definition. Ein Kandidat ist „veraltet“, wenn sein Veröffentlichungsdatum um mehr als `TAM_STALE_GAP_MONTHS` hinter diesem jüngsten liegt. Er zählt dann nicht ins n und bleibt sichtbar.
+- Liegt auch der jüngste Kandidat um mehr als `TAM_STALE_ABSOLUTE_MONTHS` vor dem Analysetag, ist die ganze Gruppe veraltet. Ausgabe ohne gewählte Zahl, die Zitate bleiben mit der Markierung stehen.
 - Nicht auf heute hochrechnen. Ein Restfenster ab dem laufenden Jahr nur, wenn der Report die Zwischenwerte selbst nennt. Jede Kürzung eines veröffentlichten Fensters ist eine Extrapolation und wird so beschriftet. Ohne Zwischenwerte bleibt das veröffentlichte Fenster ganz, auch wenn es länger als 7 Jahre ist, mit dem Hinweis „Fenster über 7 Jahre“. Philips Grenze von etwa 5 bis 7 Jahren erzeugt keine neue Zahl.
 
 ### 6.7 Plausibilität, nur Anzeige
 
-- Historie derselben Definition, letzte 3 bis 5 Jahre, falls beide Enden belegt sind. Liegt die Prognose um mehr als `δ_abs` über dieser Historie, Text „Prognose deutlich über Historie“. Kein Abschlag.
-- Impliziter Anteil = Segmentumsatz in USD / gewähltes TAM-Niveau in USD, gleiche Definition. Über etwa 60 %: „Definition zu eng“. Unter etwa 1 %: „Definition zu weit“. Die 25-%-Warnung des Katalogs bleibt daneben, unverändert.
-- Segmentumsatz größer als das gewählte TAM derselben Definition: die Definition passt nicht. Zelle ohne Anteil, mit dem Hinweis. Kein stilles Kappen des Umsatzes.
-- Nominale BIP-Wachstumsrate ist eine Untergrenze nur für reife Märkte mit `measure = value`. Sie wird als Vergleich gezeigt, nicht als Floor, der die Rate anhebt. Ob ein Markt reif ist, entscheidet die Marktdefinition, nicht der Ticker.
+- Historie derselben Definition, die belegten Jahres-log-Raten. Der Abstand der Prognose wird als z-Score gegen Mittel und Streuung dieser Raten gemessen, nicht gegen feste +2 pp. Über `TAM_HISTORY_Z_MAX` erscheint „Prognose deutlich über Historie“. Kein Abschlag. Bei weniger als drei historischen Jahresraten oder bei Streuung 0 und einer Prognose, die nicht über jedem historischen Punkt liegt, gibt es keinen z-Score und keinen Satz. Streuung 0 und eine Prognose über jedem historischen Punkt: der Satz erscheint, weil keine Streuung den Abstand trägt.
+- Impliziter Anteil = Segmentumsatz in USD / gewähltes TAM-Niveau in USD, gleiche Definition und gleiche Preisbasis. Wo Peer-Anteile derselben Definition vorliegen, ist der Hinweis das Perzentil des eigenen Anteils in dieser Peer-Reihe. Über `TAM_SHARE_HIGH_PERCENTILE` „Definition zu eng“, unter `TAM_SHARE_LOW_PERCENTILE` „Definition zu weit“. Ohne Peer-Reihe gelten die benannten Rückfälle `TAM_SHARE_NARROW_FALLBACK` und `TAM_SHARE_WIDE_FALLBACK`. Die 25-%-Warnung des Katalogs bleibt daneben, unverändert.
+- Segmentumsatz größer als das gewählte TAM derselben Definition: die Definition passt nicht. Zelle ohne Anteil, mit dem Hinweis. Kein stilles Kappen des Umsatzes. Pro Ticker wird jeder TAM nur einem Segment zugeordnet. Überlappen zwei Segmentnamen denselben Markt, hängt der TAM an genau einem von beiden. Die Fixture prüft, dass die Summe der Segmentumsätze, die auf denselben TAM zeigen, nicht über diesem TAM liegt. GLP-1 und Obesity überschneiden sich, weil Wegovy in beiden Beschreibungen vorkommt. Das ist die Begründung der Zuordnungsregel, keine NVO-Konstante.
+- Preisbasis: ein Vergleich von Umsatz und TAM nur bei gleicher Basis. NVO weist Netto aus. Ein Listenpreis-TAM bekommt den Hinweis „Listenpreis, kein Vergleich mit Netto-Umsatz“ und keinen Anteil.
+- „Other“, „Other / nicht segmentiert“ und „Rare Disease“ bekommen keinen Sammel-TAM. Ein Rest oder ein Korb ohne eine Marktdefinition bleibt „keine belegte Quelle“.
+- Nominale BIP-Wachstumsrate bleibt ein Vergleich für reife Märkte mit `measure = value`, kein Floor, der die Rate anhebt. Ob ein Markt reif ist, entscheidet die Marktdefinition, nicht der Ticker.
+
+### 6.7a Benannte Parameter
+
+Schwellen, die nicht aus der jeweiligen Stichprobe kommen, stehen hier mit Namen. `TAM_SHARE_WARN` ist Bestand auf main und wird nicht verändert.
+
+| Name | Wert | Begründung | Prüfweg |
+| --- | --- | --- | --- |
+| `TAM_OUTLIER_MAD_C` | 3 | Gewicht auf der robusten Streuung `1,4826 · MAD`. 3 entspricht etwa drei Standardabweichungen. Kein fester Punktabstand. | Fixture 2 / 3 / 6: MAD 1, Schwelle 4,45 pp, 6 % nicht geflaggt. n = 2: kein Flag, nur Spanne. |
+| `TAM_STALE_GAP_MONTHS` | 12 | Ein Jahreszyklus hinter dem jüngsten Kandidaten derselben Definition. Veröffentlichungen dieser Märkte sind jährlich. | Zwei Kandidaten, 13 Monate Abstand: der ältere ist veraltet und zählt nicht. 11 Monate: beide zählen. |
+| `TAM_STALE_ABSOLUTE_MONTHS` | 36 | Obergrenze, auch wenn der Kandidat der jüngste ist. Drei Berichtsjahre, damit ein später 20-F nicht schon nach einem knappen Jahr tot ist und ein vier Jahre alter Report nicht als aktuelle Prognose gilt. | Einziger Kandidat, Veröffentlichung vor 37 Monaten: veraltet, keine Zahl. Vor 35 Monaten: verwendbar. |
+| `TAM_HISTORY_Z_MAX` | 2 | Übliche z-Grenze. Der Abstand skaliert mit der Streuung der Jahresraten, nicht mit festen Punkten. | Drei historische Raten, Prognose mit z = 2,1: Hinweis. z = 1,9: kein Hinweis. |
+| `TAM_SHARE_HIGH_PERCENTILE` | 95 | Oberes Ende der Peer-Anteile derselben Definition. | Anteil über dem 95. Perzentil der Peer-Anteile: „zu eng“. |
+| `TAM_SHARE_LOW_PERCENTILE` | 5 | Unteres Ende derselben Peer-Reihe. | Anteil unter dem 5. Perzentil: „zu weit“. |
+| `TAM_SHARE_NARROW_FALLBACK` | 0,60 | Nur ohne Peer-Reihe. Ein Anteil über 60 % spricht für eine zu enge Definition, nicht für einen Score. | Ohne Peers, Anteil 0,61: Hinweis. Mit Peers: dieser Wert wird nicht gelesen. |
+| `TAM_SHARE_WIDE_FALLBACK` | 0,01 | Nur ohne Peer-Reihe. Ein Anteil unter 1 % spricht für eine zu weite Definition. | Ohne Peers, Anteil 0,009: Hinweis. |
+| `TAM_CAGR_CONVENTION_TOLERANCE_PP` | 0,5 | Rundung einer auf ganze Prozent veröffentlichten Rate plus der Rest nach der log-Umrechnung. | compound 18 % mit passenden Endwerten bleibt. Abstand 0,6 pp nach Umrechnung verwirft. |
+| `TAM_TRACK_MIN_PAIRS` | 3 | Ein oder zwei Ist-Paare sind eine Anekdote. Ab drei Paaren trägt der MAE eine Rangfolge ohne den Unsicher-Zusatz. | MAE aus 2 Paaren: Wahl erlaubt, Label „Rangfolge unsicher“. Aus 3 Paaren: ohne diesen Zusatz. |
+| `TAM_SHARE_WARN` | 25 | Bestand `server/sector-data.ts:255`. Setzt quality auf `weak`. Nicht Teil der neuen Hinweise. | Unverändert. Kein Test in diesem Entwurf senkt oder hebt die 25. |
 
 ### 6.8 UI, nur Inhalt
 
 Layout bleibt eine Design-Frage an Philip über den Stabschef. Inhalt je Segmentzeile, sobald die Quellenwahl gebaut ist:
 
 - gewählter Wert oder „keine belegte Quelle“
-- Kennzeichnung Einzelquelle, Spanne oder Median
-- n, Minimum, Maximum
+- Kennzeichnung Einzelquelle, „ohne Prognose-Track-Record“ oder „Rangfolge unsicher“, dazu der MAE und die Paarzahl, wenn sie existieren
+- n, Minimum, Maximum, bei n < 3 die Spanne ohne Ausreißer-Flag
 - Publisher, Jahr der Veröffentlichung, Basisjahr–Endjahr
-- „veraltet“, „Ausreißer“, „abweichende Definition“, „Extrapolation“, „Volumen, nicht Umsatz“, „Prognose deutlich über Historie“, „Definition zu eng“, „Definition zu weit“
+- „veraltet“, „Ausreißer“, „abweichende Definition“, „Extrapolation“, „Volumen, nicht Umsatz“, „Prognose deutlich über Historie“, „Definition zu eng“, „Definition zu weit“, „Listenpreis, kein Vergleich mit Netto-Umsatz“
 - kein Badge „KI-Schätzung“ für eine Zahl, die das Modell ohne Zitat gesetzt hat, weil eine solche Zahl nicht mehr ankommt
 
 ### 6.9 Grenzen
 
 Paywall ohne zitierbaren Ausschnitt und ohne URL: unbelegt. Veraltete Reports: sichtbar, nicht im Aggregat. Doppelzählung überlappender Segmente: jedes Segment behält seine eigene Definition, die Konzernkarte summiert die TAM-Niveaus nicht. n/a statt einer erfundenen Zahl. Der bestehende Katalog darf eine leere Zelle nicht mit „Global Market 5 %“ füllen, wenn die neue Quellenwahl „keine belegte Quelle“ sagt. Die Zeile `Section7.tsx:40` darf dafür nicht weiter auf 5 fallen.
 
-## 7. Rechnung zu δ und zur 0,5-pp-Prüfung
+## 7. Rechnung zur festen Schwelle, zur MAD und zur Toleranz
 
-Ausreißer nur bei drei oder mehr Quellen. Schwelle `max(δ_abs, ρ · |Median|)`, Flag bei streng größer.
-
-AAPL, drei Quellen 2 %, 3 % und 6 %. Median 3 %.
+Die feste Schwelle aus dem ersten Nachtrag bleibt hier als Beleg, warum sie nicht gebaut wird. AAPL, drei Quellen 2 %, 3 % und 6 %. Median 3 %.
 
 | δ_abs | ρ | Schwelle | Abstand der 6 % | Flag |
 | --- | --- | --- | --- | --- |
 | 2 pp | 0,5 | max(2, 1,5) = 2 pp | 3 pp | ja |
 | 3 pp | 0,5 | max(3, 1,5) = 3 pp | 3 pp | nein, 3 ist nicht größer als 3 |
 
-Deshalb ist der Startwert 2 pp und nicht 3 pp. Eine Regel „mehr als das Doppelte des Medians“ markiert 6 % gegen den Median 3 % ebenfalls nicht, weil 6 nicht größer als 6 ist. Dieselbe feste Verdopplung markiert 24 % gegen 18 % nicht, weil 24 / 18 = 1,33.
+Eine Regel „mehr als das Doppelte des Medians“ markiert 6 % gegen den Median 3 % ebenfalls nicht. Dieselbe Verdopplung markiert 24 % gegen 18 % nicht, weil 24 / 18 = 1,33.
 
-GLP-1, zwei Quellen 18 % und 24 %. n = 2. Keine Ausreißer-Logik. Gewählt wird 18 %, die Spanne 18–24 % wird gezeigt. Das Maximum 24 % wird nicht gewählt.
+Dieselbe Reihe unter der MAD-Regel: Abstände zum Median 1, 0 und 3, MAD = 1. Schwelle `3 · 1,4826 · 1 = 4,4478` pp. Der Abstand 3 liegt darunter, 6 % wird nicht geflaggt. Bei n = 2, also 18 % und 24 %, gibt es keine Ausreißerprüfung. Gezeigt wird die Spanne. Gewählt wird nicht automatisch 18 %: ohne Ist-Paar ist der Median 21 % das Ergebnis und trägt „ohne Prognose-Track-Record“. Mit Ist-Paaren gewinnt der kleinere MAE.
 
 Formelvergleich, compound-Angabe gegen log-`g = ln(1 + c)`. Der Abstand hängt nicht von der Jahreszahl ab.
 
@@ -266,11 +291,11 @@ Werden die 18 % als compound gelesen und mit `ln(1,18)` verglichen, liegt der Ab
 
 NVO berichtet in DKK, das ADR notiert in USD. Die Abschlüsse laufen durch `convertFmpRowsToUsd` zum Spot (`server/fmp.ts:906-980`, Cache eine Stunde, `getFxRateToUsd`). Segmentzeilen behalten `reportedCurrency` (`:361-372`) und werden auf main nicht umgerechnet. `analyze-route.ts:1043-1068` kopiert die Währung nicht in `RevenueSegment`.
 
-Der TAM einer Quelle wird zum FX des Basisjahrs dieser Quelle in USD gebracht, nicht zum Spot des Analysetags. Gespeichert werden Paar, Kurs, Datum (Jahresende des Basisjahrs oder das vom Report genannte Datum) und die Herkunft des Kurses.
+Eine TAM-Umrechnung setzt `#474` voraus: ein fehlender FX-Kurs wird null, nicht 1. Solange `#474` nicht auf main liegt, wird kein TAM-Niveau umgerechnet. Ein stiller Faktor 1 würde DKK als USD behandeln.
 
-Keine doppelte Umrechnung. Ist die Segmentzeile oder die Quelle schon als USD markiert, weil der Währungsfix sie umgerechnet hat (`_fxConverted` auf Statement-Zeilen, künftig dasselbe Muster auf Segmenten), bleibt sie so. Der Anteil benutzt Zähler und Nenner in USD. Liegt der Segmentumsatz zum Spot in USD und das TAM zum Basisjahr in USD, mischt der Anteil zwei Zeitpunkte. Das ist zu kennzeichnen, nicht still zu verrechnen. Der Fix aus `bc-fa8dc840` liefert die Statement- und Segment-USD-Zeile. Diese Spec erfindet keinen zweiten Spot-Pfad und rechnet eine bereits umgerechnete Zeile nicht noch einmal. `#505` wäre dafür der falsche Kurs, selbst wenn der Revert zurückgenommen wird, weil er den Spot nimmt.
+Den Währungsteil von `#505` baut dieser Entwurf nicht neu. `#505` hatte Segmente zum Spot umgerechnet (`7c2ea1ea`, `convertSegmentRowsToUsd` über `getFxRateToUsd`) und ist durch `#520` aus dem Tree. Ob dieser Teil wiederkommt, entscheidet Philip. Der für eine spätere Umrechnung gemeinte Kurs bleibt der des Basisjahrs der Quelle, nicht der Spot. Gespeichert werden Paar, Kurs, Datum und Herkunft. Eine Zeile, die schon `_fxConverted` nach USD trägt, wird nicht ein zweites Mal multipliziert. Die kuratierte NVO-Umsatzzeile ist bereits ein Anteil der USD-Konzernzahl (`analyze-route.ts:1148-1151`) und darf nicht zusätzlich mit einem DKK-Kurs multipliziert werden.
 
-Die kuratierte NVO-Umsatzzeile ist bereits ein Anteil der USD-Konzernzahl. Sie darf nicht ein zweites Mal mit einem DKK-Kurs multipliziert werden.
+Liegt der Segmentumsatz zum Spot in USD und ein späteres TAM zum Basisjahr in USD, mischt der Anteil zwei Zeitpunkte. Das wird gekennzeichnet, nicht still verrechnet. `bc-fa8dc840` ändert daran den Zugang nicht: freie Quellen liefern keinen Segment-TAM in USD, den man umrechnen könnte.
 
 ## 9. Akzeptanz und Tests
 
@@ -282,14 +307,20 @@ CI ohne Netz, Fixtures unter `script/`. Keine festen TAM-Werte für AAPL oder NV
 | --- | --- |
 | keine URL oder kein Zitat | nichts gespeichert, Ausgabe „keine belegte Quelle“, keine Zahl |
 | n = 1 | „Einzelquelle“, kein Ausreißer-Flag |
-| n = 2, Raten 18 und 24 | gewählt 18, Spanne 18–24, kein Ausreißer-Flag, 24 nicht gewählt |
+| n = 2, Raten 18 und 24, keine Ist-Paare | Spanne 18–24, kein Ausreißer-Flag, Median 21 mit „ohne Prognose-Track-Record“, 24 nicht als Maximum gewählt |
+| n = 2 mit MAE 1,0 aus 2 Paaren und MAE 4,0 aus 4 Paaren | gewählt der MAE 1,0, Zusatz „Rangfolge unsicher“ |
+| n = 2 mit MAE 1,0 aus 3 Paaren und MAE 4,0 aus 3 Paaren | gewählt der MAE 1,0, ohne den Unsicher-Zusatz |
 | zwei Definitionen oder value gegen volume | zwei Blöcke, kein gemeinsames n |
-| n = 3, Raten 2, 3 und 6, δ_abs = 2, ρ = 0,5 | Median 3, 6 geflaggt, 6 nicht gewählt |
-| dieselbe Reihe mit δ_abs = 3 | 6 nicht geflaggt, damit die Schwelle nicht wieder auf 3 rutscht ohne dass der Test es zeigt |
+| n = 3, Raten 2, 3 und 6 | MAD-Schwelle 4,45 pp, 6 % nicht geflaggt, ohne Ist-Paare Median 3 mit „ohne Prognose-Track-Record“ |
+| GLP-1 und Obesity auf denselben TAM | der TAM hängt an genau einem Segment, Summe der zugeordneten Segmentumsätze ≤ TAM |
+| Other und Rare Disease | keine Zahl, „keine belegte Quelle“ |
+| Listenpreis-TAM gegen Netto-Umsatz | Hinweis, kein Anteil |
 | compound 18 % mit passenden Endwerten | Quelle bleibt, log-g = ln(1,18) |
-| compound 18 % gegen rohes log-g ohne Umrechnung | darf nicht die Implementierung sein; der Test erwartet den Vergleich nach Umrechnung |
-| Report älter als 24 Monate | „veraltet“, zählt nicht ins n |
+| Abstand 0,6 pp nach der Umrechnung | Quelle verworfen |
+| Kandidat 13 Monate hinter dem jüngsten derselben Definition | „veraltet“, zählt nicht |
+| einziger Kandidat, 37 Monate alt | „veraltet“, keine Zahl |
 | Segmentumsatz schon `_fxConverted` nach USD, Quelle in USD | kein zweiter FX-Faktor |
+| FX-Kurs fehlt und `#474` ist nicht vorausgesetzt | keine Umrechnung, keine Zahl aus einem Faktor 1 |
 
 ## 10. Betroffene Dateien, wenn der Entwurf gebaut wird
 
@@ -303,7 +334,7 @@ Nur lesen und später anfassen. Dieser PR ändert davon nichts.
 - `server/tam-na-fill.ts`
 - `server/analyze-route.ts` (Segment-Mapping und die ungenutzte DCF-Kappe, nicht `dcfGrowthRate`)
 - `server/sector-data.ts` (Katalog bleibt Fact, bis eine belegte Quelle die Anzeige ersetzt)
-- `server/fmp.ts` (Währung der Segmentzeile, Anschluss an den laufenden Fix, kein neuer Spot)
+- `server/fmp.ts` nur lesen, bis Philip über `#474` und den Währungsteil von `#505` entschieden hat. Kein neuer Spot-Pfad in diesem Entwurf.
 - `shared/tam-na-fill.ts`
 - `shared/schema.ts` (additive Felder, keine Score-Felder)
 - neue reine Funktion für Auswahl und Log-g, plus `script/`-Fixtures
@@ -322,11 +353,36 @@ Score, nur falls die neue Rate später irgendwohin verdrahtet wird:
 
 - Heute fließt sie nicht hinein (Abschnitt 5). Ein Anschluss an `dcfGrowthRate` oder an die 25-%-Quality braucht Vorher/Nachher für NVO und AAPL. Ein Abschlag „Prognose über Historie“ wäre dieselbe Frage. Der Entwurf macht den Abschlag nicht.
 
-Methodik, Startwerte, noch nicht als endgültige Konstante behandelt:
+Zugang:
 
-- `δ_abs = 2` pp und `ρ = 0,5` nach der Rechnung in Abschnitt 7. `δ_abs = 3` markiert die 6 % im AAPL-Beispiel nicht.
-- 0,5 pp nur nach gleicher Konvention. Ohne die log-Umrechnung einer compound-Angabe fallen 18 % und 24 % durch.
-- 24 Monate und zwei Jahre für „veraltet“.
-- 60 % und 1 % als reine Anteilshinweise, neben den bestehenden 25 %.
-- Fenster über 7 Jahre bleiben sichtbar und werden nicht abgeschnitten, solange der Report keine Zwischenwerte nennt.
-- Ob der Währungsfix aus `bc-fa8dc840` den Segmentumsatz schon in USD liefert und welchen Kurs er verwendet. Dieser Entwurf konnte den Agenten nicht lesen. Der TAM-Kurs ist der des Basisjahrs. Eine schon umgerechnete Zeile wird nicht erneut umgerechnet.
+- IQVIA, Evaluate und Statista sind laut `bc-fa8dc840` nicht zugänglich, und die angebundenen freien Quellen liefern keinen Segment-TAM in USD. Ob ein Zugang gebaut wird, liegt bei Philip. Bis dahin bleiben NVO und AAPL bei „keine belegte Quelle“, sobald die Quellenwahl gilt.
+
+Währung:
+
+- `#474` ist die Voraussetzung für jede TAM-Umrechnung. Den Währungsteil von `#505` baut dieser Entwurf nicht neu. Philip entscheidet, ob er zurückkommt. Der gemeinte Kurs wäre danach der des Basisjahrs, nicht der Spot.
+
+Die benannten Parameter aus Abschnitt 6.7a sind die Startwerte mit Prüfweg. Sie sind keine stillen Magic Numbers. Ein anderer Wert wäre eine Änderung dieser Tabelle, keine Score-Änderung, solange Abschnitt 5 gilt.
+
+Fenster über 7 Jahre bleiben sichtbar und werden nicht abgeschnitten, solange der Report keine Zwischenwerte nennt.
+
+## 12. Lesebefund PR #522
+
+Geprüft am 02.12.2026 gegen `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d`. Nichts daraus ist gebaut oder gemergt.
+
+Head von `#522`: `e07cc16932eb30c167688c33433c138b546912cf` (2026-11-25 16:46 UTC, „fix(s9): Ablehnung ohne Großschreibung, TAM-Kachel ohne rohe 5 %“). Branch `cursor/s9-branchen-quelle-7dbe`. Draft, nicht gemergt. Der auf GitHub gespeicherte Base-SHA ist `5b476265ba9d71729a4e69a3f1385157b8e45ecb`. Der Merge-Base mit dem heutigen main ist `65ba08dd5ea9faa00a6f8fdc8cc5277ba95c7e46`.
+
+`Section7.tsx` und `server/routes.ts` haben auf `679d0697` denselben Blob wie auf `65ba08dd` (`9ed42721` und `99804be0`). `git merge-tree --write-tree origin/main origin/cursor/s9-branchen-quelle-7dbe` endet mit Exit 0 und ohne Conflict. Ein Merge auf den heutigen main wäre an diesen Dateien konfliktfrei. Der PR selbst ist nicht auf `679d0697` retargetet.
+
+Die Zeile auf main:
+
+```40:40:client/src/components/sections/Section7.tsx
+  const sectorGrowth = data.tamAnalysis?.tamCAGR ?? 5;
+```
+
+Der Diff gegen main nimmt genau diese Zeile weg (`@@ -35,9 +35,23`). Auf dem Head steht an ihrer Stelle der Aufruf `resolveSectorGrowthDisplay` (`Section7.tsx:44-51` des Heads). Die Funktion liegt in den Zeilen 933–970. Fehlt `tamCAGR`, wird daraus kein 5. Die Kette ist: vorhandener, nicht abgelehnter `tamCAGR`, sonst Peer-Median ab fünf Raten, sonst Peer-Spanne bei drei oder vier Raten, sonst eine KI-Zahl nur nach Klick, sonst n/a mit Grund. Der Branchenbalken setzt `value={sectorNumber}` (`:345`). `sectorNumber` ist bei Spanne und n/a null, der Balken zeigt n/a.
+
+Das ist nicht nur das Entfernen der 5. Zusätzlich lehnt `sectorGrowthRejection` (`:917-930`) `quality === "unreliable"`, das Label „Global Market“ und die Quelle „IMF / World Bank GDP Growth Estimate“ bei CAGR 5 ab. Die Kachel „Branchen-CAGR“ nutzt dieselbe Ablehnung (`:390`). Für AAPL und NVO ist `quality` im Segmentpfad `unreliable` und `tamCAGR` null. `#522` würde dann nicht bei n/a stehen bleiben, sondern die Peer-Raten prüfen.
+
+`#316` (`2911cfcf`) ist ein Vorfahr des Branches, sein Tree ist es nicht. `#520` hat den Server-Zweig wieder entfernt. `#522` ändert `server/sector-data.ts` nicht. Der else-Zweig „Global Market“, 5 %, 5.000 bleibt auf dem Head und auf main (`sector-data.ts:525-526`). Die Dateien von `#316` (`script/test-section7-sector-bar.ts`, `script/test-tam-no-sector.ts`, der `unclassified`-Zweig) kommen nicht zurück. Die Client-Ablehnung von Global Market und der IMF-Pauschale ist eine neue Anzeigeregel, kein Restore von `#316`. Der PR-Text sagt dasselbe: kein Code aus `#316`.
+
+Neben dem `?? 5` setzt die Kennzahlenzeile auf dem Head `sectorNumber ?? 0` (`Section7.tsx:74`). Die sichtbare Premium-Zelle wird bei fehlender Branche ein Strich (`:318-323`), der Balken wird n/a. Die 5 kommt nicht zurück.
