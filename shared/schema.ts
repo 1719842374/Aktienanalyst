@@ -1219,3 +1219,17 @@ export type {
 // ─── Sektor-KGV (Anzeige, Researcher) ────────────────────────────────────────
 // GET /api/researcher/sector-pe. Getrennt von pe/pe10y der Sektorrotation.
 export type { SectorPeDisplay, SectorPeResponse } from "./sector-pe-display";
+
+// ─── BTC Crowding / Positionierung (Anzeige) ────────────────────────────────
+// GET /api/analyze-btc/positioning. z und Q10/Q90 liegen in shared/btc-positioning.ts.
+// Kein GIS, kein GWS, keine 4/4-Ampel, kein Score.
+export type {
+  BtcPositioningResponse,
+  PositioningSeries,
+  PositioningPoint,
+  CrowdingIndexPoint,
+  CrowdingIndexSeries,
+  CotWeek,
+  CotField,
+  CotStatus,
+} from "./btc-positioning";

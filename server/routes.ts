@@ -79,6 +79,7 @@ import { registerAnalyzeRoute } from "./analyze-route";
 import { registerOhlcvRoute } from "./ohlcv-route";
 import { registerGoldRoutes } from "./gold-routes";
 import { registerBTCRoutes } from "./btc-routes";
+import { registerBtcPositioningRoute } from "./btc-positioning-route";
 import { fetchMinerData, minerUnavailableBody } from "./btc-miner";
 import { buildMinerMap } from "./miner-map";
 import { fmpSearchTicker, fmpIncomeStatement, fmpCashFlow, fmpBalanceSheet, fmpPeers, fmpQuote, fmpRatios, fmpAnalystEstimates } from "./fmp";
@@ -133,6 +134,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // 2a. /api/analyze-btc/macro-history (FRED: DFII10 + M2SL YoY)
   registerBTCRoutes(app);
+
+  // GET /api/analyze-btc/positioning — Crowding, nur Anzeige, eigener Cache.
+  // Ein Ausfall dieser Route lässt spot-history, GIS und die 4/4-Ampel in Ruhe.
+  registerBtcPositioningRoute(app);
 
   // 3a. GET /api/btc-miner — no price context, returns miner metrics only
   app.get("/api/btc-miner", async (_req, res) => {
