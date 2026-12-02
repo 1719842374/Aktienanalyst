@@ -7,8 +7,8 @@ import { readFileSync } from "node:fs";
 import { calculateDCF } from "../shared/valuation-signal";
 import { computeOverallScore } from "../shared/bias-fixes";
 import {
+  FRAGILITY_BASIS_NOTE,
   FRAGILITY_MIN_COVERAGE_V1,
-  FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1,
   FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
   FRAGILITY_THRESHOLDS_V1,
   computeRevenueFragility,
@@ -36,7 +36,7 @@ const filing = { source: "fmp" as const };
 
 console.log("\n=== Schwellen, benannt und versioniert ===");
 check("Gelb ab 25, Rot ab 50", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
-check("Einzelregel 50, Hysterese 45", FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 === 50 && FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1 === 45);
+check("Einzelregel strikt über 50", FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 === 50);
 check("Abdeckung 70 %", FRAGILITY_MIN_COVERAGE_V1 === 0.7);
 
 console.log("\n=== HHI, roh, nicht normiert ===");
@@ -87,7 +87,7 @@ console.log("\n=== HHI, roh, nicht normiert ===");
   check("50/50: F* = 0, nur Info, nicht die Farbe", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "red");
   check("grobe Berichtsstruktur bei 2 Segmenten", half.coarseReporting === true);
   const tip = fragilityTooltip(half);
-  check("Tooltip nennt Abhängigkeit und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
+  check("Tooltip nennt Abhängigkeit, Basis und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes(FRAGILITY_BASIS_NOTE) && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
 }
 
 console.log("\n=== n/a, grau, nie grün ===");
@@ -189,21 +189,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     product: { ...filing, companyRevenue: 100, segments: names },
     region: { source: "none", segments: [] },
   });
-  check("46 % bei feiner Struktur ist ohne Vorgeschichte nicht rot", quiet.color !== "red" && quiet.singleSegmentRed === false, quiet.color);
-  const held = computeRevenueFragility({
-    product: { ...filing, companyRevenue: 100, segments: names },
-    region: { source: "none", segments: [] },
-    previousSingleSegmentRed: true,
-  });
-  check("Hysterese hält rot über 45 %", held.color === "red" && held.singleSegmentRed === true, held.color);
-
-  const releaseNames = names.map((row) => (row.name === "Kern" ? { ...row, revenue: 45, percentage: 45 } : row));
-  const released = computeRevenueFragility({
-    product: { ...filing, companyRevenue: 100, segments: releaseNames },
-    region: { source: "none", segments: [] },
-    previousSingleSegmentRed: true,
-  });
-  check("bei 45 % fällt die Hysterese", released.singleSegmentRed === false && released.color !== "red", `${released.color} ${released.singleSegmentRed}`);
+  check("46 % bei feiner Struktur ist nicht rot", quiet.color !== "red" && quiet.singleSegmentRed === false, quiet.color);
 
   const forced = computeRevenueFragility({
     product: {
@@ -223,6 +209,62 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     region: { source: "none", segments: [] },
   });
   check("51 % macht rot, auch wenn F unter 50 liegt", forced.color === "red" && forced.singleSegmentRed === true && (forced.f ?? 100) < 50, `${forced.f} ${forced.color}`);
+
+  const regionHigh = (1 + Math.sqrt(0.2)) / 4 * 100;
+  const regionLow = (1 - Math.sqrt(0.2)) / 4 * 100;
+  const cross = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Kern", revenue: 51, percentage: 51 },
+        { name: "B", revenue: 7, percentage: 7 },
+        { name: "C", revenue: 7, percentage: 7 },
+        { name: "D", revenue: 7, percentage: 7 },
+        { name: "E", revenue: 7, percentage: 7 },
+        { name: "F", revenue: 7, percentage: 7 },
+        { name: "G", revenue: 7, percentage: 7 },
+        { name: "H", revenue: 7, percentage: 7 },
+      ],
+    },
+    region: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 50, percentage: 50 },
+        { name: "Mitte", revenue: regionHigh, percentage: regionHigh },
+        { name: "Süd", revenue: regionLow, percentage: regionLow },
+      ],
+    },
+  });
+  check("Produkt 51 % bei Region-F 40 bleibt rot, Anzeige ist die Region", cross.color === "red" && cross.dimension === "region" && close(cross.region.f, 40, 4) && (cross.product.f ?? 100) < 40, `${cross.dimension} ${cross.region.f} ${cross.product.f} ${cross.color}`);
+  const crossTip = fragilityTooltip(cross);
+  check("Tooltip nennt die auslösende Produktdimension", crossTip.includes("Treiber: Produkt · Kern 51 %") && crossTip.includes(FRAGILITY_BASIS_NOTE), crossTip);
+
+  const both = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Alpha", revenue: 55, percentage: 55 },
+        { name: "B", revenue: 15, percentage: 15 },
+        { name: "C", revenue: 15, percentage: 15 },
+        { name: "D", revenue: 15, percentage: 15 },
+      ],
+    },
+    region: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 50, percentage: 50 },
+        { name: "Mitte", revenue: 30, percentage: 30 },
+        { name: "Süd", revenue: 20, percentage: 20 },
+      ],
+    },
+  });
+  check("55/15/15/15 gegen Region 50/30/20 ist rot, Anzeige Region", both.color === "red" && both.dimension === "region" && close(both.product.f, 37, 4) && close(both.region.f, 38, 4), `${both.dimension} ${both.product.f} ${both.region.f}`);
+  check("Region 50 % löst die Einzelregel nicht aus, Produkt 55 % schon", both.region.largestSharePct === 50 && both.singleSegmentTriggers?.length === 1 && both.singleSegmentTriggers[0]?.segmentName === "Alpha");
+  check("Tooltip nennt Produkt Alpha", fragilityTooltip(both).includes("Treiber: Produkt · Alpha 55 %"));
 }
 
 console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
@@ -250,6 +292,7 @@ console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
 
   const moduleSource = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
   check("keine Ticker-Sonderfälle in der Rechnung", !/\b(AAPL|MSFT|NVO|ASML|TSM)\b/.test(moduleSource));
+  check("keine Hysterese mehr", !moduleSource.includes("FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1") && !moduleSource.includes("previousSingleSegmentRed"));
 }
 
 console.log("\n=== Farbe nur Rahmen und Punkt ===");

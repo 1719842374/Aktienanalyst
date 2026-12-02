@@ -15,10 +15,11 @@ export const FRAGILITY_THRESHOLDS_V1 = {
  */
 export const FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 = 50;
 
-/** Eintritt der Einzelregel liegt bei 50 %. Darunter bleibt rot, solange der Anteil über diesem Wert liegt. */
-export const FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1 = 45;
-
 export const FRAGILITY_MIN_COVERAGE_V1 = 0.7;
+
+/** Steht im Tooltip. F und die 50-%-Regel haben verschiedene Nenner. */
+export const FRAGILITY_BASIS_NOTE =
+  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau), 50-%-Regel auf Konzernumsatz.";
 
 const RESIDUAL_SEGMENT_NAME_PATTERNS: readonly RegExp[] = [
   /^others?$/i,
@@ -66,6 +67,13 @@ export interface RevenueFragilityDimension {
   coverage?: number;
 }
 
+export interface FragilitySingleSegmentTrigger {
+  dimension: FragilityDimensionId;
+  dimensionLabel: "Produkt" | "Region";
+  segmentName: string;
+  sharePct: number;
+}
+
 export interface RevenueFragility {
   version: "v1";
   scoreImpact: "none";
@@ -81,6 +89,8 @@ export interface RevenueFragility {
   largestSharePct?: number;
   coarseReporting?: boolean;
   singleSegmentRed?: boolean;
+  /** Jede Dimension mit Konzernanteil über 50 %. Unabhängig vom angezeigten F. */
+  singleSegmentTriggers?: FragilitySingleSegmentTrigger[];
   product: RevenueFragilityDimension;
   region: RevenueFragilityDimension;
 }
@@ -154,7 +164,7 @@ export function fragilityDotClass(color: FragilityColor): string {
 }
 
 export function fragilityTooltip(view: RevenueFragility | null | undefined): string {
-  const lines = ["hohe Abhängigkeit, kein Verkaufssignal"];
+  const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE];
   if (!view || view.status !== "ok" || view.largestName == null || view.largestSharePct == null || view.segmentCount == null || view.nEff == null) {
     lines.push(view?.reason ?? "nicht im Analyseergebnis");
     return lines.join("\n");
@@ -163,6 +173,9 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
   lines.push(`Segmentzahl ${view.segmentCount}`);
   lines.push(`N_eff ${formatFragilityNumber(view.nEff)}`);
   if (view.coarseReporting) lines.push("grobe Berichtsstruktur");
+  for (const trigger of view.singleSegmentTriggers ?? []) {
+    lines.push(`Treiber: ${trigger.dimensionLabel} · ${trigger.segmentName} ${formatFragilityShare(trigger.sharePct)}`);
+  }
   return lines.join("\n");
 }
 
@@ -279,9 +292,8 @@ function measureDimension(
   };
 }
 
-function singleSegmentRed(sharePct: number, previousSingleSegmentRed: boolean): boolean {
-  if (sharePct > FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1) return true;
-  return previousSingleSegmentRed && sharePct > FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1;
+function singleSegmentRed(sharePct: number): boolean {
+  return sharePct > FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1;
 }
 
 function colorFromF(f: number): Exclude<FragilityColor, "na"> {
@@ -306,7 +318,6 @@ function publish(dimension: MeasuredDimension): RevenueFragilityDimension {
 export function computeRevenueFragility(input: {
   product: FragilityDimensionInput;
   region: FragilityDimensionInput;
-  previousSingleSegmentRed?: boolean;
 }): RevenueFragility {
   const product = measureDimension("product", "Produkt", input.product);
   const region = measureDimension("region", "Region", input.region);
@@ -327,21 +338,28 @@ export function computeRevenueFragility(input: {
     if ((next.largestSharePct ?? 0) > (best.largestSharePct ?? 0)) return next;
     return best;
   });
-  const share = chosen.largestSharePct ?? 0;
-  const latched = singleSegmentRed(share, input.previousSingleSegmentRed === true);
+  const triggers = available
+    .filter((dimension) => singleSegmentRed(dimension.largestSharePct ?? 0))
+    .map((dimension) => ({
+      dimension: dimension.id,
+      dimensionLabel: dimension.label,
+      segmentName: dimension.largestName ?? "",
+      sharePct: dimension.largestSharePct ?? 0,
+    }));
   const f = chosen.f ?? 0;
   return {
     ...base,
     status: "ok",
-    color: latched ? "red" : colorFromF(f),
+    color: triggers.length > 0 ? "red" : colorFromF(f),
     dimension: chosen.id,
     dimensionLabel: chosen.label,
     f,
     nEff: f > 0 ? 100 / f : undefined,
     segmentCount: chosen.segmentCount,
     largestName: chosen.largestName,
-    largestSharePct: share,
+    largestSharePct: chosen.largestSharePct ?? 0,
     coarseReporting: (chosen.segmentCount ?? 0) <= 3,
-    singleSegmentRed: latched,
+    singleSegmentRed: triggers.length > 0,
+    ...(triggers.length > 0 ? { singleSegmentTriggers: triggers } : {}),
   };
 }
