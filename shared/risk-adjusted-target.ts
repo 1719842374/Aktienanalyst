@@ -63,15 +63,30 @@ function amountInRange(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= CARD_AMOUNT_MAX;
 }
 
-/** Dieselbe Zeichenkette wie formatCurrency(..., 2) auf Karte 10. */
+/**
+ * Dieselbe Zeichenkette wie formatCurrency(..., 2) auf Karte 10.
+ * Nicht endliche Beträge bleiben `$0.00`: safeNum auf main 0f9335e8 hat NaN und Infinity so gezeigt, nicht als NaN.
+ */
 export function cardMoneyLabel(value: number, currency?: string | null): string {
   return formatCurrency(value, 2, currency);
 }
 
-/** Dieselbe Zeichenkette wie Number#toFixed(1) auf Karte 10, ohne Prozentzeichen. */
+/**
+ * Eine Nachkommastelle wie Number#toFixed(1) auf main.
+ * NaN hat toFixed dort als Text „NaN“ gezeigt; die Karte sagt dafür n/a.
+ * Infinity bleibt „Infinity“, wie toFixed es auf main geliefert hat.
+ */
 export function cardPercentLabel(value: number): string {
-  if (!Number.isFinite(value)) return (0).toFixed(1);
+  if (Number.isNaN(value)) return "n/a";
   return value.toFixed(1);
+}
+
+/** Fertige Prozentzeile der Karte, inklusive Vorzeichen und Prozentzeichen. NaN ist n/a ohne Zeichen. */
+export function cardPercentLine(value: number, signed: boolean): string {
+  const label = cardPercentLabel(value);
+  if (label === "n/a") return "n/a";
+  const body = signed && value >= 0 ? `+${label}` : label;
+  return `${body}%`;
 }
 
 /** Ziffern von cardMoneyLabel, ohne Währungssymbol und ohne Tausenderzeichen. */

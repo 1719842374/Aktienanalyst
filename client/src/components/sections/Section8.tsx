@@ -21,7 +21,7 @@ import {
   type CreditLevelReading,
   type CreditMetricReading,
 } from "../../../../shared/credit";
-import { cardMoneyLabel, cardPercentLabel, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
+import { cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
@@ -507,11 +507,11 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
             <div className={`text-sm font-mono tabular-nums font-semibold ${
               riskAdjVsPrice >= 0 ? 'text-emerald-400' : 'text-red-400'
             }`}>
-              {riskAdjVsPrice >= 0 ? '+' : ''}{cardPercentLabel(riskAdjVsPrice)}% vs Kurs
+              {cardPercentLine(riskAdjVsPrice, true)} vs Kurs
             </div>
             {hasPT && (
               <div className="text-[10px] text-muted-foreground/50 font-mono">
-                {cardPercentLabel(riskAdjVsPT)}% vs Analyst PT
+                {cardPercentLine(riskAdjVsPT, false)} vs Analyst PT
               </div>
             )}
           </div>
@@ -526,7 +526,7 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
               <div className={`font-mono ${
                 analystPT > data.currentPrice ? 'text-emerald-400' : 'text-red-400'
               }`}>
-                {cardPercentLabel((analystPT / data.currentPrice - 1) * 100)}% vs Kurs
+                {cardPercentLine((analystPT / data.currentPrice - 1) * 100, false)} vs Kurs
               </div>
             </div>
             <div className="space-y-0.5">
@@ -578,8 +578,8 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
           ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${cardRa ? cardRa.factor.toFixed(4) : ""} = ${cardMoneyLabel(riskAdjTarget, targetCcy)}`
           : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`,
         belowReference
-          ? `⚠ WARNUNG: Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLabel(riskAdjVsPrice)}% vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`
-          : `✓ Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = +${cardPercentLabel(riskAdjVsPrice)}% vs Kurs → Risiko eingepreist`,
+          ? `⚠ WARNUNG: Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, false)} vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`
+          : `✓ Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, true)} vs Kurs → Risiko eingepreist`,
       ]} />
     </SectionCard>
   );

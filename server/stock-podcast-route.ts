@@ -289,8 +289,11 @@ export async function handleStockPodcastScript(
       };
     }
     return { http: 200, body: successBody({ ticker, source, pack, packCached, stages: stageTimings(analyzeMs, Date.now() - scriptStarted, rendered.dropped, rendered.reports, rendered.extractor), script: rendered }) };
-  } catch {
+  } catch (err) {
     if (counted) podcastDailyRefund(ticker, now);
+    const kind = err instanceof Error ? err.name : "NonError";
+    const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+    console.error(`[podcast] ticker=${ticker} code=LLM_UNAVAILABLE class=${kind} message=${message}`);
     return {
       http: httpFor("LLM_UNAVAILABLE"),
       body: errorBody("LLM_UNAVAILABLE", "KI-Podcast n/a — Skript nicht erzeugbar.", "script", ticker, source),

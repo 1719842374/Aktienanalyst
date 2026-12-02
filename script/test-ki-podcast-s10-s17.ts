@@ -6,9 +6,9 @@
  */
 import assert from "node:assert/strict";
 import { buildPodcastFacts, hashPodcastFacts, podcastCardValuation } from "../shared/podcast-facts";
-import { cardMoneyLabel, cardPercentLabel, parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
+import { cardMoneyLabel, cardPercentLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
 import { readFileSync } from "node:fs";
-import { speakPercent, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
+import { speakPercent, speakPercentShown, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
 import { invertedDcf } from "../shared/valuation-signal";
 import {
   applyTitleMap,
@@ -626,7 +626,7 @@ function main(): void {
   const formula = readFileSync(new URL("../shared/risk-adjusted-target.ts", import.meta.url), "utf8");
   assert.match(section8, /riskAdjustedTarget\(/);
   assert.match(section8, /cardMoneyLabel\(/);
-  assert.match(section8, /cardPercentLabel\(/);
+  assert.match(section8, /cardPercentLine\(/);
   assert.equal(/analystPT \* \(1 - totalExpectedDamage \/ 100\)/.test(section8), false);
   assert.match(formula, /totalDamagePct \/ 100/);
   assert.equal(riskAdjustedTarget(230, nvdaDamage, cardPrice).target, cardVal.target);
@@ -655,6 +655,18 @@ function main(): void {
     assert.equal(parsePodcastCard({ analystPt, price: 10, totalDamagePct: 1, currency: "USD" }), null, String(analystPt));
   }
   assert.equal(parsePodcastCard({ analystPt: 1e9, price: 10, totalDamagePct: 0, currency: "USD" })?.analystPt, 1e9);
+  assert.equal(cardPercentLabel(Number.NaN), "n/a");
+  assert.equal(cardPercentLine(Number.NaN, true), "n/a");
+  assert.equal(cardPercentLine(Number.NaN, false), "n/a");
+  assert.equal(cardPercentLine(Number.POSITIVE_INFINITY, true), "+Infinity%");
+  assert.equal(cardPercentLine(Number.NEGATIVE_INFINITY, false), "-Infinity%");
+  assert.equal(cardMoneyLabel(Number.NaN, "USD"), "$0.00");
+  assert.equal(speakPriceShown(Number.NaN), null);
+  assert.equal(speakPriceShown(Number.POSITIVE_INFINITY), null);
+  assert.equal(speakPercentShown(Number.NaN), null);
+  assert.equal(speakPercentShown(Number.POSITIVE_INFINITY), null);
+  const silent = buildSpeechSheet(buildPodcastFacts(pack(fresh), NOON, null), "de");
+  assert.equal(silent.facts.some(fact => fact.id === "ra_target" || fact.id === "ra_upside"), false);
 
   console.log("ok ki podcast s10 s17 s3");
 }

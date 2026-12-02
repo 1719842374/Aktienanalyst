@@ -264,12 +264,22 @@ async function main() {
   }
   ok("1.7e308, 1e300, 1e9+1 und NaN sind 400 und verbrauchen kein Tageslimit");
 
-  const boom = await handleStockPodcastScript({ ticker: "BOOM", source: "pdf" }, {
-    ...deps,
-    llm: async () => {
-      throw new Error("assemble");
-    },
-  });
+  const logged: string[] = [];
+  const previousError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(item => String(item)).join(" "));
+  };
+  let boom: Awaited<ReturnType<typeof handleStockPodcastScript>>;
+  try {
+    boom = await handleStockPodcastScript({ ticker: "BOOM", source: "pdf" }, {
+      ...deps,
+      llm: async () => {
+        throw new Error("assemble");
+      },
+    });
+  } finally {
+    console.error = previousError;
+  }
   assert.equal(boom.http, 503);
   assert.equal(boom.body.ok, false);
   if (!boom.body.ok) {
@@ -277,7 +287,13 @@ async function main() {
     assert.equal(boom.body.ok, false);
   }
   assert.equal(podcastDailyCount("BOOM", noonMadridWinter), 0);
-  ok("Ein Wurf beim Assemblieren gibt den Limit-Slot frei und ist kein ok");
+  const line = logged.join("\n");
+  assert.match(line, /ticker=BOOM/);
+  assert.match(line, /code=LLM_UNAVAILABLE/);
+  assert.match(line, /class=Error/);
+  assert.match(line, /message=assemble/);
+  assert.equal(/api[_-]?key|bearer|authorization|request.body/i.test(line), false);
+  ok("Ein Wurf beim Assemblieren gibt den Limit-Slot frei, loggt Ticker und Klasse und ist kein ok");
 
   console.log(`ki-podcast cache/limit: ${n} checks ok`);
 }
