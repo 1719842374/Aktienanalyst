@@ -2051,7 +2051,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const betaLive = await liveBetaForCloses(historicalPrices);
       // Nach DCF und Scoring. tamCAGR bleibt die Katalogzahl. Die Formel hängt nur an,
       // wenn diese Zahl fehlt, und ändert revenue, Peers und den Fair Value nicht.
-      const peerRows = Array.isArray(peerComparison?.peers) ? peerComparison.peers as Array<{ ticker?: string; revenueGrowth?: number | null }> : [];
+      const peerRows = Array.isArray(peerComparison?.peers) ? peerComparison.peers as Array<{ ticker?: string }> : [];
       const segmentRevenueUsd = Array.isArray(revenueSegments)
         ? revenueSegments.map((seg) => Number(seg?.revenue)).filter((n) => Number.isFinite(n) && n > 0)
         : [];
@@ -2061,7 +2061,6 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         segmentRevenueUsd,
         peers: peerRows.map((peer) => ({
           ticker: typeof peer?.ticker === "string" ? peer.ticker : null,
-          revenueYoyPct: typeof peer?.revenueGrowth === "number" && Number.isFinite(peer.revenueGrowth) ? peer.revenueGrowth : null,
         })),
       });
       const analysis = {

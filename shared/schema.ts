@@ -95,6 +95,7 @@ export interface TAMAnalysis {
     formula: string;
     naReason: string | null;
     peerCount: number;
+    cagrCount: number;
   };
 }
 

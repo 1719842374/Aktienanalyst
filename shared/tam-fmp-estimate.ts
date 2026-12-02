@@ -1,24 +1,31 @@
 /**
  * Branchenwerte ohne Katalogquelle.
- * Median und Summe kommen aus den übergebenen FMP-Feldern. Keine Ticker-Liste,
- * kein fester CAGR. Fehlende Eingaben bleiben null.
+ * Die CAGR kommt aus absoluten Jahresumsätzen in USD, nicht aus revenuePerShare.
+ * Fenster und Perzentil sind benannt. Fehlende Eingaben bleiben null.
  */
-import { peerGrowthAnchorFromYoys } from "./peer-growth-anchor";
+import { percentile } from "./segment-growth-calc";
 
 export const TAM_UNSOURCED_REASON = "keine belegte Branchenquelle";
 export const TAM_KI_LABEL = "KI-Schätzung";
 
-export const TAM_FMP_CAGR_FORMULA = "medianPeerRevenueYoy";
+/** Abstand zwischen Endjahr und Startjahr der Peer-Umsatz-CAGR. */
+export const TAM_ESTIMATE_CAGR_YEARS = 3;
+
+export const TAM_FMP_CAGR_FORMULA = "medianPeerRevenueCagr";
 export const TAM_FMP_POOL_FORMULA = "sumFmpRevenueUsd";
 export const TAM_FMP_SHARE_FORMULA = "companyRevenueUsd / sumFmpRevenueUsd";
 
-export const TAM_FMP_SOURCE = "FMP income-statement revenue nach convertFmpRowsToUsd; FMP ratios revenuePerShare YoY der Peers";
+export const TAM_FMP_SOURCE = "FMP income-statement revenue nach convertFmpRowsToUsd";
+
+export interface AnnualRevenueUsd {
+  year: number;
+  /** null, wenn der Kurs fehlt oder der Umsatz nicht positiv ist. */
+  revenueUsd: number | null;
+}
 
 export interface TamFmpPeerInput {
-  /** FMP ratios: revenuePerShare_t / revenuePerShare_t-1 − 1, in Prozent. Währungskurs kürzt sich. */
-  revenueYoyPct: number | null;
-  /** FMP income-statement revenue in USD. null, wenn der Kurs fehlt. */
-  revenueUsd: number | null;
+  /** Jahresumsätze in USD. Das Fenster sucht Endjahr und Endjahr minus TAM_ESTIMATE_CAGR_YEARS. */
+  annualRevenueUsd: AnnualRevenueUsd[];
 }
 
 export interface TamFmpEstimateInput {
@@ -41,6 +48,8 @@ export interface TamFmpEstimate {
   formula: string;
   naReason: string | null;
   peerCount: number;
+  /** Peers mit gültiger Umsatz-CAGR über TAM_ESTIMATE_CAGR_YEARS. */
+  cagrCount: number;
 }
 
 function finite(v: unknown): number | null {
@@ -62,6 +71,39 @@ export function relativeDeviationPct(estimate: number | null, real: number | nul
   return round1(((estimate - real) / real) * 100);
 }
 
+/**
+ * CAGR in Prozent aus absolutem Umsatz.
+ * Endumsatz im jüngsten Jahr, Startumsatz genau TAM_ESTIMATE_CAGR_YEARS davor.
+ * Eine einzelne YoY reicht nicht: fehlt das Startjahr, ist das Ergebnis null.
+ */
+export function revenueCagrPct(annual: AnnualRevenueUsd[], years: number = TAM_ESTIMATE_CAGR_YEARS): number | null {
+  if (!Number.isInteger(years) || years < 1) return null;
+  const byYear = new Map<number, number>();
+  const ordered = [...annual].sort((a, b) => b.year - a.year);
+  for (const row of ordered) {
+    if (!Number.isInteger(row.year)) continue;
+    const revenue = positive(row.revenueUsd);
+    if (revenue == null || byYear.has(row.year)) continue;
+    byYear.set(row.year, revenue);
+  }
+  const endYear = Array.from(byYear.keys()).sort((a, b) => b - a)[0];
+  if (endYear == null) return null;
+  const end = byYear.get(endYear);
+  const start = byYear.get(endYear - years);
+  if (end == null || start == null) return null;
+  return round1((Math.pow(end / start, 1 / years) - 1) * 100);
+}
+
+/** Jüngstes positives Jahr. */
+export function latestRevenueUsd(annual: AnnualRevenueUsd[]): number | null {
+  const ordered = [...annual].sort((a, b) => b.year - a.year);
+  for (const row of ordered) {
+    const revenue = positive(row.revenueUsd);
+    if (revenue != null) return revenue;
+  }
+  return null;
+}
+
 function companyUsd(input: TamFmpEstimateInput): { usd: number | null; fromSegments: boolean } {
   const direct = positive(input.companyRevenueUsd);
   if (direct != null) return { usd: direct, fromSegments: false };
@@ -70,25 +112,35 @@ function companyUsd(input: TamFmpEstimateInput): { usd: number | null; fromSegme
   return { usd: parts.reduce((sum, n) => sum + n, 0), fromSegments: true };
 }
 
+function percentileOf(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return round1(percentile(sorted, p));
+}
+
 /**
- * Schätzung nur aus FMP-Eingaben.
- * CAGR = Perzentil 50 der Peer-Umsatz-YoY.
- * Pool = (Konzernumsatz_USD + Summe Peer-Umsatz_USD) / 1e9, nur wenn mindestens ein Peer-Umsatz in USD da ist.
+ * Schätzung nur aus FMP-Umsätzen in USD.
+ * CAGR = Perzentil 50 der Peer-CAGR über TAM_ESTIMATE_CAGR_YEARS.
+ * Pool = (Konzernumsatz_USD + Summe der jüngsten Peer-Umsätze_USD) / 1e9.
  */
 export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstimate {
-  const yoys = input.peers.map((p) => finite(p.revenueYoyPct)).filter((n): n is number => n != null);
-  const peerUsd = input.peers.map((p) => positive(p.revenueUsd)).filter((n): n is number => n != null);
+  const cagrs = input.peers
+    .map((peer) => revenueCagrPct(peer.annualRevenueUsd))
+    .filter((n): n is number => n != null);
+  const peerUsd = input.peers
+    .map((peer) => latestRevenueUsd(peer.annualRevenueUsd))
+    .filter((n): n is number => n != null);
   const company = companyUsd(input);
-  const anchor = peerGrowthAnchorFromYoys(yoys);
   const reasons: string[] = [];
 
   let tamCagrPct: number | null = null;
-  let cagrFormula = `${TAM_FMP_CAGR_FORMULA}: keine FMP-Peer-Wachstumsraten`;
-  if (anchor && anchor.medianRevenueYoyPct != null) {
-    tamCagrPct = anchor.medianRevenueYoyPct;
-    cagrFormula = `${TAM_FMP_CAGR_FORMULA} = Perzentil(50) der Peer-Umsatz-YoY = ${tamCagrPct} (n=${anchor.peerCount}, P25=${anchor.p25RevenueYoyPct}, P75=${anchor.p75RevenueYoyPct})`;
+  let cagrFormula = `${TAM_FMP_CAGR_FORMULA}: keine Peer-Umsatz-CAGR über ${TAM_ESTIMATE_CAGR_YEARS} Jahre`;
+  if (cagrs.length > 0) {
+    tamCagrPct = percentileOf(cagrs, 50);
+    const p25 = percentileOf(cagrs, 25);
+    const p75 = percentileOf(cagrs, 75);
+    cagrFormula = `${TAM_FMP_CAGR_FORMULA} = Perzentil(50) der Peer-CAGR aus income-statement revenue über ${TAM_ESTIMATE_CAGR_YEARS} Jahre = ${tamCagrPct} (n=${cagrs.length}, P25=${p25}, P75=${p75})`;
   } else {
-    reasons.push("keine FMP-Peer-Wachstumsraten");
+    reasons.push(`keine FMP-Peer-Umsatz-CAGR über ${TAM_ESTIMATE_CAGR_YEARS} Jahre`);
   }
 
   let tamTotalBn: number | null = null;
@@ -104,7 +156,7 @@ export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstim
     tamTotalBn = Math.round((sum / 1e9) * 10) / 10;
     marketSharePct = round1((company.usd / sum) * 100);
     const companyTerm = company.fromSegments ? "Summe Segmentumsatz_USD" : "Konzernumsatz_USD";
-    poolFormula = `${TAM_FMP_POOL_FORMULA} = (${companyTerm} + Summe Peer-Umsatz_USD) / 1e9 = ${tamTotalBn}; ${TAM_FMP_SHARE_FORMULA} = ${marketSharePct}`;
+    poolFormula = `${TAM_FMP_POOL_FORMULA} = (${companyTerm} + Summe jüngster Peer-Umsatz_USD) / 1e9 = ${tamTotalBn}; ${TAM_FMP_SHARE_FORMULA} = ${marketSharePct}`;
   }
 
   return {
@@ -116,5 +168,6 @@ export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstim
     formula: `${cagrFormula}. ${poolFormula}.`,
     naReason: reasons.length > 0 ? reasons.join("; ") : null,
     peerCount: input.peers.length,
+    cagrCount: cagrs.length,
   };
 }

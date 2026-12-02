@@ -1,18 +1,24 @@
 /**
  * FMP-Formel für die Branchenkachel ohne Katalogquelle.
- * Kein Netz, kein POST /api/analyze.
+ * Kein Netz, kein POST /api/analyze. Die Live-Abweichung steht nur in
+ * script/calibrate-tam-fmp-estimate.ts und nur mit FMP_API_KEY.
  *
  * Ausführen: npx tsx script/test-tam-fmp-estimate.ts
  */
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateTAMAnalysis } from "../server/sector-data";
-import { loadPeerRevenueUsd, withIndustryKiEstimate } from "../server/tam-fmp-estimate";
+import { loadPeerAnnualRevenueUsd, withIndustryKiEstimate } from "../server/tam-fmp-estimate";
 import {
   estimateIndustryFromFmp,
-  relativeDeviationPct,
+  revenueCagrPct,
+  TAM_ESTIMATE_CAGR_YEARS,
   TAM_FMP_CAGR_FORMULA,
   TAM_FMP_POOL_FORMULA,
   TAM_KI_LABEL,
   TAM_UNSOURCED_REASON,
+  type AnnualRevenueUsd,
 } from "../shared/tam-fmp-estimate";
 
 let failed = 0;
@@ -24,22 +30,57 @@ function check(name: string, cond: boolean, detail?: string) {
   }
 }
 
+function series(endUsd: number, cagrPct: number, endYear = 2024): AnnualRevenueUsd[] {
+  const growth = 1 + cagrPct / 100;
+  const out: AnnualRevenueUsd[] = [];
+  for (let age = 0; age <= TAM_ESTIMATE_CAGR_YEARS; age += 1) {
+    out.push({ year: endYear - age, revenueUsd: endUsd / Math.pow(growth, age) });
+  }
+  return out;
+}
+
+function statementRows(endUsd: number, cagrPct: number): Array<Record<string, unknown>> {
+  return series(endUsd, cagrPct).map((row) => ({
+    date: `${row.year}-12-31`,
+    fiscalYear: row.year,
+    revenue: row.revenueUsd,
+    reportedCurrency: "USD",
+  }));
+}
+
+console.log("\nFenster");
+{
+  const three = revenueCagrPct(series(133.1e9, 10));
+  check("10 % über 3 Jahre aus absolutem Umsatz", three === 10, String(three));
+  const yoyOnly = revenueCagrPct([
+    { year: 2024, revenueUsd: 110 },
+    { year: 2023, revenueUsd: 100 },
+  ]);
+  check("eine YoY ist keine 3-Jahres-CAGR", yoyOnly == null, String(yoyOnly));
+  const gapped = revenueCagrPct([
+    { year: 2024, revenueUsd: 130 },
+    { year: 2022, revenueUsd: 110 },
+    { year: 2020, revenueUsd: 100 },
+  ]);
+  check("ohne das Jahr Endjahr minus 3 bleibt die CAGR null", gapped == null, String(gapped));
+}
+
 console.log("\nFormel");
 {
   const est = estimateIndustryFromFmp({
     companyRevenueUsd: 100e9,
     segmentRevenueUsd: [60e9, 40e9],
     peers: [
-      { revenueYoyPct: 4, revenueUsd: 80e9 },
-      { revenueYoyPct: 10, revenueUsd: 120e9 },
-      { revenueYoyPct: 16, revenueUsd: 50e9 },
+      { annualRevenueUsd: series(80e9, 4) },
+      { annualRevenueUsd: series(120e9, 10) },
+      { annualRevenueUsd: series(50e9, 16) },
     ],
   });
   check("Label KI-Schätzung", est.label === TAM_KI_LABEL);
   check("CAGR ist der Median 10", est.tamCagrPct === 10, String(est.tamCagrPct));
-  check("Formel nennt medianPeerRevenueYoy", est.formula.includes(TAM_FMP_CAGR_FORMULA) && est.formula.includes(TAM_FMP_POOL_FORMULA));
-  check("Quelle nennt FMP-Felder", est.source.includes("convertFmpRowsToUsd") && est.source.includes("revenuePerShare"));
-  check("Pool ist Summe in Mrd.", est.tamTotalBn === 350, String(est.tamTotalBn));
+  check("Formel nennt das 3-Jahres-Fenster", est.formula.includes(TAM_FMP_CAGR_FORMULA) && est.formula.includes(`${TAM_ESTIMATE_CAGR_YEARS} Jahre`) && est.formula.includes(TAM_FMP_POOL_FORMULA));
+  check("Quelle ist der absolute Umsatz, nicht revenuePerShare", est.source.includes("income-statement revenue") && est.source.includes("convertFmpRowsToUsd") && !est.source.includes("revenuePerShare") && !est.formula.includes("revenuePerShare"));
+  check("Pool ist Summe der jüngsten Umsätze in Mrd.", est.tamTotalBn === 350, String(est.tamTotalBn));
   check("Anteil aus der Summe", est.marketSharePct === 28.6, String(est.marketSharePct));
   check("Segmentumsatz wird nicht zum Konzernumsatz addiert", est.tamTotalBn === 350);
   check("kein naReason", est.naReason == null, String(est.naReason));
@@ -49,23 +90,15 @@ console.log("\nFehlende Eingaben");
 {
   const empty = estimateIndustryFromFmp({ companyRevenueUsd: null, peers: [] });
   check("ohne Peers keine Zahl", empty.tamCagrPct == null && empty.tamTotalBn == null && empty.marketSharePct == null);
-  check("Grund nennt die fehlenden FMP-Felder", empty.naReason === "keine FMP-Peer-Wachstumsraten; keine FMP-Peer-Umsätze in USD", String(empty.naReason));
+  check("Grund nennt das Fenster", (empty.naReason ?? "").includes(`${TAM_ESTIMATE_CAGR_YEARS} Jahre`), String(empty.naReason));
   check("Label bleibt", empty.label === TAM_KI_LABEL);
 
-  const yoyOnly = estimateIndustryFromFmp({
+  const shortWindow = estimateIndustryFromFmp({
     companyRevenueUsd: 10e9,
-    peers: [{ revenueYoyPct: 7, revenueUsd: null }],
+    peers: [{ annualRevenueUsd: [{ year: 2024, revenueUsd: 5e9 }, { year: 2023, revenueUsd: 4e9 }] }],
   });
-  check("YoY ohne USD-Umsatz: CAGR da, Pool n/a", yoyOnly.tamCagrPct === 7 && yoyOnly.tamTotalBn == null, JSON.stringify(yoyOnly));
-  check("Pool-Grund", (yoyOnly.naReason ?? "").includes("keine FMP-Peer-Umsätze in USD"));
-
-  const fromSegments = estimateIndustryFromFmp({
-    companyRevenueUsd: null,
-    segmentRevenueUsd: [20e9, 30e9],
-    peers: [{ revenueYoyPct: 3, revenueUsd: 50e9 }],
-  });
-  check("Segmentumsatz füllt nur die Konzernlücke", fromSegments.tamTotalBn === 100, String(fromSegments.tamTotalBn));
-  check("Formel nennt Segmentumsatz", fromSegments.formula.includes("Segmentumsatz_USD"));
+  check("zwei Jahre sind keine 3-Jahres-CAGR", shortWindow.tamCagrPct == null && shortWindow.tamTotalBn === 15, JSON.stringify(shortWindow));
+  check("kurzes Fenster nennt den Grund", (shortWindow.naReason ?? "").includes(`${TAM_ESTIMATE_CAGR_YEARS} Jahre`));
 }
 
 console.log("\nBelegte Katalogzahl bleibt");
@@ -74,7 +107,7 @@ console.log("\nBelegte Katalogzahl bleibt");
   check("ASML-Profil bleibt 12", sourced.tamCAGR === 12 && sourced.tamSource.includes("WSTS"));
   const kept = await withIndustryKiEstimate(sourced, {
     companyRevenueUsd: 30e9,
-    peers: [{ ticker: "PEER", revenueYoyPct: 99 }],
+    peers: [{ ticker: "PEER" }],
   }, {
     income: async () => { throw new Error("darf nicht laden"); },
     convert: async (rows) => rows,
@@ -85,47 +118,44 @@ console.log("\nBelegte Katalogzahl bleibt");
   check("Platzhalter bleibt null", open.tamCAGR == null && open.tamSource === TAM_UNSOURCED_REASON);
   const filled = await withIndustryKiEstimate(open, {
     companyRevenueUsd: 40e9,
-    peers: [{ ticker: "AAA", revenueYoyPct: 6 }, { ticker: "BBB", revenueYoyPct: 12 }],
+    peers: [{ ticker: "AAA" }, { ticker: "BBB" }],
   }, {
-    income: async (symbol) => [{ revenue: symbol === "AAA" ? 10e9 : 20e9, reportedCurrency: "USD" }],
+    income: async (symbol) => statementRows(symbol === "AAA" ? 10e9 : 20e9, symbol === "AAA" ? 6 : 12),
     convert: async (rows) => rows,
   });
   check("Fact-CAGR bleibt null", filled.tamCAGR == null);
   check("Schätzung ist der Median 9", filled.kiEstimate?.tamCagrPct === 9, String(filled.kiEstimate?.tamCagrPct));
-  check("USD-Pool aus den Fixtures", filled.kiEstimate?.tamTotalBn === 70, String(filled.kiEstimate?.tamTotalBn));
+  check("USD-Pool aus den jüngsten Jahren", filled.kiEstimate?.tamTotalBn === 70, String(filled.kiEstimate?.tamTotalBn));
 }
 
 console.log("\nFX-Lücke wird nicht zu 1");
 {
-  const revenues = await loadPeerRevenueUsd(["DKK"], {
-    income: async () => [{ revenue: 80, reportedCurrency: "DKK" }],
+  const missing = await loadPeerAnnualRevenueUsd(["DKK"], {
+    income: async () => [{ date: "2024-12-31", fiscalYear: 2024, revenue: 80, reportedCurrency: "DKK" }],
     convert: async (rows) => rows.map((row) => ({ ...row, revenue: null, _fxMissing: { from: "DKK", reason: "FX-Kurs nicht verfügbar" } })),
   });
-  check("fehlender Kurs ist null", revenues[0] == null, JSON.stringify(revenues));
-  const usd = await loadPeerRevenueUsd(["USD"], {
-    income: async () => [{ revenue: 25e9, reportedCurrency: "USD" }],
+  check("fehlender Kurs ist null", missing[0]?.[0]?.revenueUsd == null, JSON.stringify(missing));
+  const usd = await loadPeerAnnualRevenueUsd(["USD"], {
+    income: async () => statementRows(25e9, 5),
     convert: async (rows) => rows,
   });
-  check("USD-Umsatz bleibt", usd[0] === 25e9);
+  check("USD-Umsatz des jüngsten Jahres bleibt", usd[0]?.some((row) => row.year === 2024 && row.revenueUsd === 25e9), JSON.stringify(usd[0]));
+  check("daraus wird eine 3-Jahres-CAGR", revenueCagrPct(usd[0] ?? []) === 5, String(revenueCagrPct(usd[0] ?? [])));
 }
 
-console.log("\nAbweichung gegen Katalog, Fixture-Peers, kein Live-FMP");
+console.log("\nKalibrier-Script ohne Key");
 {
-  const peers = [
-    { revenueYoyPct: 6, revenueUsd: 40e9 },
-    { revenueYoyPct: 8, revenueUsd: 40e9 },
-    { revenueYoyPct: 10, revenueUsd: 40e9 },
-  ];
-  const est = estimateIndustryFromFmp({ companyRevenueUsd: 40e9, peers });
-  const catalog: Record<string, number> = { AAPL: 8, NVO: 6, ASML: 12, TM: 4 };
-  for (const [ticker, real] of Object.entries(catalog)) {
-    const delta = relativeDeviationPct(est.tamCagrPct, real);
-    console.log(`  ${ticker}: Schätzung ${est.tamCagrPct} gegen Katalog ${real} → ${delta}%`);
-    check(`${ticker} Abweichung gerechnet`, delta != null);
-  }
-  check("AAPL 8 gegen Median 8 ist 0", relativeDeviationPct(est.tamCagrPct, 8) === 0);
-  check("ASML 12 gegen Median 8 ist -33.3", relativeDeviationPct(est.tamCagrPct, 12) === -33.3, String(relativeDeviationPct(est.tamCagrPct, 12)));
-  check("Platzhalter ohne Peers hat keinen Realwert", relativeDeviationPct(null, null) == null);
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const env = { ...process.env, FMP_API_KEY: "", FMP_API_key: "" };
+  const run = spawnSync(process.execPath, ["--import", "tsx", "script/calibrate-tam-fmp-estimate.ts"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  const text = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
+  check("Exit 1 ohne Key", run.status === 1, `status ${run.status} ${text.slice(0, 240)}`);
+  check("klare Meldung", text.includes("FMP_API_KEY fehlt"));
+  check("keine Fixture-Abweichung", !text.includes("Katalog") && !/\bAAPL\b/.test(text), text.slice(0, 240));
 }
 
 console.log(`\n${failed === 0 ? "PASS" : "FAIL"} (${failed} fehlgeschlagen)`);

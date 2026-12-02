@@ -1,11 +1,14 @@
 /**
- * Lädt Peer-Umsätze in USD über die bestehende Statement-Umrechnung
+ * Lädt Peer-Jahresumsätze in USD über die bestehende Statement-Umrechnung
  * und hängt die FMP-Formel an, wenn die Katalog-CAGR fehlt.
  * tamCAGR, quality und der DCF-Aufruf davor bleiben unverändert.
+ * revenuePerShare-YoY wird nicht gelesen.
  */
 import { convertFmpRowsToUsd, fmpIncomeStatement, readFxMissing } from "./fmp";
 import {
   estimateIndustryFromFmp,
+  TAM_ESTIMATE_CAGR_YEARS,
+  type AnnualRevenueUsd,
   type TamFmpEstimate,
   type TamFmpPeerInput,
 } from "../shared/tam-fmp-estimate";
@@ -23,24 +26,46 @@ const defaultDeps: PeerRevenueDeps = {
   convert: (rows) => convertFmpRowsToUsd(rows),
 };
 
-function revenueUsd(row: Record<string, unknown> | undefined): number | null {
-  if (!row || readFxMissing(row)) return null;
-  const revenue = row.revenue;
-  return typeof revenue === "number" && Number.isFinite(revenue) && revenue > 0 ? revenue : null;
+function rowYear(row: Record<string, unknown>): number | null {
+  const fiscal = Number(row.fiscalYear ?? row.calendarYear);
+  if (Number.isInteger(fiscal) && fiscal > 1900 && fiscal < 3000) return fiscal;
+  const date = typeof row.date === "string" ? row.date : "";
+  const year = Number(date.slice(0, 4));
+  return Number.isInteger(year) && year > 1900 && year < 3000 ? year : null;
 }
 
-/** Ein Peer ohne Kurs oder ohne Umsatz fällt aus der Summe. Er wird nicht als 1 umgerechnet. */
-export async function loadPeerRevenueUsd(tickers: string[], deps: PeerRevenueDeps = defaultDeps): Promise<Array<number | null>> {
+/** Eine Zeile ohne Kurs trägt revenueUsd null. Der gemeldete Betrag wird nicht als USD benutzt. */
+export function annualRevenueFromConverted(rows: Array<Record<string, unknown>>): AnnualRevenueUsd[] {
+  const out: AnnualRevenueUsd[] = [];
+  for (const row of rows) {
+    const year = rowYear(row);
+    if (year == null) continue;
+    if (readFxMissing(row)) {
+      out.push({ year, revenueUsd: null });
+      continue;
+    }
+    const revenue = row.revenue;
+    out.push({
+      year,
+      revenueUsd: typeof revenue === "number" && Number.isFinite(revenue) && revenue > 0 ? revenue : null,
+    });
+  }
+  return out;
+}
+
+/** Statements für das CAGR-Fenster. Ein Peer ohne Kurs fällt aus der Summe und aus der CAGR. */
+export async function loadPeerAnnualRevenueUsd(tickers: string[], deps: PeerRevenueDeps = defaultDeps): Promise<AnnualRevenueUsd[][]> {
+  const limit = TAM_ESTIMATE_CAGR_YEARS + 1;
   return Promise.all(tickers.map(async (ticker) => {
     const symbol = ticker.trim();
-    if (!symbol) return null;
+    if (!symbol) return [];
     try {
-      const raw = await deps.income(symbol, 1);
+      const raw = await deps.income(symbol, limit);
       const rows = Array.isArray(raw) ? raw as Array<Record<string, unknown>> : [];
       const converted = rows.length > 0 ? await deps.convert(rows) : [];
-      return revenueUsd(converted[0]);
+      return annualRevenueFromConverted(converted);
     } catch {
-      return null;
+      return [];
     }
   }));
 }
@@ -53,7 +78,7 @@ export interface IndustryKiTam {
 export interface IndustryKiArgs {
   companyRevenueUsd: number | null;
   segmentRevenueUsd?: number[] | null;
-  peers: Array<{ revenueYoyPct: number | null; ticker?: string | null }>;
+  peers: Array<{ ticker?: string | null }>;
 }
 
 /** Belegte CAGR bleibt das Objekt. Ohne Zahl kommt die Formel dazu, die Fact-Felder bleiben null. */
@@ -63,12 +88,9 @@ export async function withIndustryKiEstimate<T extends IndustryKiTam>(
   deps?: PeerRevenueDeps,
 ): Promise<T> {
   if (typeof tam.tamCAGR === "number" && Number.isFinite(tam.tamCAGR)) return tam;
-  const tickers = args.peers.map((p) => (typeof p.ticker === "string" ? p.ticker : ""));
-  const revenues = await loadPeerRevenueUsd(tickers, deps);
-  const peers: TamFmpPeerInput[] = args.peers.map((p, i) => ({
-    revenueYoyPct: p.revenueYoyPct,
-    revenueUsd: revenues[i] ?? null,
-  }));
+  const tickers = args.peers.map((peer) => (typeof peer.ticker === "string" ? peer.ticker : ""));
+  const series = await loadPeerAnnualRevenueUsd(tickers, deps);
+  const peers: TamFmpPeerInput[] = series.map((annualRevenueUsd) => ({ annualRevenueUsd }));
   return {
     ...tam,
     kiEstimate: estimateIndustryFromFmp({
