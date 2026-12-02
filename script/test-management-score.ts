@@ -488,7 +488,7 @@ console.log("\n=== identifyNewSegment v2 (Nutzer-Entscheidung 06.08.2026, MSFT-L
   ];
   const rDominant = identifyNewSegment(dominantSegment as any);
   check("Wachstumsführer über 50 % bleibt gewählt", rDominant?.name === "Dominant", JSON.stringify(rDominant));
-  check("Wachstumsführer über 50 % ist Prio 1", rDominant?.priority === 1);
+  check("harte Grenze lässt den 60-%-Führer aus", identifyNewSegment(dominantSegment as any, "hard")?.name !== "Dominant");
 
   const incumbentNotLeader = [
     { name: "Incumbent", revenue: 62_000_000_000, percentage: 62, growth: 4, prevRevenue: 60_000_000_000, prevPercentage: 60 },
@@ -507,6 +507,7 @@ console.log("\n=== identifyNewSegment v2 (Nutzer-Entscheidung 06.08.2026, MSFT-L
   check("Inter-segment Elimination ist eine Restzeile", isResidualSegmentName("Inter-segment Elimination/ Unallocated Amount") === true);
   check("Other Diabetes care ist keine Restzeile", isResidualSegmentName("Other Diabetes care") === false);
   check("Insulin & Other Diabetes ist keine Restzeile", isResidualSegmentName("Insulin & Other Diabetes") === false);
+  check("ein Wort elimination in einem Produktnamen ist keine Restzeile", isResidualSegmentName("Diabetes elimination program") === false);
 
   const residualWinsWithoutFilter = [
     { name: "Other activities and eliminations", revenue: 671, percentage: 0.83, growth: 33.13, prevRevenue: 504, prevPercentage: 0.6 },

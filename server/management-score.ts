@@ -813,68 +813,68 @@ export interface ManagementScoreRequestInput {
 
 /**
  * Benannte Parameter der Segmentauswahl.
- * Die live Schwellen für Prio 2 kommen aus Median und Perzentil der
- * vorliegenden Segmente. Die Anker gelten nur, wenn die Gruppe dafür zu klein ist.
- * shareReferencePct ist keine harte Sperre: ein Segment darüber bleibt in
- * Prio 1, wenn es der Wachstumsführer ist.
+ * SEGMENT_LEADER_CAP: ab diesem Anteil (als Quote, 0.50 = 50 %) gilt Prio 1
+ * nur noch für den Wachstumsführer.
+ * HYSTERESIS: unter dieser Quote ist der Anteil nicht dominant. Zwischen
+ * HYSTERESIS und CAP bleibt jede steigende Zeile wählbar. Darüber nur der Führer.
+ * Prio 2 bleibt bei 35 % Anteil und 15 % Wachstum.
  */
 export const SEGMENT_SELECTION_PARAMS = {
-  shareReferencePct: 50,
-  moderateShareAnchorPct: 35,
-  moderateSharePercentile: 75,
+  SEGMENT_LEADER_CAP: 0.50,
+  HYSTERESIS: 0.45,
   growthLeaderRank: 1,
-  highGrowthAnchorPct: 15,
-  highGrowthMedianMinCount: 3,
+  moderateSharePct: 35,
+  highGrowthPct: 15,
   minNewSharePct: 3,
 } as const;
 
+export type SegmentCapMode = "hard" | "leader";
+
 /**
- * Restzeilen. Ein Treffer gilt nur, wenn der Name selbst die Restzeile ist.
+ * Restzeilen. Es zählt der ganze Zeilenname, nicht ein Wort darin.
  * "Other Diabetes care" und "Insulin & Other Diabetes" bleiben Produktzeilen.
  */
-const RESIDUAL_SEGMENT_NAME_PATTERNS: readonly RegExp[] = [
-  /^others?$/i,
-  /^all others?$/i,
-  /^other activities\b/i,
-  /^other\s*\/\s*eliminations?$/i,
-  /^others?\s+(and|&)\s+eliminations?$/i,
-  /\beliminations?\b/i,
-  /\breconcili/i,
-  /^corporate$/i,
-  /^corporate\s+(and|&)\b/i,
-  /\bunallocated\b/i,
-  /\binter-?segment\b/i,
-  /^head office$/i,
-  /\bnon-?operating\b/i,
-];
+const RESIDUAL_SEGMENT_NAMES = new Set([
+  "other",
+  "others",
+  "all other",
+  "all others",
+  "other eliminations",
+  "others eliminations",
+  "other and eliminations",
+  "others and eliminations",
+  "other activities and eliminations",
+  "corporate",
+  "corporate and eliminations",
+  "corporate and other",
+  "reconciliation",
+  "reconciling items",
+  "inter segment elimination unallocated amount",
+  "intersegment elimination unallocated amount",
+  "head office",
+  "non operating",
+]);
+
+function residualNameKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export function isResidualSegmentName(name: string): boolean {
-  const trimmed = name.trim();
-  if (!trimmed) return false;
-  return RESIDUAL_SEGMENT_NAME_PATTERNS.some((pattern) => pattern.test(trimmed));
+  const key = residualNameKey(name);
+  if (!key) return false;
+  return RESIDUAL_SEGMENT_NAMES.has(key);
 }
 
 type SegmentRow = ManagementScoreRequestInput["segments"][number];
 
 function finiteGrowth(segment: SegmentRow): number | null {
   return typeof segment.growth === "number" && isFinite(segment.growth) ? segment.growth : null;
-}
-
-function medianOf(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[mid];
-  return (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-function percentileLinear(values: number[], percentile: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length === 1) return sorted[0];
-  const index = (percentile / 100) * (sorted.length - 1);
-  const lo = Math.floor(index);
-  const hi = Math.ceil(index);
-  if (lo === hi) return sorted[lo];
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
 }
 
 /** Rang 1 = höchstes positives Wachstum in der Gruppe. */
@@ -890,47 +890,41 @@ function positiveGrowthRank(segment: SegmentRow, pool: SegmentRow[]): number {
 }
 
 /**
- * Über der Referenz bleibt das Segment in Prio 1, wenn es der Wachstumsführer ist.
- * Darunter gibt es keine Anteilssperre.
+ * hard: Anteil muss unter SEGMENT_LEADER_CAP liegen.
+ * leader: unter HYSTERESIS und im Band bis zum Cap bleibt die Zeile drin.
+ * Ab dem Cap nur noch, wenn sie der Wachstumsführer ist.
  */
-function staysInPrio1(segment: SegmentRow, pool: SegmentRow[]): boolean {
-  if (segment.percentage <= SEGMENT_SELECTION_PARAMS.shareReferencePct) return true;
-  return positiveGrowthRank(segment, pool) <= SEGMENT_SELECTION_PARAMS.growthLeaderRank;
-}
-
-function moderateShareCap(pool: SegmentRow[]): number {
-  const shares = pool.map((segment) => segment.percentage).filter((share) => typeof share === "number" && isFinite(share));
-  if (shares.length < 3) return SEGMENT_SELECTION_PARAMS.moderateShareAnchorPct;
-  return percentileLinear(shares, SEGMENT_SELECTION_PARAMS.moderateSharePercentile);
-}
-
-function prio2GrowthFloor(pool: SegmentRow[]): number {
-  const growths = pool
-    .map((segment) => finiteGrowth(segment))
-    .filter((growth): growth is number => growth != null && growth > 0);
-  if (growths.length < SEGMENT_SELECTION_PARAMS.highGrowthMedianMinCount) {
-    return SEGMENT_SELECTION_PARAMS.highGrowthAnchorPct;
+function staysInPrio1(segment: SegmentRow, pool: SegmentRow[], capMode: SegmentCapMode): boolean {
+  const share = segment.percentage / 100;
+  switch (capMode) {
+    case "hard":
+      return share < SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP;
+    case "leader":
+      if (share < SEGMENT_SELECTION_PARAMS.HYSTERESIS) return true;
+      if (share < SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP) return true;
+      return positiveGrowthRank(segment, pool) <= SEGMENT_SELECTION_PARAMS.growthLeaderRank;
+    default: {
+      const unexpected: never = capMode;
+      return unexpected;
+    }
   }
-  return medianOf(growths);
 }
 
 /**
  * Segment-Heuristik.
- * Restzeilen (Other, Eliminations, Corporate, Reconciliation) sind von der
- * Auswahl ausgenommen. Sie bleiben in der Anzeigeliste.
+ * Restzeilen bleiben in der Anzeige und fallen aus der Auswahl.
+ * capMode "leader" ist der laufende Pfad. "hard" ist die Variante ohne
+ * Führer-Ausnahme, für die Vorher/Nachher-Tabelle.
  *
- * 1. Positives Wachstum und steigender Anteil. Ein Anteil über
- *    shareReferencePct fällt nur heraus, wenn das Segment nicht der
- *    Wachstumsführer der Gruppe ist.
- * 2. Wachstum mindestens der datenbezogene Floor (Median der positiven
- *    Wachstumsraten, bei weniger als drei Werten der Anker) und Anteil unter
- *    dem Perzentil der Anteile (bei weniger als drei Segmenten der Anker).
+ * 1. Positives Wachstum und steigender Anteil, Anteil nach capMode.
+ * 2. Wachstum mindestens 15 % und Anteil unter 35 %.
  * 3. Neu aufgetaucht, ohne Wachstum und ohne Vorjahresumsatz, Anteil mindestens
- *    minNewSharePct. noPriorYearFlag markiert die unsichere Zuordnung.
+ *    minNewSharePct.
  * Kein Treffer: null, S_Segment bleibt auf der neutralen Sonderregel 0.35.
  */
 export function identifyNewSegment(
-  segments: ManagementScoreRequestInput["segments"]
+  segments: ManagementScoreRequestInput["segments"],
+  capMode: SegmentCapMode = "leader"
 ): { name: string; sharePct: number; sharePrevPct: number | null; growthPct: number | null; fiscalYear?: string; noPriorYearFlag?: boolean; priority: 1 | 2 | 3 } | null {
   if (!Array.isArray(segments) || segments.length === 0) return null;
   const pool = segments.filter((segment) => !isResidualSegmentName(segment.name));
@@ -952,17 +946,17 @@ export function identifyNewSegment(
       return growth != null && growth > 0 &&
         typeof segment.prevPercentage === "number" &&
         segment.percentage > segment.prevPercentage &&
-        staysInPrio1(segment, pool);
+        staysInPrio1(segment, pool, capMode);
     })
     .sort((a, b) => finiteGrowth(b)! - finiteGrowth(a)!)[0];
   if (growthAndRisingShare) return toResult(growthAndRisingShare, 1);
 
-  const shareCap = moderateShareCap(pool);
-  const growthFloor = prio2GrowthFloor(pool);
   const highGrowthModerateShare = pool
     .filter((segment) => {
       const growth = finiteGrowth(segment);
-      return growth != null && growth >= growthFloor && segment.percentage < shareCap;
+      return growth != null &&
+        growth >= SEGMENT_SELECTION_PARAMS.highGrowthPct &&
+        segment.percentage < SEGMENT_SELECTION_PARAMS.moderateSharePct;
     })
     .sort((a, b) => finiteGrowth(b)! - finiteGrowth(a)!)[0];
   if (highGrowthModerateShare) return toResult(highGrowthModerateShare, 2);

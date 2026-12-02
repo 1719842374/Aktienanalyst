@@ -21,6 +21,8 @@ import {
   identifyNewSegment,
   type SegmentScoreInput,
 } from "../server/management-score";
+import { computeMaterialSegmentGrowth } from "../server/thesis-strength";
+import { generateTAMAnalysis, matchSegmentTAM } from "../server/sector-data";
 import {
   CURATED_PRODUCT_FILINGS,
   curatedFilingForTicker,
@@ -203,8 +205,13 @@ function round2(value: number): number {
 
 const tickers = ["NVO", "ASML", "TSM", "NSRGY", "SAP", "LVMUY", "TM"] as const;
 const lines: string[] = [];
-lines.push("| Ticker | Vorher main, Liste ohne YoY | S_Segment | Mgmt-Fixture | Alte 50-%-Regel auf Filing-YoY | S_Segment | Nachher | S_Segment | Mgmt-Fixture |");
-lines.push("| --- | --- | ---: | ---: | --- | ---: | --- | ---: | ---: |");
+lines.push("| Ticker | Vorher main ohne YoY | S | Mgmt | Harte Grenze <50 | S | Mgmt | Ausnahme Cap 0,50 / Hysterese 0,45 | S | Mgmt | Thesis-Material % |");
+lines.push("| --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: |");
+
+function materialPct(segments: Row[]): string {
+  const material = computeMaterialSegmentGrowth(segments.map((row) => ({ name: row.name, percentage: row.percentage, growth: row.growth ?? null })));
+  return material.materialGrowthPct == null ? "keins" : `${material.materialGrowthPct.toFixed(2)} (${material.source})`;
+}
 
 for (const ticker of tickers) {
   const filing = curatedFilingForTicker(ticker);
@@ -218,27 +225,59 @@ for (const ticker of tickers) {
     assert.ok(amount);
     assert.equal(share.percentage, round2((amount.revenue / total) * 100));
     assert.equal(share.prevPercentage, round2((amount.prevRevenue / prevTotal) * 100));
-    assert.equal(share.growth, round2((amount.revenue / amount.prevRevenue - 1) * 100));
+    assert.equal(share.growth, amount.prevRevenue > 0 ? round2((amount.revenue / amount.prevRevenue - 1) * 100) : null);
   }
   const mainRows = rowsFromMain(ticker);
   const filingRows = rowsFromShares(filing);
   const before = scored(mainRows, identifyNewSegmentAtMain(mainRows));
-  const oldRule = scored(filingRows, identifyNewSegmentAtMain(filingRows));
-  const after = scored(filingRows, identifyNewSegment(filingRows));
-  lines.push(`| ${ticker} | ${before.name} | ${before.sSegment.toFixed(2)} | ${before.management.toFixed(1)} | ${oldRule.name} | ${oldRule.sSegment.toFixed(2)} | ${after.name} | ${after.sSegment.toFixed(2)} | ${after.management.toFixed(1)} |`);
+  const hard = scored(filingRows, identifyNewSegment(filingRows, "hard"));
+  const after = scored(filingRows, identifyNewSegment(filingRows, "leader"));
+  lines.push(`| ${ticker} | ${before.name} | ${before.sSegment.toFixed(2)} | ${before.management.toFixed(1)} | ${hard.name} | ${hard.sSegment.toFixed(2)} | ${hard.management.toFixed(1)} | ${after.name} | ${after.sSegment.toFixed(2)} | ${after.management.toFixed(1)} | ${materialPct(filingRows)} |`);
+  if (ticker !== "TSM") {
+    const oldLabels = MAIN_CURATED[ticker].map((row) => matchSegmentTAM(row.name).tamLabel).filter((label) => label != null).sort();
+    const newLabels = filingRows.map((row) => matchSegmentTAM(row.name).tamLabel).filter((label) => label != null).sort();
+    assert.deepEqual(newLabels, oldLabels, `${ticker} TAM-Treffer unverändert`);
+  }
 }
 
 const aaplRows = rowsFromShares(AAPL_10K);
-const aaplOld = scored(aaplRows, identifyNewSegmentAtMain(aaplRows));
-const aaplNew = scored(aaplRows, identifyNewSegment(aaplRows));
-lines.push(`| AAPL Fixture 10-K | nicht in der kuratierten Liste | — | — | ${aaplOld.name} | ${aaplOld.sSegment.toFixed(2)} | ${aaplNew.name} | ${aaplNew.sSegment.toFixed(2)} | ${aaplNew.management.toFixed(1)} |`);
+const aaplHard = scored(aaplRows, identifyNewSegment(aaplRows, "hard"));
+const aaplNew = scored(aaplRows, identifyNewSegment(aaplRows, "leader"));
+lines.push(`| AAPL Fixture 10-K | Live nicht gemessen | — | — | ${aaplHard.name} | ${aaplHard.sSegment.toFixed(2)} | ${aaplHard.management.toFixed(1)} | ${aaplNew.name} | ${aaplNew.sSegment.toFixed(2)} | ${aaplNew.management.toFixed(1)} | ${materialPct(aaplRows)} |`);
+lines.push(`| MSFT | nicht gemessen | — | — | nicht gemessen | — | — | nicht gemessen | — | — | nicht gemessen |`);
 lines.push("");
-lines.push("Gesamtscore und Rating: nicht gemessen. Kein API-Key, kein POST /api/analyze, kein Live-FMP.");
-lines.push("Management-Fixture: Delivery, Capital, Credibility und QualNews auf dem dokumentierten Neutralwert. Das ist nicht der Live-Management-Score.");
+lines.push(`SEC-Anreicherung: OPENROUTER_API_KEY ${process.env.OPENROUTER_API_KEY ? "gesetzt" : "fehlt"}. Fehlt der Key, liefert callLLMJson no_key. Das Vorher ist der Lauf der main-Liste ohne YoY, nicht ein angenommener Wert.`);
+lines.push(`FMP: ${process.env.FMP_API_KEY ? "Key gesetzt, Live-Lauf hier nicht ausgeführt" : "Key fehlt"}. Gesamtscore, Rating und DCF: nicht gemessen. Kein POST /api/analyze.`);
+lines.push("Formel, nicht gemessen: ΔGesamt ≈ 1,5 × ΔS_Segment × Moat-Faktor. Moat-Faktor ohne Live-Lauf nicht bekannt. Management-Fixture hält die übrigen Teilscores auf 0,35.");
+lines.push("Thesis-Evidence vollständig (Peer, EPS, Evidence-Zahl): nicht gemessen. Die Spalte ist nur computeMaterialSegmentGrowth, Schwelle 10 %.");
 console.log(lines.join("\n"));
 
+const tsmShares = sharesFromFiling(CURATED_PRODUCT_FILINGS.TSM);
 const tsmFiling = rowsFromShares(CURATED_PRODUCT_FILINGS.TSM);
 const lvmhFiling = rowsFromShares(CURATED_PRODUCT_FILINGS.LVMUY);
+assert.equal(identifyNewSegment(tsmFiling, "leader")?.name, "High Performance Computing");
+assert.equal(identifyNewSegment(tsmFiling, "hard")?.name, "Automotive");
+assert.equal(matchSegmentTAM("High Performance Computing").tamLabel, "Global AI/Data Center Infrastructure");
+assert.equal(matchSegmentTAM("HPC (AI & Data Center)").tamLabel, "Global AI/Data Center Infrastructure");
+const tsmForTam = tsmShares.map((row) => ({ name: row.name, revenue: row.percentage * 1e9, percentage: row.percentage, growth: row.growth }));
+const tsmTam = generateTAMAnalysis("Technology", "Semiconductors", "semiconductor foundry", 100e9, 10, tsmForTam);
+const hpc = tsmShares.find((row) => row.name === "High Performance Computing");
+const auto = tsmShares.find((row) => row.name === "Automotive");
+assert.ok(hpc && auto);
+const expectedCoverage = Math.round((hpc.percentage + auto.percentage) * 100) / 100;
+assert.equal(tsmTam.coveragePct, expectedCoverage);
+assert.ok((tsmTam.coveragePct ?? 0) > 50, `TSM-Abdeckung über dem Automotive-Rest, ist ${tsmTam.coveragePct}`);
+const oldTsm = [
+  { name: "HPC (AI & Data Center)", revenue: 51e9, percentage: 51, growth: null },
+  { name: "Smartphone", revenue: 35e9, percentage: 35, growth: null },
+  { name: "IoT", revenue: 6e9, percentage: 6, growth: null },
+  { name: "Automotive", revenue: 5e9, percentage: 5, growth: null },
+  { name: "Digital Consumer Electronics", revenue: 1e9, percentage: 1, growth: null },
+  { name: "Other", revenue: 2e9, percentage: 2, growth: null },
+];
+const oldCoverage = generateTAMAnalysis("Technology", "Semiconductors", "semiconductor foundry", 100e9, 10, oldTsm).coveragePct;
+assert.equal(oldCoverage, 56);
+console.log(`TSM-Abdeckung alt 56, neu ${tsmTam.coveragePct}`);
 assert.equal(identifyNewSegment(tsmFiling)?.name, "High Performance Computing");
 assert.equal(identifyNewSegmentAtMain(tsmFiling)?.name, "Automotive");
 assert.equal(identifyNewSegment(lvmhFiling)?.name, "Selective Retailing");
@@ -255,6 +294,20 @@ assert.equal(curatedFilingForTicker("AAPL"), undefined);
 const glp = sharesFromFiling(CURATED_PRODUCT_FILINGS.NVO).find((row) => row.name === "GLP-1 diabetes");
 assert.ok(glp);
 assert.ok(Math.abs(glp.percentage - 43.6) > 1, "GLP-1 bleibt nicht der alte Marktanteil 43,6");
+
+const zeroPrev = sharesFromFiling({
+  fiscalYear: "2025",
+  prevFiscalYear: "2024",
+  currency: "EUR",
+  amountUnit: "EUR million",
+  sourceLabel: "Test",
+  url: "https://example.com/filing",
+  segments: [
+    { name: "Neu", revenue: 10, prevRevenue: 0 },
+    { name: "Alt", revenue: 5, prevRevenue: 10 },
+  ],
+});
+assert.equal(zeroPrev.find((row) => row.name === "Neu")?.growth, null);
 
 const analyze = readFileSync("server/analyze-route.ts", "utf8");
 assert.match(analyze, /\.slice\(0, 8\)/);

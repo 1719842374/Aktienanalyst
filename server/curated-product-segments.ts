@@ -34,7 +34,9 @@ export interface CuratedSegmentShare {
   name: string;
   percentage: number;
   prevPercentage: number;
-  growth: number;
+  /** null, wenn der Vorjahresbetrag nicht positiv ist. Kein NaN. */
+  growth: number | null;
+  revenue: number;
 }
 
 function round2(value: number): number {
@@ -50,7 +52,8 @@ export function sharesFromFiling(filing: CuratedProductFiling): CuratedSegmentSh
     name: row.name,
     percentage: round2((row.revenue / total) * 100),
     prevPercentage: round2((row.prevRevenue / prevTotal) * 100),
-    growth: row.prevRevenue > 0 ? round2((row.revenue / row.prevRevenue - 1) * 100) : Number.NaN,
+    growth: row.prevRevenue > 0 ? round2((row.revenue / row.prevRevenue - 1) * 100) : null,
+    revenue: row.revenue,
   }));
 }
 
@@ -102,7 +105,7 @@ export const CURATED_PRODUCT_FILINGS: Record<string, CuratedProductFiling> = {
       { name: "Net service and field option sales", revenue: 8193.0, prevRevenue: 6494.2 },
     ],
   },
-  // 20-F FY2025, Acc. 0001628280-26-025362, platform net revenue. NT$ million.
+  // 20-F FY2025, Acc. 0001628280-26-025362, Note zur Plattform-Nettoumsatzzeile mit einer Nachkommastelle, NT$ million. Summe 3.809.054,3.
   TSM: {
     fiscalYear: "2025",
     prevFiscalYear: "2024",
@@ -112,12 +115,12 @@ export const CURATED_PRODUCT_FILINGS: Record<string, CuratedProductFiling> = {
     accession: "0001628280-26-025362",
     url: "https://www.sec.gov/Archives/edgar/data/1046179/000162828026025362/tsm-20251231.htm",
     segments: [
-      { name: "High Performance Computing", revenue: 2192931, prevRevenue: 1476891 },
-      { name: "Smartphone", revenue: 1110816, prevRevenue: 1005130 },
-      { name: "Internet of Things", revenue: 191047, prevRevenue: 165516 },
-      { name: "Automotive", revenue: 186667, prevRevenue: 139323 },
-      { name: "Digital Consumer Electronics", revenue: 47997, prevRevenue: 47961 },
-      { name: "Others", revenue: 79596, prevRevenue: 59487 },
+      { name: "High Performance Computing", revenue: 2192931.0, prevRevenue: 1476890.6 },
+      { name: "Smartphone", revenue: 1110816.4, prevRevenue: 1005130.5 },
+      { name: "Internet of Things", revenue: 191046.8, prevRevenue: 165516.2 },
+      { name: "Automotive", revenue: 186667.0, prevRevenue: 139323.1 },
+      { name: "Digital Consumer Electronics", revenue: 47996.5, prevRevenue: 47960.4 },
+      { name: "Others", revenue: 79596.6, prevRevenue: 59486.9 },
     ],
   },
   // Geschäftsbericht 2025, Note 3.2 Products. CHF million. Kein 20-F.
@@ -177,7 +180,7 @@ export const CURATED_PRODUCT_FILINGS: Record<string, CuratedProductFiling> = {
     prevFiscalYear: "2025",
     currency: "JPY",
     amountUnit: "JPY million",
-    sourceLabel: "Toyota Form 20-F, year ended 31 March 2026, external customer revenue",
+    sourceLabel: "Toyota Form 20-F, Geschäftssegment, Umsatz mit externen Kunden, year ended 31 March 2026",
     accession: "0001193125-26-264811",
     url: "https://www.sec.gov/Archives/edgar/data/1094517/000119312526264811/d101983d20f.htm",
     segments: [

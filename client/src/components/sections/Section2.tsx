@@ -634,9 +634,10 @@ export function SegmentEstimateBlock({ data }: Props) {
               {(() => {
                 const src = data.revenueSegmentsSource;
                 const fy = data.revenueSegments!.find(s => s.fiscalYear)?.fiscalYear;
+                const currency = data.revenueSegments!.find(s => s.reportedCurrency)?.reportedCurrency;
                 const label = src === "sec" ? `Quelle: 10-K/20-F${fy ? ` ${fy}` : ""}`
                   : src === "fmp" ? "Quelle: FMP"
-                  : src === "curated" ? "Quelle: Geschäftsbericht (kuratiert)"
+                  : src === "curated" ? `Quelle: Geschäftsbericht${fy ? ` ${fy}` : ""}${currency ? ` · ${currency}` : ""} · Balken = Umsatzanteil`
                   : null;
                 return label ? (
                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-muted/50 text-muted-foreground font-medium">{label}</span>
@@ -648,7 +649,9 @@ export function SegmentEstimateBlock({ data }: Props) {
               // 100%-Balke lieber der explizite Hinweistext (Anforderung #3A).
               <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2">
                 <span className="text-xs font-semibold">Pure Play: 100% {data.revenueSegments[0].name}</span>
-                {data.revenueSegments[0].revenue > 0 && (
+                {data.revenueSegments[0].source === "curated" && typeof data.revenueSegments[0].filingRevenue === "number" ? (
+                  <span className="text-[10px] text-muted-foreground ml-2 font-mono">({formatNumber(data.revenueSegments[0].filingRevenue, 1)} {data.revenueSegments[0].filingAmountUnit ?? data.revenueSegments[0].reportedCurrency})</span>
+                ) : data.revenueSegments[0].revenue > 0 && (
                   <span className="text-[10px] text-muted-foreground ml-2 font-mono">({formatLargeNumber(data.revenueSegments[0].revenue)})</span>
                 )}
               </div>
@@ -659,7 +662,9 @@ export function SegmentEstimateBlock({ data }: Props) {
                     <div className="flex items-center justify-between text-xs mb-0.5">
                       <span className="font-medium truncate mr-2">{seg.name}</span>
                       <div className="flex items-center gap-2 flex-shrink-0">
-                        {seg.revenue > 0 && (
+                        {seg.source === "curated" && typeof seg.filingRevenue === "number" ? (
+                          <span className="text-[10px] font-mono tabular-nums text-muted-foreground/70">{formatNumber(seg.filingRevenue, 1)} {seg.filingAmountUnit ?? seg.reportedCurrency}</span>
+                        ) : seg.revenue > 0 && (
                           <span className="text-[10px] font-mono tabular-nums text-muted-foreground/70">{formatLargeNumber(seg.revenue)}</span>
                         )}
                         <SegmentGrowthReadout

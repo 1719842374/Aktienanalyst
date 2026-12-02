@@ -1094,6 +1094,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             source: "curated" as const,
             reportedCurrency: filing.currency,
             filingSource,
+            filingRevenue: row.revenue,
+            filingAmountUnit: filing.amountUnit,
           }));
           console.log(`[SEGMENTS] Using curated fallback for ${upperTicker} (FMP had no product data, ${filing.sourceLabel})`);
         }
@@ -1131,17 +1133,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         // map. Distinguish which one so the UI can show the right "Quelle:".
         revenueSegmentsSource = Array.isArray(segments) && segments.length > 0 ? "fmp" : "curated";
 
-        // Auftrag 09.08.2026 ("Segment-Wachstum aus SEC-/Geschäftsberichten
-        // extrahieren"): der curated Fallback (NVO, ASML, TSM, ...) liefert nur
-        // { name, revenue, percentage } -- KEIN growth/prevRevenue, weil er aus
-        // einer statischen Prozent-Aufteilung ohne Vorjahresbezug abgeleitet
-        // wird. Ohne diese Anreicherung zeigt die UI dauerhaft "n/a" und der
-        // Thesis-Score-Segment-Score bleibt bei 0, obwohl echte YoY-Zahlen im
-        // 10-K/20-F stehen. Additiv, ticker-agnostisch: ruft die bestehende
-        // SEC-EDGAR-Pipeline zusaetzlich auf, WENN der curated Fallback aktiv
-        // ist UND kein Segment bereits ein growth-Feld hat -- matched per
-        // normalisiertem Namens-Substring, ueberschreibt NIE die curated
-        // Prozente/Revenue-Werte, ergaenzt nur growth/prevRevenue additiv.
+        // Die kuratierte Zeile trägt growth und prevPercentage aus dem Bericht.
+        // Die SEC-Anreicherung läuft nur, wenn jede Zeile noch ohne Wachstum ist.
+        // Sie überschreibt die Berichtsanteile nicht.
         const needsGrowthEnrichment = revenueSegmentsSource === "curated" && revenueSegments.every(s => s.growth == null);
         if (needsGrowthEnrichment) {
           try {

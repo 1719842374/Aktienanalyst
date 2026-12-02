@@ -9,8 +9,11 @@ on:
       - "server/curated-product-segments.ts"
       - "server/management-score.ts"
       - "server/analyze-route.ts"
+      - "server/sector-data.ts"
+      - "client/src/components/sections/Section2.tsx"
       - "script/test-segment-filing-selection.ts"
       - "script/test-management-score.ts"
+      - "script/test-tam-segment-mapping.ts"
       - ".github/workflows/segment-filing-selection-test.yml"
   pull_request:
     branches: [main]
@@ -18,8 +21,11 @@ on:
       - "server/curated-product-segments.ts"
       - "server/management-score.ts"
       - "server/analyze-route.ts"
+      - "server/sector-data.ts"
+      - "client/src/components/sections/Section2.tsx"
       - "script/test-segment-filing-selection.ts"
       - "script/test-management-score.ts"
+      - "script/test-tam-segment-mapping.ts"
       - ".github/workflows/segment-filing-selection-test.yml"
   workflow_dispatch: {}
 
@@ -45,3 +51,6 @@ jobs:
 
       - name: Run management score tests
         run: npx tsx script/test-management-score.ts
+
+      - name: Run TAM segment mapping
+        run: npx tsx script/test-tam-segment-mapping.ts

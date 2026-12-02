@@ -405,6 +405,7 @@ console.log("\n=== Coverage-Lift: unmatched FMP-Labels (Name-only, kein desc-Fal
     { name: "E-Commerce", label: "Global E-Commerce", size: 6300 },
     { name: "Data Center", desc: "gaming gpu", label: "Global AI/Data Center Infrastructure", size: 500 },
     { name: "HPC (AI & Data Center)", label: "Global AI/Data Center Infrastructure", size: 500 },
+    { name: "High Performance Computing", label: "Global AI/Data Center Infrastructure", size: 500 },
     { name: "Infrastructure Software", label: "Global AI/Data Center Infrastructure", size: 500 },
     { name: "Foundry", label: "Global Semiconductor", size: 850 },
     { name: "Pharmaceuticals", desc: "cloud software", label: "Global Pharmaceuticals", size: 1700 },
