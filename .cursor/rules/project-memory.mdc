@@ -18,12 +18,11 @@ Git-Historie zuerst. Soll-Ist gegen main. Revert-PR statt Force-Push.
 
 - Nie direkt auf `main` pushen
 - Kein Force-Push. Revert-PR statt Force-Push.
-- Vor Änderungen an analyze-route.ts Stabschef fragen (Quelle wird mit Philip geklärt)
 - `researcher.ts` nicht anfassen. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - Keine Score-, Rating-, Entry- oder Peer-Änderungen ohne Philip. Änderung nur mit Philips Vorher/Nachher-OK: Vorher- und Nachher-Wert zeigen.
 - Design-Fragen immer erst an Philip
 - Keine `.DE`-Tests/Specs. Quelle: Philip 18.11.2026 21:59
-- AAPL statt SAP.DE. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
+- AAPL statt SAP.DE. Quelle: Philip 02.12.2026 20:36 Europe/Madrid, Begründung: .DE sind weiterhin Yahoo-Ticker.
 - Keine zweite `.L`-Datenquelle. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 
