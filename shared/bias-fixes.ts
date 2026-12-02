@@ -727,6 +727,9 @@ function emptyPayload(data: Partial<StockAnalysis>, reason: string): BiasFixPayl
 }
 
 export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
+  if (data?.dcfNaReason === "FX-Kurs nicht verfügbar") {
+    return emptyPayload(data, data.dcfNaReason);
+  }
   if (!data?.sectorProfile?.growthAssumptions || !Array.isArray(data.historicalPrices)) {
     return emptyPayload(data, "Sektorprofil oder Kurshistorie fehlt");
   }
