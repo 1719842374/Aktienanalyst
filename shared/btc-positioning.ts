@@ -3,8 +3,9 @@
  * Kein Import in den GIS, kein GWS, keine 4/4-Ampel, kein Score.
  *
  * Jede Reihe: { asOf, source, values | null, gaps, naReason? }.
- * z, Q10 und Q90 sehen nur strikt frühere Werte. Bänder erst ab 250 Vorwerten.
- * Binance-OI und Long/Short: Live-Fenster 30 Tage, dann „Basis 30 T“ und kein Perzentil.
+ * z, Q10 und Q90 sehen nur strikt frühere Werte. Bänder und Perzentil erst ab 250 Vorwerten.
+ * OI und Long/Short kommen aus den Vision-Tagesdateien über minPriorForBands plus Puffer.
+ * Das Label nennt die tatsächliche Anzahl, zum Beispiel „Basis 400 T“.
  * COT ist ein eigenes Wochenfeld und geht nicht in den Index.
  */
 
@@ -23,9 +24,13 @@ export const BTC_POSITIONING_PARAMS = {
   oiMedianDays: 30,
   /** Weniger frühere OI-Tage: Impuls bleibt null. */
   oiMedianMin: 8,
-  /** Binance-fapi liefert OI und Long/Short nur über so viele Tage. */
+  /** fapi-Livefenster. Die Archivroute nutzt es nicht als Perzentil-Basis. */
   binanceLiveBasisDays: 30,
-  basis30Label: "Basis 30 T",
+  /**
+   * Zusätzliche Tage über minPriorForBands. 250 + 150 = 400 geschlossene UTC-Tage.
+   * So bleiben nach Lücken noch genug echte Vorwerte für die Bänder.
+   */
+  historyBufferDays: 150,
   /** Funding: 8-Stunden-Sätze pro Tag, mal 365. Ergebnis ist ein Bruch pro Jahr. */
   fundingPeriodsPerDay: 3,
   fundingDaysPerYear: 365,
@@ -50,13 +55,26 @@ export const BTC_POSITIONING_PARAMS = {
   minDaysToExpiry: 1,
   /** Offener UTC-Tag bleibt draußen (Stand T−1). */
   dropOpenUtcDay: true,
-  /** Funding-Archiv, lang genug für 250 Vorwerte. */
+  /** Funding-Archiv, mindestens 365 Tage. Liegt über dem Band-Minimum. */
   fundingLookbackDays: 400,
+  /** Nach dem Backfill wartet ein Request höchstens auf so viele neue Tagesdateien. */
+  incrementalAwaitDays: 3,
   fetchTimeoutMs: 20_000,
   fetchConcurrency: 4,
   /** Komponenten des Index. Top-Trader und COT sind nicht dabei. */
   indexComponents: ["oiImpulse", "fundingAnn", "lsAccounts"] as const,
 } as const;
+
+/** minPriorForBands + historyBufferDays. Das ist das Vision-Fenster für OI und Long/Short. */
+export function metricsLookbackDays(params = BTC_POSITIONING_PARAMS): number {
+  return params.minPriorForBands + params.historyBufferDays;
+}
+
+export function basisLabelFor(days: number): string {
+  return `Basis ${days} T`;
+}
+
+export const BTC_POSITIONING_BACKFILL_REASON = "Backfill läuft. Die Vision-Historie wird einmal geladen. Dieser Request wartet nicht und blockiert /api/analyze-btc nicht.";
 
 export const BTC_POSITIONING_CACHE_MS = {
   perp: 15 * 60 * 1000,
@@ -152,15 +170,25 @@ export interface CotField {
   btcPerContract: number | null;
 }
 
+export type PositioningLoadStatus = "ready" | "backfilling" | "error";
+
+export interface BtcPositioningBackfill {
+  durationMs: number | null;
+  bytes: number | null;
+  files: number | null;
+}
+
 export interface BtcPositioningMeta {
   renderRegion: string | null;
   renderRegionSource: "env" | "render.yaml" | "fehlt";
   binanceTransport: "fapi" | "vision";
   binanceReason: string;
   fapiHttp: number | null;
+  backfill: BtcPositioningBackfill;
 }
 
 export interface BtcPositioningResponse {
+  status: PositioningLoadStatus;
   asOf: string | null;
   fetchedAt: string;
   inScore: false;
@@ -511,8 +539,6 @@ export interface SeriesInput {
   gaps: readonly string[];
   source: string;
   error: string | null;
-  /** true nur für OI und Long/Short aus dem 30-Tage-Fenster. */
-  shortBasis: boolean;
   basisDays?: number | null;
 }
 
@@ -534,14 +560,12 @@ export function toPositioningSeries(input: SeriesInput, params = BTC_POSITIONING
     };
   }
   const values = withGapPoints(points, gaps);
-  const short = input.shortBasis && (basisDays ?? points.length) <= params.binanceLiveBasisDays;
+  const days = basisDays ?? points.length;
   const priors = points.slice(0, -1).map(point => point.value);
   const today = points[points.length - 1]!.value;
   let percentilePct: number | null = null;
   let percentileReason: string | null = null;
-  if (short) {
-    percentileReason = params.basis30Label;
-  } else if (priors.length < params.minPriorForBands) {
+  if (priors.length < params.minPriorForBands) {
     percentileReason = `kein Perzentil vor ${params.minPriorForBands} Vorwerten`;
   } else {
     percentilePct = (priors.filter(prior => prior <= today).length / priors.length) * 100;
@@ -551,8 +575,8 @@ export function toPositioningSeries(input: SeriesInput, params = BTC_POSITIONING
     source: input.source,
     values,
     gaps,
-    basisLabel: short ? params.basis30Label : null,
-    basisDays,
+    basisLabel: basisLabelFor(days),
+    basisDays: days,
     percentilePct,
     percentileReason,
   };
@@ -1078,17 +1102,16 @@ export function assembleBtcPositioning(parts: PositioningParts, params = BTC_POS
     ? { points: [] as DatedNumber[], gaps: [] as string[] }
     : basisOnDates(dropOpenDay(parts.futures, parts.now, params), dropOpenDay(parts.spot, parts.now, params), params);
   const basisMap = new Map(basis.points.map(point => [point.date, point.value]));
-  const oiSeries = toPositioningSeries({ ...parts.oiBtc, points: oiBtcPoints, shortBasis: true }, params);
+  const oiSeries = toPositioningSeries({ ...parts.oiBtc, points: oiBtcPoints }, params);
   const impulseSeries = toPositioningSeries({
     points: impulse,
     gaps: parts.oiBtc.gaps,
     source: parts.oiBtc.source,
     error: impulseError,
-    shortBasis: true,
     basisDays: oiBtcPoints.length > 0 ? oiBtcPoints.length : null,
   }, params);
-  const fundingSeries = toPositioningSeries({ ...parts.funding, points: fundingPoints, shortBasis: false }, params);
-  const lsSeries = toPositioningSeries({ ...parts.lsAccounts, points: lsPoints, shortBasis: true }, params);
+  const fundingSeries = toPositioningSeries({ ...parts.funding, points: fundingPoints }, params);
+  const lsSeries = toPositioningSeries({ ...parts.lsAccounts, points: lsPoints }, params);
   const indexSource = [parts.oiBtc.source, parts.funding.source, parts.lsAccounts.source].filter(Boolean).join(" · ");
   const index = impulse.length + fundingPoints.length + lsPoints.length === 0
     ? {
@@ -1102,27 +1125,30 @@ export function assembleBtcPositioning(parts: PositioningParts, params = BTC_POS
   const cot = buildCotField(parts.cotError ? null : parts.cotRows, parts.cotError, basisMap, parts.now, params);
   const asOf = [index.asOf, oiSeries.asOf, fundingSeries.asOf, lsSeries.asOf].filter((date): date is string => !!date).sort().at(-1) ?? null;
   return {
+    status: "ready",
     asOf,
     fetchedAt: parts.fetchedAt,
     inScore: false,
     series: {
       oiBtc: oiSeries,
-      oiUsd: toPositioningSeries({ ...parts.oiUsd, points: oiUsdPoints, shortBasis: true }, params),
+      oiUsd: toPositioningSeries({ ...parts.oiUsd, points: oiUsdPoints }, params),
       oiImpulse: impulseSeries,
       fundingAnn: fundingSeries,
       lsAccounts: lsSeries,
-      lsTop: toPositioningSeries({ ...parts.lsTop, points: topPoints, shortBasis: true }, params),
+      lsTop: toPositioningSeries({ ...parts.lsTop, points: topPoints }, params),
       cmeBasisAnn: toPositioningSeries({
         points: basis.points,
         gaps: basis.gaps,
         source: BTC_POSITIONING_SOURCES.basis,
         error: parts.futuresError,
-        shortBasis: false,
       }, params),
     },
     index,
     cot,
-    meta: parts.meta,
+    meta: {
+      ...parts.meta,
+      backfill: parts.meta.backfill ?? { durationMs: null, bytes: null, files: null },
+    },
   };
 }
 
@@ -1140,6 +1166,7 @@ export function emptyBtcPositioning(reason: string, meta?: Partial<BtcPositionin
   });
   const transport = binanceTransportForRegion(meta?.renderRegion);
   return {
+    status: "error",
     asOf: null,
     fetchedAt,
     inScore: false,
@@ -1170,7 +1197,17 @@ export function emptyBtcPositioning(reason: string, meta?: Partial<BtcPositionin
       binanceTransport: meta?.binanceTransport ?? transport.transport,
       binanceReason: meta?.binanceReason ?? transport.reason,
       fapiHttp: meta?.fapiHttp ?? null,
+      backfill: meta?.backfill ?? { durationMs: null, bytes: null, files: null },
     },
+  };
+}
+
+export function backfillingBtcPositioning(meta?: Partial<BtcPositioningMeta>, fetchedAt = new Date().toISOString()): BtcPositioningResponse {
+  const body = emptyBtcPositioning(BTC_POSITIONING_BACKFILL_REASON, meta, fetchedAt);
+  return {
+    ...body,
+    status: "backfilling",
+    cot: { ...body.cot, status: "na", naReason: BTC_POSITIONING_BACKFILL_REASON },
   };
 }
 

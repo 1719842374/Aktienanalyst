@@ -1232,4 +1232,5 @@ export type {
   CotWeek,
   CotField,
   CotStatus,
+  PositioningLoadStatus,
 } from "./btc-positioning";

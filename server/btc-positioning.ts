@@ -1,9 +1,10 @@
 /**
  * GET /api/analyze-btc/positioning — Abruf.
- * Binance-fapi nur außerhalb der USA. HTTP 451 oder ein Ausfall fällt auf
- * data.binance.vision zurück. Bleibt die Quelle stumm, ist values null, nie 0.
- * Der Cache liegt im Prozess, wie bei den anderen BTC-Routen. Ein Fehler bleibt
- * in dieser Antwort und wirft nicht in die übrige Analyse.
+ * OI und Long/Short kommen aus den Vision-Tagesdateien (minPriorForBands + Puffer).
+ * Funding kommt von fapi, bei HTTP 451 aus den Vision-fundingRate-Dateien.
+ * Der Backfill läuft einmal im Hintergrund. Der Request antwortet sofort mit
+ * status "backfilling" und blockiert /api/analyze-btc nicht. Danach fehlt nur
+ * noch die neue Tagesdatei. Eine Lücke ist null und wird gezählt.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,14 +14,14 @@ import {
   BTC_POSITIONING_PARAMS,
   BTC_POSITIONING_SOURCES,
   assembleBtcPositioning,
+  backfillingBtcPositioning,
   binanceTransportForRegion,
   closedUtcDays,
   dailyLevelsFromSnapshots,
   fundingAnnualized,
+  metricsLookbackDays,
   parseCftcRows,
   parseFapiFunding,
-  parseFapiOi,
-  parseFapiRatio,
   parseFundingCsv,
   parseMetricSnapshots,
   parseRenderRegion,
@@ -51,18 +52,25 @@ interface CacheEntry<T> {
   data: T;
 }
 
-interface PerpCache {
-  oiBtc: SeriesInput;
-  oiUsd: SeriesInput;
-  lsAccounts: SeriesInput;
-  lsTop: SeriesInput;
-  fapiHttp: number | null;
-  transport: "fapi" | "vision";
+interface MetricDay {
+  oiBtc: number | null;
+  oiUsd: number | null;
+  lsAccounts: number | null;
+  lsTop: number | null;
 }
 
-interface FundingCache {
-  funding: SeriesInput;
+interface Archive {
+  metrics: Map<string, MetricDay | null>;
+  funding: Map<string, number | null>;
+  fundingMonths: Set<string>;
+  fundingVia: "fapi" | "vision";
+  bytes: number;
+  files: number;
+  durationMs: number;
+  error: string | null;
   fapiHttp: number | null;
+  transport: "fapi" | "vision";
+  finishedAt: number;
 }
 
 interface CotCache {
@@ -76,18 +84,23 @@ interface BasisCache {
   error: string | null;
 }
 
-const cache: {
-  perp: CacheEntry<PerpCache> | null;
-  funding: CacheEntry<FundingCache> | null;
-  cot: CacheEntry<CotCache> | null;
-  basis: CacheEntry<BasisCache> | null;
-} = { perp: null, funding: null, cot: null, basis: null };
+let generation = 0;
+let archive: Archive | null = null;
+let job: Promise<void> | null = null;
+let cotCache: CacheEntry<CotCache> | null = null;
+let basisCache: CacheEntry<BasisCache> | null = null;
 
 export function resetBtcPositioningCache(): void {
-  cache.perp = null;
-  cache.funding = null;
-  cache.cot = null;
-  cache.basis = null;
+  generation += 1;
+  archive = null;
+  job = null;
+  cotCache = null;
+  basisCache = null;
+  archiveFundingError = null;
+}
+
+export function waitForBtcPositioningBackfill(): Promise<void> {
+  return job ?? Promise.resolve();
 }
 
 export function unzipFirst(buf: Buffer): Buffer {
@@ -118,9 +131,7 @@ function resolveRegion(options: BuildBtcPositioningOptions): { region: string | 
   }
   const env = process.env.RENDER_REGION?.trim();
   if (env) return { region: env, source: "env" };
-  const yaml = options.renderYaml !== undefined
-    ? options.renderYaml
-    : readRenderYaml();
+  const yaml = options.renderYaml !== undefined ? options.renderYaml : readRenderYaml();
   const region = parseRenderRegion(yaml);
   return { region, source: region ? "render.yaml" : "fehlt" };
 }
@@ -147,22 +158,19 @@ async function getBuffer(fetchImpl: typeof fetch, url: string): Promise<{ status
   }
 }
 
-async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+  const workers = Array.from({ length: Math.min(limit, Math.max(items.length, 1)) }, async () => {
     while (cursor < items.length) {
       const index = cursor;
       cursor += 1;
-      out[index] = await fn(items[index]!, index);
+      out[index] = await fn(items[index]!);
     }
   });
+  if (items.length === 0) return out;
   await Promise.all(workers);
   return out;
-}
-
-function blank(source: string, error: string, gaps: string[] = []): SeriesInput {
-  return { points: [], gaps, source, error, shortBasis: false };
 }
 
 function httpReason(status: number, error: string | null, host: string): string {
@@ -171,91 +179,18 @@ function httpReason(status: number, error: string | null, host: string): string 
   return `HTTP ${status} von ${host}`;
 }
 
-async function loadFapiPerp(fetchImpl: typeof fetch): Promise<{ http: number; oiBtc: DatedNumber[]; oiUsd: DatedNumber[]; ls: DatedNumber[]; top: DatedNumber[] } | { http: number; failed: string }> {
-  const oiUrl = `${FAPI}/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=${BTC_POSITIONING_PARAMS.binanceLiveBasisDays}`;
-  const lsUrl = `${FAPI}/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1d&limit=${BTC_POSITIONING_PARAMS.binanceLiveBasisDays}`;
-  const topUrl = `${FAPI}/futures/data/topLongShortPositionRatio?symbol=BTCUSDT&period=1d&limit=${BTC_POSITIONING_PARAMS.binanceLiveBasisDays}`;
-  const [oi, ls, top] = await Promise.all([
-    getBuffer(fetchImpl, oiUrl),
-    getBuffer(fetchImpl, lsUrl),
-    getBuffer(fetchImpl, topUrl),
-  ]);
-  const http = [oi.status, ls.status, top.status].find(status => status === 451) ?? oi.status;
-  if (oi.status !== 200 || ls.status !== 200 || top.status !== 200) {
-    return { http, failed: [oi, ls, top].map(item => httpReason(item.status, item.error, "fapi.binance.com")).join("; ") };
-  }
-  let parsedOi: ReturnType<typeof parseFapiOi>;
-  let parsedLs: DatedNumber[];
-  let parsedTop: DatedNumber[];
-  try {
-    parsedOi = parseFapiOi(JSON.parse(oi.body.toString("utf8")));
-    parsedLs = parseFapiRatio(JSON.parse(ls.body.toString("utf8")));
-    parsedTop = parseFapiRatio(JSON.parse(top.body.toString("utf8")));
-  } catch {
-    return { http: oi.status, failed: "fapi.binance.com: Antwort ist kein JSON" };
-  }
-  return { http, oiBtc: parsedOi.oiBtc, oiUsd: parsedOi.oiUsd, ls: parsedLs, top: parsedTop };
+function blank(source: string, error: string, gaps: string[] = []): SeriesInput {
+  return { points: [], gaps, source, error, basisDays: null };
 }
 
-async function loadVisionMetrics(fetchImpl: typeof fetch, now: Date): Promise<{ points: ReturnType<typeof dailyLevelsFromSnapshots>; gaps: string[]; error: string | null }> {
-  const days = closedUtcDays(now, BTC_POSITIONING_PARAMS.binanceLiveBasisDays);
-  const rows = await mapPool(days, BTC_POSITIONING_PARAMS.fetchConcurrency, async day => {
-    const url = `${VISION}/daily/metrics/BTCUSDT/BTCUSDT-metrics-${day}.zip`;
-    const response = await getBuffer(fetchImpl, url);
-    return { day, response };
-  });
-  const gaps: string[] = [];
-  const snapshots = [];
-  const failures: string[] = [];
-  for (const row of rows) {
-    if (row.response.status === 404) {
-      gaps.push(row.day);
-      continue;
-    }
-    if (row.response.status !== 200) {
-      failures.push(`${row.day} ${httpReason(row.response.status, row.response.error, "data.binance.vision")}`);
-      gaps.push(row.day);
-      continue;
-    }
-    try {
-      snapshots.push(...parseMetricSnapshots(unzipFirst(row.response.body).toString("utf8")));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "ZIP";
-      failures.push(`${row.day} ${message}`);
-      gaps.push(row.day);
-    }
-  }
-  const points = dailyLevelsFromSnapshots(snapshots);
-  const any = points.oiBtc.length + points.lsAccounts.length + points.lsTop.length > 0;
-  if (!any) {
-    return { points, gaps, error: failures[0] ?? "data.binance.vision lieferte keine Metrics" };
-  }
-  return { points, gaps, error: null };
-}
-
-async function loadFapiFunding(fetchImpl: typeof fetch, now: Date): Promise<{ http: number; prints: FundingPrint[] } | { http: number; failed: string }> {
-  const start = now.getTime() - BTC_POSITIONING_PARAMS.fundingLookbackDays * 86_400_000;
-  const prints: FundingPrint[] = [];
-  let cursor = start;
-  let http = 0;
-  for (let page = 0; page < 8; page++) {
-    const url = `${FAPI}/fapi/v1/fundingRate?symbol=BTCUSDT&limit=1000&startTime=${cursor}`;
-    const response = await getBuffer(fetchImpl, url);
-    http = response.status;
-    if (response.status !== 200) return { http, failed: httpReason(response.status, response.error, "fapi.binance.com") };
-    let batch: FundingPrint[];
-    try {
-      batch = parseFapiFunding(JSON.parse(response.body.toString("utf8")));
-    } catch {
-      return { http, failed: "fapi.binance.com: Funding ist kein JSON" };
-    }
-    if (batch.length === 0) break;
-    prints.push(...batch);
-    const last = batch[batch.length - 1]!.timeMs;
-    if (batch.length < 1000 || last <= cursor) break;
-    cursor = last + 1;
-  }
-  return { http, prints };
+function metricDayFromCsv(text: string, day: string): MetricDay | null {
+  const daily = dailyLevelsFromSnapshots(parseMetricSnapshots(text));
+  const oiBtc = daily.oiBtc.find(point => point.date === day)?.value ?? null;
+  const oiUsd = daily.oiUsd.find(point => point.date === day)?.value ?? null;
+  const lsAccounts = daily.lsAccounts.find(point => point.date === day)?.value ?? null;
+  const lsTop = daily.lsTop.find(point => point.date === day)?.value ?? null;
+  if (oiBtc == null && oiUsd == null && lsAccounts == null && lsTop == null) return null;
+  return { oiBtc, oiUsd, lsAccounts, lsTop };
 }
 
 function monthsBeforeCurrent(now: Date, lookbackDays: number): string[] {
@@ -277,152 +212,287 @@ function monthsBeforeCurrent(now: Date, lookbackDays: number): string[] {
   return out;
 }
 
-async function loadVisionFunding(fetchImpl: typeof fetch, now: Date): Promise<{ prints: FundingPrint[]; gaps: string[]; error: string | null }> {
-  const months = monthsBeforeCurrent(now, BTC_POSITIONING_PARAMS.fundingLookbackDays);
+function currentMonthDays(now: Date): string[] {
   const today = now.toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 7)}-01`;
-  const dailies: string[] = [];
+  const out: string[] = [];
   for (let date = monthStart; date < today; date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) {
-    dailies.push(date);
+    out.push(date);
   }
-  const monthRows = await mapPool(months, BTC_POSITIONING_PARAMS.fetchConcurrency, async month => {
-    const url = `${VISION}/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${month}.zip`;
-    return { month, response: await getBuffer(fetchImpl, url) };
-  });
-  const dayRows = await mapPool(dailies, BTC_POSITIONING_PARAMS.fetchConcurrency, async day => {
-    const url = `${VISION}/daily/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${day}.zip`;
-    return { day, response: await getBuffer(fetchImpl, url) };
-  });
+  return out;
+}
+
+interface FetchStat {
+  bytes: number;
+  files: number;
+}
+
+async function loadFapiFunding(fetchImpl: typeof fetch, now: Date, stat: FetchStat): Promise<{ http: number; prints: FundingPrint[] } | { http: number; failed: string }> {
+  const start = now.getTime() - BTC_POSITIONING_PARAMS.fundingLookbackDays * 86_400_000;
   const prints: FundingPrint[] = [];
-  const gaps: string[] = [];
-  const failures: string[] = [];
-  for (const row of monthRows) {
-    if (row.response.status === 404) {
-      gaps.push(row.month);
-      continue;
-    }
-    if (row.response.status !== 200) {
-      failures.push(httpReason(row.response.status, row.response.error, "data.binance.vision"));
-      gaps.push(row.month);
-      continue;
-    }
+  let cursor = start;
+  let http = 0;
+  for (let page = 0; page < 8; page++) {
+    const url = `${FAPI}/fapi/v1/fundingRate?symbol=BTCUSDT&limit=1000&startTime=${cursor}`;
+    const response = await getBuffer(fetchImpl, url);
+    stat.files += 1;
+    stat.bytes += response.body.length;
+    http = response.status;
+    if (response.status !== 200) return { http, failed: httpReason(response.status, response.error, "fapi.binance.com") };
+    let batch: FundingPrint[];
     try {
-      prints.push(...parseFundingCsv(unzipFirst(row.response.body).toString("utf8")));
-    } catch (err: unknown) {
-      failures.push(err instanceof Error ? err.message : "ZIP");
-      gaps.push(row.month);
+      batch = parseFapiFunding(JSON.parse(response.body.toString("utf8")));
+    } catch {
+      return { http, failed: "fapi.binance.com: Funding ist kein JSON" };
     }
+    if (batch.length === 0) break;
+    prints.push(...batch);
+    const last = batch[batch.length - 1]!.timeMs;
+    if (batch.length < 1000 || last <= cursor) break;
+    cursor = last + 1;
   }
-  for (const row of dayRows) {
-    if (row.response.status === 404) {
-      gaps.push(row.day);
-      continue;
-    }
-    if (row.response.status !== 200) {
-      failures.push(httpReason(row.response.status, row.response.error, "data.binance.vision"));
-      gaps.push(row.day);
-      continue;
-    }
-    try {
-      prints.push(...parseFundingCsv(unzipFirst(row.response.body).toString("utf8")));
-    } catch (err: unknown) {
-      failures.push(err instanceof Error ? err.message : "ZIP");
-      gaps.push(row.day);
-    }
-  }
-  if (prints.length === 0) return { prints, gaps, error: failures[0] ?? "data.binance.vision lieferte kein Funding" };
-  return { prints, gaps, error: null };
+  return { http, prints };
 }
 
-async function loadPerp(fetchImpl: typeof fetch, now: Date, transport: "fapi" | "vision"): Promise<PerpCache> {
-  let fapiHttp: number | null = null;
-  let fapiFailed: string | null = null;
-  if (transport === "fapi") {
-    const fapi = await loadFapiPerp(fetchImpl);
-    fapiHttp = fapi.http;
-    if (!("failed" in fapi) && (fapi.oiBtc.length > 0 || fapi.ls.length > 0)) {
-      return {
-        fapiHttp,
-        transport: "fapi",
-        oiBtc: { points: fapi.oiBtc, gaps: [], source: BTC_POSITIONING_SOURCES.fapiOi, error: null, shortBasis: true },
-        oiUsd: { points: fapi.oiUsd, gaps: [], source: BTC_POSITIONING_SOURCES.fapiOi, error: null, shortBasis: true },
-        lsAccounts: { points: fapi.ls, gaps: [], source: BTC_POSITIONING_SOURCES.fapiLs, error: null, shortBasis: true },
-        lsTop: { points: fapi.top, gaps: [], source: BTC_POSITIONING_SOURCES.fapiTop, error: null, shortBasis: true },
-      };
-    }
-    fapiFailed = "failed" in fapi ? fapi.failed : "fapi.binance.com lieferte keine OI- oder Long/Short-Zeile";
-  }
-  const vision = await loadVisionMetrics(fetchImpl, now);
-  const reason = [fapiFailed, vision.error].filter(Boolean).join(". ") || null;
-  if (vision.error && vision.points.oiBtc.length === 0) {
-    const error = reason ?? vision.error;
-    return {
-      fapiHttp,
-      transport: "vision",
-      oiBtc: blank(BTC_POSITIONING_SOURCES.visionMetrics, error, vision.gaps),
-      oiUsd: blank(BTC_POSITIONING_SOURCES.visionMetrics, error, vision.gaps),
-      lsAccounts: blank(BTC_POSITIONING_SOURCES.visionMetrics, error, vision.gaps),
-      lsTop: blank(BTC_POSITIONING_SOURCES.visionMetrics, error, vision.gaps),
-    };
-  }
-  return {
-    fapiHttp,
-    transport: "vision",
-    oiBtc: { points: vision.points.oiBtc, gaps: vision.gaps, source: BTC_POSITIONING_SOURCES.visionMetrics, error: null, shortBasis: true },
-    oiUsd: { points: vision.points.oiUsd, gaps: vision.gaps, source: BTC_POSITIONING_SOURCES.visionMetrics, error: null, shortBasis: true },
-    lsAccounts: { points: vision.points.lsAccounts, gaps: vision.gaps, source: BTC_POSITIONING_SOURCES.visionMetrics, error: null, shortBasis: true },
-    lsTop: { points: vision.points.lsTop, gaps: vision.gaps, source: BTC_POSITIONING_SOURCES.visionMetrics, error: null, shortBasis: true },
-  };
-}
-
-async function loadFunding(fetchImpl: typeof fetch, now: Date, transport: "fapi" | "vision", fapiAlreadyFailed: boolean): Promise<FundingCache> {
-  let fapiHttp: number | null = fapiAlreadyFailed ? 451 : null;
-  let fapiFailed: string | null = fapiAlreadyFailed ? "HTTP 451 von fapi.binance.com" : null;
-  if (transport === "fapi" && !fapiAlreadyFailed) {
-    const fapi = await loadFapiFunding(fetchImpl, now);
-    fapiHttp = fapi.http;
-    if (!("failed" in fapi) && fapi.prints.length > 0) {
-      return {
-        fapiHttp,
-        funding: {
-          points: fundingAnnualized(fapi.prints),
-          gaps: [],
-          source: BTC_POSITIONING_SOURCES.fapiFunding,
-          error: null,
-          shortBasis: false,
-        },
-      };
-    }
-    fapiFailed = "failed" in fapi ? fapi.failed : "fapi.binance.com lieferte kein Funding";
-  }
-  const vision = await loadVisionFunding(fetchImpl, now);
-  if (vision.error) {
-    const error = [fapiFailed, vision.error].filter(Boolean).join(". ");
-    return { fapiHttp, funding: blank(BTC_POSITIONING_SOURCES.visionFunding, error, vision.gaps) };
-  }
-  return {
-    fapiHttp,
-    funding: {
-      points: fundingAnnualized(vision.prints),
-      gaps: vision.gaps,
-      source: BTC_POSITIONING_SOURCES.visionFunding,
-      error: null,
-      shortBasis: false,
-    },
-  };
-}
-
-async function loadCot(fetchImpl: typeof fetch): Promise<CotCache> {
-  const response = await getBuffer(fetchImpl, CFTC);
+async function readMetricDay(fetchImpl: typeof fetch, day: string, stat: FetchStat): Promise<{ day: string; value: MetricDay | null; failure: string | null }> {
+  const url = `${VISION}/daily/metrics/BTCUSDT/BTCUSDT-metrics-${day}.zip`;
+  const response = await getBuffer(fetchImpl, url);
+  stat.files += 1;
+  stat.bytes += response.body.length;
+  if (response.status === 404) return { day, value: null, failure: null };
   if (response.status !== 200) {
-    return { rows: null, error: httpReason(response.status, response.error, "publicreporting.cftc.gov") };
+    return { day, value: null, failure: `${day} ${httpReason(response.status, response.error, "data.binance.vision")}` };
   }
   try {
-    const rows = parseCftcRows(JSON.parse(response.body.toString("utf8")));
-    return { rows, error: null };
-  } catch {
-    return { rows: null, error: "CFTC-Antwort ist kein JSON" };
+    return { day, value: metricDayFromCsv(unzipFirst(response.body).toString("utf8"), day), failure: null };
+  } catch (err: unknown) {
+    return { day, value: null, failure: `${day} ${err instanceof Error ? err.message : "ZIP"}` };
   }
+}
+
+async function readFundingDays(fetchImpl: typeof fetch, url: string, stat: FetchStat): Promise<{ values: DatedNumber[]; failure: string | null; missing: boolean }> {
+  const response = await getBuffer(fetchImpl, url);
+  stat.files += 1;
+  stat.bytes += response.body.length;
+  if (response.status === 404) return { values: [], failure: null, missing: true };
+  if (response.status !== 200) return { values: [], failure: httpReason(response.status, response.error, "data.binance.vision"), missing: false };
+  try {
+    return { values: fundingAnnualized(parseFundingCsv(unzipFirst(response.body).toString("utf8"))), failure: null, missing: false };
+  } catch (err: unknown) {
+    return { values: [], failure: err instanceof Error ? err.message : "ZIP", missing: false };
+  }
+}
+
+function storeFunding(target: Map<string, number | null>, values: readonly DatedNumber[]): void {
+  for (const point of values) {
+    if (!target.has(point.date)) target.set(point.date, point.value);
+  }
+}
+
+function seriesFromMap(source: string, rows: ReadonlyMap<string, number | null>, error: string | null): SeriesInput {
+  const points: DatedNumber[] = [];
+  const gaps: string[] = [];
+  for (const date of Array.from(rows.keys()).sort()) {
+    const value = rows.get(date);
+    if (value == null) gaps.push(date);
+    else points.push({ date, value });
+  }
+  return { points, gaps, source, error, basisDays: points.length > 0 ? points.length : null };
+}
+
+function metricSeries(archive: Archive, pick: (day: MetricDay) => number | null, source: string): SeriesInput {
+  const rows = new Map<string, number | null>();
+  for (const date of Array.from(archive.metrics.keys())) {
+    const day = archive.metrics.get(date);
+    rows.set(date, day == null ? null : pick(day));
+  }
+  return seriesFromMap(source, rows, archive.error);
+}
+
+async function fillMetrics(fetchImpl: typeof fetch, days: readonly string[], target: Map<string, MetricDay | null>, stat: FetchStat): Promise<string | null> {
+  const failures: string[] = [];
+  const rows = await mapPool(days, BTC_POSITIONING_PARAMS.fetchConcurrency, day => readMetricDay(fetchImpl, day, stat));
+  for (const row of rows) {
+    target.set(row.day, row.value);
+    if (row.failure) failures.push(row.failure);
+  }
+  return failures[0] ?? null;
+}
+
+async function fillVisionFunding(fetchImpl: typeof fetch, now: Date, target: Map<string, number | null>, monthsDone: Set<string>, stat: FetchStat): Promise<string | null> {
+  const months = monthsBeforeCurrent(now, BTC_POSITIONING_PARAMS.fundingLookbackDays).filter(month => !monthsDone.has(month));
+  const dailies = currentMonthDays(now).filter(day => !target.has(day));
+  const failures: string[] = [];
+  const monthRows = await mapPool(months, BTC_POSITIONING_PARAMS.fetchConcurrency, async month => {
+    const url = `${VISION}/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${month}.zip`;
+    const read = await readFundingDays(fetchImpl, url, stat);
+    return { month, read };
+  });
+  for (const row of monthRows) {
+    monthsDone.add(row.month);
+    if (row.read.failure) failures.push(row.read.failure);
+    storeFunding(target, row.read.values);
+    if (row.read.missing) {
+      for (const day of closedUtcDays(now, BTC_POSITIONING_PARAMS.fundingLookbackDays)) {
+        if (day.startsWith(row.month) && !target.has(day)) target.set(day, null);
+      }
+    }
+  }
+  const dayRows = await mapPool(dailies, BTC_POSITIONING_PARAMS.fetchConcurrency, async day => {
+    const url = `${VISION}/daily/fundingRate/BTCUSDT/BTCUSDT-fundingRate-${day}.zip`;
+    const read = await readFundingDays(fetchImpl, url, stat);
+    return { day, read };
+  });
+  for (const row of dayRows) {
+    if (row.read.failure) failures.push(row.read.failure);
+    if (row.read.values.length > 0) storeFunding(target, row.read.values);
+    else target.set(row.day, null);
+  }
+  return failures[0] ?? null;
+}
+
+function hasMetric(archive: Archive): boolean {
+  for (const day of Array.from(archive.metrics.values())) {
+    if (day && (day.oiBtc != null || day.lsAccounts != null || day.lsTop != null)) return true;
+  }
+  return false;
+}
+
+function hasFunding(archive: Archive): boolean {
+  for (const value of Array.from(archive.funding.values())) {
+    if (value != null) return true;
+  }
+  return false;
+}
+
+async function runBackfill(fetchImpl: typeof fetch, now: Date, transport: "fapi" | "vision", gen: number): Promise<void> {
+  const started = Date.now();
+  const stat: FetchStat = { bytes: 0, files: 0 };
+  const metrics = new Map<string, MetricDay | null>();
+  const funding = new Map<string, number | null>();
+  const fundingMonths = new Set<string>();
+  const days = closedUtcDays(now, metricsLookbackDays());
+  const metricFailure = await fillMetrics(fetchImpl, days, metrics, stat);
+  let fapiHttp: number | null = null;
+  let fapiFailed: string | null = null;
+  let fundingVia: "fapi" | "vision" = "vision";
+  if (transport === "fapi") {
+    const fapi = await loadFapiFunding(fetchImpl, now, stat);
+    fapiHttp = fapi.http;
+    if (!("failed" in fapi) && fapi.prints.length > 0) {
+      storeFunding(funding, fundingAnnualized(fapi.prints));
+      fundingVia = "fapi";
+    } else {
+      fapiFailed = "failed" in fapi ? fapi.failed : "fapi.binance.com lieferte kein Funding";
+    }
+  }
+  let fundingFailure: string | null = null;
+  if (fundingVia === "vision") {
+    fundingFailure = await fillVisionFunding(fetchImpl, now, funding, fundingMonths, stat);
+  }
+  if (gen !== generation) return;
+  const metricError = hasMetric({ metrics } as Archive) ? null : (metricFailure ?? "data.binance.vision lieferte keine Metrics");
+  const fundingError = hasFunding({ funding } as Archive)
+    ? null
+    : [fapiFailed, fundingFailure ?? "data.binance.vision lieferte kein Funding"].filter(Boolean).join(". ");
+  archive = {
+    metrics,
+    funding,
+    fundingMonths,
+    fundingVia,
+    bytes: stat.bytes,
+    files: stat.files,
+    durationMs: Date.now() - started,
+    error: metricError,
+    fapiHttp,
+    transport: fundingVia === "fapi" ? "fapi" : "vision",
+    finishedAt: now.getTime(),
+  };
+  archiveFundingError = fundingError;
+}
+
+let archiveFundingError: string | null = null;
+
+async function extendArchive(fetchImpl: typeof fetch, now: Date): Promise<void> {
+  if (!archive || archive.error) return;
+  const stat: FetchStat = { bytes: 0, files: 0 };
+  const wanted = closedUtcDays(now, metricsLookbackDays());
+  const missing = wanted.filter(day => !archive!.metrics.has(day));
+  if (missing.length > 0 && missing.length <= BTC_POSITIONING_PARAMS.incrementalAwaitDays) {
+    await fillMetrics(fetchImpl, missing, archive.metrics, stat);
+  } else if (missing.length > BTC_POSITIONING_PARAMS.incrementalAwaitDays && !job) {
+    const gen = generation;
+    const pending = fillMetrics(fetchImpl, missing, archive.metrics, stat).then(() => {
+      if (gen === generation && archive) {
+        archive.bytes += stat.bytes;
+        archive.files += stat.files;
+      }
+    });
+    job = pending.finally(() => {
+      if (job === pending) job = null;
+    });
+    return;
+  }
+  for (const day of Array.from(archive.metrics.keys())) {
+    if (!wanted.includes(day)) archive.metrics.delete(day);
+  }
+  if (archive.fundingVia === "vision") {
+    await fillVisionFunding(fetchImpl, now, archive.funding, archive.fundingMonths, stat);
+    const fundingWindow = new Set(closedUtcDays(now, BTC_POSITIONING_PARAMS.fundingLookbackDays));
+    for (const day of Array.from(archive.funding.keys())) {
+      if (!fundingWindow.has(day)) archive.funding.delete(day);
+    }
+  }
+  archive.bytes += stat.bytes;
+  archive.files += stat.files;
+}
+
+function archiveResponse(now: Date, metaBase: Omit<BtcPositioningMeta, "backfill" | "fapiHttp" | "binanceTransport">, cot: CotCache, basis: BasisCache): BtcPositioningResponse {
+  if (!archive) return backfillingBtcPositioning({ ...metaBase, fapiHttp: null, binanceTransport: "vision", backfill: { durationMs: null, bytes: null, files: null } }, now.toISOString());
+  const backfill = { durationMs: archive.durationMs, bytes: archive.bytes, files: archive.files };
+  const meta: BtcPositioningMeta = {
+    ...metaBase,
+    binanceTransport: archive.transport,
+    fapiHttp: archive.fapiHttp,
+    backfill,
+  };
+  const fundingError = hasFunding(archive) ? null : archiveFundingError;
+  return assembleBtcPositioning({
+    now,
+    fetchedAt: now.toISOString(),
+    meta,
+    oiBtc: metricSeries(archive, day => day.oiBtc, BTC_POSITIONING_SOURCES.visionMetrics),
+    oiUsd: metricSeries(archive, day => day.oiUsd, BTC_POSITIONING_SOURCES.visionMetrics),
+    lsAccounts: metricSeries(archive, day => day.lsAccounts, BTC_POSITIONING_SOURCES.visionMetrics),
+    lsTop: metricSeries(archive, day => day.lsTop, BTC_POSITIONING_SOURCES.visionMetrics),
+    funding: seriesFromMap(
+      archive.fundingVia === "fapi" ? BTC_POSITIONING_SOURCES.fapiFunding : BTC_POSITIONING_SOURCES.visionFunding,
+      archive.funding,
+      fundingError,
+    ),
+    futures: basis.futures,
+    futuresError: basis.error,
+    spot: basis.spot,
+    cotRows: cot.rows,
+    cotError: cot.error,
+  });
+}
+
+async function loadCot(fetchImpl: typeof fetch, nowMs: number): Promise<CotCache> {
+  const hit = fresh(cotCache, BTC_POSITIONING_CACHE_MS.cot, nowMs);
+  if (hit) return hit;
+  const response = await getBuffer(fetchImpl, CFTC);
+  let data: CotCache;
+  if (response.status !== 200) data = { rows: null, error: httpReason(response.status, response.error, "publicreporting.cftc.gov") };
+  else {
+    try {
+      data = { rows: parseCftcRows(JSON.parse(response.body.toString("utf8"))), error: null };
+    } catch {
+      data = { rows: null, error: "CFTC-Antwort ist kein JSON" };
+    }
+  }
+  if (data.error == null) cotCache = { at: nowMs, data };
+  return data;
 }
 
 function yahooUrl(symbol: string, now: Date): string {
@@ -432,76 +502,65 @@ function yahooUrl(symbol: string, now: Date): string {
 }
 
 async function loadBasis(fetchImpl: typeof fetch, now: Date): Promise<BasisCache> {
+  const hit = fresh(basisCache, BTC_POSITIONING_CACHE_MS.basis, now.getTime());
+  if (hit) return hit;
   const [futures, spot] = await Promise.all([
     getBuffer(fetchImpl, yahooUrl("BTC=F", now)),
     getBuffer(fetchImpl, yahooUrl("BTC-USD", now)),
   ]);
-  if (futures.status !== 200) {
-    return { futures: [], spot: [], error: httpReason(futures.status, futures.error, "query1.finance.yahoo.com BTC=F") };
+  let data: BasisCache;
+  if (futures.status !== 200) data = { futures: [], spot: [], error: httpReason(futures.status, futures.error, "query1.finance.yahoo.com BTC=F") };
+  else if (spot.status !== 200) data = { futures: [], spot: [], error: httpReason(spot.status, spot.error, "query1.finance.yahoo.com BTC-USD") };
+  else {
+    try {
+      const futureBars = parseYahooChart(JSON.parse(futures.body.toString("utf8")));
+      const spotBars = parseYahooChart(JSON.parse(spot.body.toString("utf8")));
+      if (futureBars.error && futureBars.bars.length === 0) data = { futures: [], spot: [], error: futureBars.error };
+      else if (spotBars.error && spotBars.bars.length === 0) data = { futures: [], spot: [], error: spotBars.error };
+      else data = {
+        futures: futureBars.bars.map(bar => ({ date: bar.date, value: bar.close })),
+        spot: spotBars.bars.map(bar => ({ date: bar.date, value: bar.close })),
+        error: null,
+      };
+    } catch {
+      data = { futures: [], spot: [], error: "Yahoo-Antwort ist kein JSON" };
+    }
   }
-  if (spot.status !== 200) {
-    return { futures: [], spot: [], error: httpReason(spot.status, spot.error, "query1.finance.yahoo.com BTC-USD") };
-  }
-  let futureBars: ReturnType<typeof parseYahooChart>;
-  let spotBars: ReturnType<typeof parseYahooChart>;
-  try {
-    futureBars = parseYahooChart(JSON.parse(futures.body.toString("utf8")));
-    spotBars = parseYahooChart(JSON.parse(spot.body.toString("utf8")));
-  } catch {
-    return { futures: [], spot: [], error: "Yahoo-Antwort ist kein JSON" };
-  }
-  if (futureBars.error && futureBars.bars.length === 0) return { futures: [], spot: [], error: futureBars.error };
-  if (spotBars.error && spotBars.bars.length === 0) return { futures: [], spot: [], error: spotBars.error };
-  return {
-    futures: futureBars.bars.map(bar => ({ date: bar.date, value: bar.close })),
-    spot: spotBars.bars.map(bar => ({ date: bar.date, value: bar.close })),
-    error: null,
-  };
+  if (data.error == null) basisCache = { at: now.getTime(), data };
+  return data;
 }
 
 export async function buildBtcPositioningResponse(options: BuildBtcPositioningOptions = {}): Promise<BtcPositioningResponse> {
   const now = options.now ?? new Date();
-  const clock = now.getTime();
   const fetchImpl = options.fetchImpl ?? fetch;
   const region = resolveRegion(options);
   const decision = binanceTransportForRegion(region.region);
-  const perpHit = fresh(cache.perp, BTC_POSITIONING_CACHE_MS.perp, clock);
-  const fundingHit = fresh(cache.funding, BTC_POSITIONING_CACHE_MS.funding, clock);
-  const cotHit = fresh(cache.cot, BTC_POSITIONING_CACHE_MS.cot, clock);
-  const basisHit = fresh(cache.basis, BTC_POSITIONING_CACHE_MS.basis, clock);
-
-  const perp = perpHit ?? await loadPerp(fetchImpl, now, decision.transport);
-  if (!perpHit && perp.oiBtc.error == null) cache.perp = { at: clock, data: perp };
-
-  const funding = fundingHit ?? await loadFunding(fetchImpl, now, decision.transport, perp.fapiHttp === 451);
-  if (!fundingHit && funding.funding.error == null) cache.funding = { at: clock, data: funding };
-
-  const cot = cotHit ?? await loadCot(fetchImpl);
-  if (!cotHit && cot.error == null) cache.cot = { at: clock, data: cot };
-
-  const basis = basisHit ?? await loadBasis(fetchImpl, now);
-  if (!basisHit && basis.error == null) cache.basis = { at: clock, data: basis };
-
-  const fapiHttp = perp.fapiHttp ?? funding.fapiHttp;
-  return assembleBtcPositioning({
-    now,
-    fetchedAt: now.toISOString(),
-    meta: {
-      renderRegion: region.region,
-      renderRegionSource: region.source,
-      binanceTransport: perp.transport,
-      binanceReason: decision.reason,
-      fapiHttp,
-    },
-    oiBtc: perp.oiBtc,
-    oiUsd: perp.oiUsd,
-    lsAccounts: perp.lsAccounts,
-    lsTop: perp.lsTop,
-    funding: funding.funding,
-    futures: basis.futures,
-    futuresError: basis.error,
-    spot: basis.spot,
-    cotRows: cot.rows,
-    cotError: cot.error,
-  });
+  const metaBase = {
+    renderRegion: region.region,
+    renderRegionSource: region.source,
+    binanceReason: decision.reason,
+  };
+  if (!archive) {
+    if (!job) {
+      const gen = generation;
+      const pending = runBackfill(fetchImpl, now, decision.transport, gen).finally(() => {
+        if (job === pending) job = null;
+      });
+      job = pending;
+    }
+    return backfillingBtcPositioning({
+      ...metaBase,
+      binanceTransport: decision.transport,
+      fapiHttp: null,
+      backfill: { durationMs: null, bytes: null, files: null },
+    }, now.toISOString());
+  }
+  if (archive.error && now.getTime() - archive.finishedAt >= BTC_POSITIONING_CACHE_MS.perp) {
+    archive = null;
+    return buildBtcPositioningResponse(options);
+  }
+  await extendArchive(fetchImpl, now);
+  const cot = await loadCot(fetchImpl, now.getTime());
+  const basis = await loadBasis(fetchImpl, now);
+  return archiveResponse(now, metaBase, cot, basis);
 }

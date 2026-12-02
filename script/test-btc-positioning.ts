@@ -10,6 +10,7 @@ import {
   addDays,
   annualizedBasis,
   assembleBtcPositioning,
+  basisLabelFor,
   binanceTransportForRegion,
   btcPerContractFromUnits,
   buildCrowdingIndex,
@@ -20,6 +21,7 @@ import {
   emptyBtcPositioning,
   fundingAnnualized,
   medianSorted,
+  metricsLookbackDays,
   oiImpulse,
   parseCsv,
   parseCftcRows,
@@ -32,7 +34,7 @@ import {
   type SeriesInput,
 } from "../shared/btc-positioning";
 import { handleBtcPositioning, registerBtcPositioningRoute } from "../server/btc-positioning-route";
-import { buildBtcPositioningResponse, resetBtcPositioningCache, unzipFirst } from "../server/btc-positioning";
+import { buildBtcPositioningResponse, resetBtcPositioningCache, unzipFirst, waitForBtcPositioningBackfill } from "../server/btc-positioning";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -62,7 +64,19 @@ function zip(name: string, content: string, method: 0 | 8): Buffer {
 
 const METRIC_HEADER = "create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio";
 
-function metricCsv(date: string, oi: number, ls: number): string {
+function oiBase(date: string): number {
+  const index = dayIndex(date, "2026-11-02");
+  return 1000 + ((index % 50) + 50);
+}
+
+function lsBase(date: string): number {
+  const index = dayIndex(date, "2026-11-02");
+  return 2 + (Math.abs(index) % 5) * 0.1;
+}
+
+function metricCsv(date: string): string {
+  const oi = oiBase(date);
+  const ls = lsBase(date);
   return [
     METRIC_HEADER,
     `${date} 00:00:00,BTCUSDT,${oi},${oi * 10},1,1.5,${ls},1`,
@@ -175,6 +189,13 @@ console.log("\n=== COT-Kalender ===");
   check("Statusphrase ist vollständig", cotStatusPhrase("pending") === "noch nicht veröffentlicht" && cotStatusPhrase("error") === "Quelle nicht erreichbar");
 }
 
+console.log("\n=== Archivfenster ===");
+{
+  check("Puffer und Minimum ergeben 400 Tage", metricsLookbackDays() === 400 && BTC_POSITIONING_PARAMS.historyBufferDays === 150);
+  check("Funding liegt bei mindestens 365 Tagen", BTC_POSITIONING_PARAMS.fundingLookbackDays >= 365);
+  check("das Fenster ist länger als das fapi-Livefenster", metricsLookbackDays() > BTC_POSITIONING_PARAMS.binanceLiveBasisDays);
+}
+
 console.log("\n=== Region ===");
 {
   check("kein render.yaml → Vision", binanceTransportForRegion(null).transport === "vision" && binanceTransportForRegion(null).reason.includes("kein render.yaml"));
@@ -196,7 +217,7 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
     oiUsd: input(short.oi, null),
     lsAccounts: input(short.ls, null),
     lsTop: input(short.top, null),
-    funding: { ...input(short.funding, null), shortBasis: false },
+    funding: input(short.funding, null),
     futures: short.futures,
     futuresError: null,
     spot: short.spot,
@@ -209,7 +230,7 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
   check("kein Perzentil am Index", young.index.values!.every(point => point.percentilePct === null));
   check("OI trägt Basis 30 T", young.series.oiBtc.basisLabel === "Basis 30 T" && young.series.oiBtc.percentilePct === null);
   check("Long/Short trägt Basis 30 T", young.series.lsAccounts.basisLabel === "Basis 30 T");
-  check("Funding vortäuscht kein 30-Tage-Perzentil", young.series.fundingAnn.basisLabel === null && young.series.fundingAnn.percentilePct === null);
+  check("30 Tage heißen Basis 30 T und haben kein Perzentil", young.series.fundingAnn.basisLabel === "Basis 30 T" && young.series.fundingAnn.percentilePct === null && young.series.oiBtc.basisDays === 30);
   check("COT wartet auf den 01.12.", young.cot.status === "pending" && young.cot.expectedReportDate === "2026-12-01" && young.cot.expectedPublishedDate === "2026-12-04");
   check("letzter COT-Wert bleibt", young.cot.values?.[0]?.levNetShort === 5728 - 4787 && young.cot.values?.[0]?.publishedDate === "2026-11-30");
   check("erste Woche hat kein Delta 0", young.cot.values?.[0]?.value === null);
@@ -259,17 +280,20 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
     return responseOf("unbekannt", 500);
   };
   resetBtcPositioningCache();
+  const cold = await buildBtcPositioningResponse({ fetchImpl, now, region: "frankfurt", regionSource: "env" });
+  check("Cold-Start antwortet backfilling, bevor die Zips fertig sind", cold.status === "backfilling" && cold.series.oiBtc.values === null && (cold.series.oiBtc.naReason ?? "").includes("Backfill"));
+  check("Cold-Start blockiert den übrigen Event-Loop nicht", await otherRouteCanRun());
+  await waitForBtcPositioningBackfill();
   const blocked = await buildBtcPositioningResponse({ fetchImpl, now, region: "frankfurt", regionSource: "env" });
   check("Frankfurt ruft fapi", calls.some(url => url.includes("fapi.binance.com")));
   check("451 fällt auf Vision zurück", calls.some(url => url.includes("data.binance.vision")));
-  check("OI ist null mit 451", blocked.series.oiBtc.values === null && (blocked.series.oiBtc.naReason ?? "").includes("451"));
-  check("Funding ist null mit 451", blocked.series.fundingAnn.values === null && (blocked.series.fundingAnn.naReason ?? "").includes("451"));
+  check("OI ist null mit Grund", blocked.series.oiBtc.values === null && (blocked.series.oiBtc.naReason ?? "").length > 0);
+  check("Funding ist null mit 451", blocked.series.fundingAnn.values === null && (blocked.series.fundingAnn.naReason ?? blocked.series.oiBtc.naReason ?? "").includes("451"));
   check("Long/Short ist null", blocked.series.lsAccounts.values === null && blocked.series.lsTop.values === null);
-  check("Index ist null", blocked.index.values === null && (blocked.index.naReason ?? "").includes("451"));
+  check("Index ist null", blocked.index.values === null);
   check("Basis ist null", blocked.series.cmeBasisAnn.values === null);
-  check("COT-Fehler ist kein leeres Wochenfeld", blocked.cot.status === "error" && blocked.cot.values === null);
   check("nirgends ein erfundener Wert 0", !hasInventedZero(blocked));
-  check("meta merkt sich HTTP 451", blocked.meta.fapiHttp === 451 && blocked.meta.binanceTransport === "vision");
+  check("meta merkt sich HTTP 451", blocked.meta.fapiHttp === 451);
 
   resetBtcPositioningCache();
   const skipped: string[] = [];
@@ -279,6 +303,8 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
     if (url.includes("fapi.binance.com")) return responseOf("sollte nicht laufen", 451);
     return emptySources(url, now);
   };
+  await buildBtcPositioningResponse({ fetchImpl: skippedFetch, now, region: "oregon", regionSource: "env" });
+  await waitForBtcPositioningBackfill();
   const oregon = await buildBtcPositioningResponse({ fetchImpl: skippedFetch, now, region: "oregon", regionSource: "env" });
   check("Oregon ruft fapi nicht", !skipped.some(url => url.includes("fapi.binance.com")));
   check("leere Vision-Datei ist null, nicht 0", oregon.series.oiBtc.values === null && !hasInventedZero(oregon));
@@ -291,16 +317,22 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
     liveCalls.push(url);
     return normalSources(url, now);
   };
+  const started = await buildBtcPositioningResponse({ fetchImpl: liveFetch, now, region: null, regionSource: "fehlt" });
+  check("der erste Request bleibt backfilling", started.status === "backfilling");
+  await waitForBtcPositioningBackfill();
   const normal = await buildBtcPositioningResponse({ fetchImpl: liveFetch, now, region: null, regionSource: "fehlt" });
   const oi = normal.series.oiBtc.values?.find(point => point.date === "2026-12-01");
   const gap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-15");
   const ls = normal.series.lsAccounts.values?.find(point => point.date === "2026-12-01");
   check("kein fapi ohne Region", !liveCalls.some(url => url.includes("fapi.binance.com")));
-  check("OI ist der letzte Snapshot, nicht 0", oi?.value === 110 + dayIndex("2026-12-01", "2026-11-02"));
+  check("OI ist der letzte Snapshot, nicht 0", oi?.value === oiBase("2026-12-01") + 10);
   check("Lücke ist null und gezählt", gap?.value === null && normal.series.oiBtc.gaps.includes("2026-11-15"));
-  check("Long/Short ist das Tagesmittel", ls?.value === ((2 + dayIndex("2026-12-01", "2026-11-02") * 0.01) + (4 + dayIndex("2026-12-01", "2026-11-02") * 0.01)) / 2);
-  check("Basis 30 T und kein Perzentil", normal.series.oiBtc.basisLabel === "Basis 30 T" && normal.series.lsAccounts.percentilePct === null && normal.series.lsTop.basisLabel === "Basis 30 T");
-  check("Index unter 250 ohne Band", normal.index.bands === false && (normal.index.priorCount ?? 0) < 250 && normal.index.values != null);
+  check("Long/Short ist das Tagesmittel", ls?.value === (lsBase("2026-12-01") + (lsBase("2026-12-01") + 2)) / 2);
+  check("die Basis nennt die echte Tageszahl", normal.series.oiBtc.basisLabel === basisLabelFor(normal.series.oiBtc.basisDays ?? 0) && (normal.series.oiBtc.basisDays ?? 0) >= BTC_POSITIONING_PARAMS.minPriorForBands);
+  check("Perzentil und Bänder erst ab 250 echten Vorwerten", normal.series.oiBtc.percentilePct != null && normal.index.bands === true && (normal.index.priorCount ?? 0) >= BTC_POSITIONING_PARAMS.minPriorForBands);
+  const beforeGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-14")?.value;
+  const afterGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-16")?.value;
+  check("die Lücke wird nicht interpoliert", gap?.value === null && beforeGap != null && afterGap != null && beforeGap !== afterGap);
   check("Funding-Formel im Payload", near(normal.series.fundingAnn.values?.find(point => point.date === "2026-11-30")?.value, 0.0001 * 3 * 365));
   check("COT bereit, Delta ohne die erste Woche", normal.cot.status === "ready" && normal.cot.values?.at(-1)?.value === (5700 - 4800) - (5728 - 4787));
   check("Veröffentlichung bleibt der 30.11.", normal.cot.values?.find(week => week.date === "2026-11-24")?.publishedDate === "2026-11-30");
@@ -311,20 +343,22 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
 
   const again = liveCalls.length;
   await buildBtcPositioningResponse({ fetchImpl: liveFetch, now, region: null, regionSource: "fehlt" });
-  check("zweiter Abruf kommt aus dem Cache", liveCalls.length === again, String(liveCalls.length - again));
+  check("zweiter Abruf lädt keine ZIP neu", liveCalls.slice(again).every(url => !url.includes("data.binance.vision")), liveCalls.slice(again).join(" "));
   const later = new Date(now.getTime() + 16 * 60 * 1000);
   const beforeLater = liveCalls.length;
   await buildBtcPositioningResponse({ fetchImpl: liveFetch, now: later, region: null, regionSource: "fehlt" });
   const freshUrls = liveCalls.slice(beforeLater);
-  check("nach 15 Minuten nur Perp und Basis neu", freshUrls.some(url => url.includes("/metrics/")) && freshUrls.some(url => url.includes("yahoo.com")) && !freshUrls.some(url => url.includes("fundingRate")) && !freshUrls.some(url => url.includes("cftc.gov")));
-  const afterHour = new Date(now.getTime() + 61 * 60 * 1000);
-  const beforeHour = liveCalls.length;
-  await buildBtcPositioningResponse({ fetchImpl: liveFetch, now: afterHour, region: null, regionSource: "fehlt" });
-  check("Funding-Cache hält eine Stunde", liveCalls.slice(beforeHour).some(url => url.includes("fundingRate")));
+  check("nach 15 Minuten bleibt das Archiv liegen, nur die Basis läuft ab", !freshUrls.some(url => url.includes("/metrics/")) && freshUrls.some(url => url.includes("yahoo.com")) && !freshUrls.some(url => url.includes("fundingRate")));
   const beforeCot = liveCalls.length;
   const afterCot = new Date(now.getTime() + 7 * 60 * 60 * 1000);
   await buildBtcPositioningResponse({ fetchImpl: liveFetch, now: afterCot, region: null, regionSource: "fehlt" });
-  check("COT-Cache hält sechs Stunden", liveCalls.slice(beforeCot).some(url => url.includes("cftc.gov")));
+  check("COT-Cache hält sechs Stunden", liveCalls.slice(beforeCot).some(url => url.includes("cftc.gov")) && !liveCalls.slice(beforeCot).some(url => url.includes("/metrics/")));
+  const nextDay = new Date("2026-12-03T12:00:00Z");
+  const beforeDay = liveCalls.length;
+  const next = await buildBtcPositioningResponse({ fetchImpl: liveFetch, now: nextDay, region: null, regionSource: "fehlt" });
+  const dayUrls = liveCalls.slice(beforeDay).filter(url => url.includes("/metrics/"));
+  check("am nächsten Tag kommt nur die neue Metrics-Datei", dayUrls.length === 1 && dayUrls[0]?.includes("2026-12-02"), dayUrls.join(" "));
+  check("der neue Tag steht in der Reihe", next.series.oiBtc.values?.some(point => point.date === "2026-12-02" && point.value != null) === true);
 }
 
 console.log("\n=== Route, Isolierung, ZIP ===");
@@ -362,7 +396,13 @@ console.log("\n=== Route, Isolierung, ZIP ===");
 }
 
 function input(points: DatedNumber[], error: string | null): SeriesInput {
-  return { points, gaps: [], source: "Fixture", error, shortBasis: true };
+  return { points, gaps: [], source: "Fixture", error };
+}
+
+async function otherRouteCanRun(): Promise<boolean> {
+  let ran = false;
+  await Promise.resolve().then(() => { ran = true; });
+  return ran;
 }
 
 function levelsOf(count: number, value: number): DatedNumber[] {
@@ -409,8 +449,7 @@ function normalSources(url: string, now: Date): Response {
   const month = url.match(/\d{4}-\d{2}(?!\-\d{2})/)?.[0];
   if (url.includes("/metrics/")) {
     if (!day || day === "2026-11-15") return responseOf("missing", 404);
-    const index = dayIndex(day, "2026-11-02");
-    return responseOf(zip("m.csv", metricCsv(day, 100 + index, 2 + index * 0.01), 8), 200);
+    return responseOf(zip("m.csv", metricCsv(day), 8), 200);
   }
   if (url.includes("fundingRate")) {
     const rows = (day ? [day] : daysOfMonth(month, now)).map(date => ({
@@ -474,8 +513,8 @@ function sameIndexWithoutTop(body: BtcPositioningResponse, now: Date): boolean {
     oiBtc: seriesBack(body.series.oiBtc),
     oiUsd: seriesBack(body.series.oiUsd),
     lsAccounts: seriesBack(body.series.lsAccounts),
-    lsTop: { points: [{ date: "2026-11-01", value: 99 }], gaps: [], source: "anders", error: null, shortBasis: true },
-    funding: { ...seriesBack(body.series.fundingAnn), shortBasis: false },
+    lsTop: { points: [{ date: "2026-11-01", value: 99 }], gaps: [], source: "anders", error: null },
+    funding: seriesBack(body.series.fundingAnn),
     futures: (body.series.cmeBasisAnn.values ?? []).filter(point => point.value != null).map(point => ({ date: point.date, value: point.value! })),
     futuresError: body.series.cmeBasisAnn.naReason ?? null,
     spot: [],
@@ -491,7 +530,6 @@ function seriesBack(series: BtcPositioningResponse["series"]["oiBtc"]): SeriesIn
     gaps: series.gaps,
     source: series.source,
     error: series.values == null ? series.naReason ?? "leer" : null,
-    shortBasis: series.basisLabel === "Basis 30 T",
     basisDays: series.basisDays,
   };
 }

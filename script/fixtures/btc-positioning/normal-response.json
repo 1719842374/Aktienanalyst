@@ -4,36 +4,41 @@
   "meta": {
     "renderRegion": null,
     "renderRegionSource": "fehlt",
-    "binanceTransport": "vision",
     "binanceReason": "Render-Region steht nicht im Repo (kein render.yaml). Der Render-Default ist Oregon (US). fapi.binance.com antwortet von dort mit HTTP 451. Quelle: data.binance.vision.",
-    "fapiHttp": null
+    "binanceTransport": "vision",
+    "fapiHttp": null,
+    "backfill": {
+      "durationMs": 43,
+      "bytes": 75086,
+      "files": 415
+    }
   },
   "index": {
     "asOf": "2026-12-01",
-    "priorCount": 12,
-    "bands": false,
-    "bandsReason": "Index vorhanden (n = 12). Perzentil, Q10/Q90 und Extrem-Färbung erscheinen erst ab 250 Vorwerten, vorher kein Wert.",
+    "priorCount": 382,
+    "bands": true,
+    "bandsReason": null,
     "last": {
       "date": "2026-12-01",
-      "value": 1.1742646744958276,
-      "q10": null,
-      "q90": null,
-      "percentilePct": null,
+      "value": 0.9268773700410657,
+      "q10": -1.9832172211121826,
+      "q90": 0.8443048923371732,
+      "percentilePct": 90.31413612565446,
       "zCount": 2,
-      "extreme": null
+      "extreme": true
     }
   },
   "oiBtc": {
     "asOf": "2026-12-01",
     "source": "data.binance.vision futures/um/daily/metrics/BTCUSDT",
-    "basisLabel": "Basis 30 T",
-    "percentilePct": null,
+    "basisLabel": "Basis 399 T",
+    "percentilePct": 100,
     "gaps": [
       "2026-11-15"
     ],
     "last": {
       "date": "2026-12-01",
-      "value": 139
+      "value": 1089
     },
     "gapPoint": {
       "date": "2026-11-15",
@@ -46,14 +51,14 @@
       "date": "2026-11-30",
       "value": 0.10950000000000001
     },
-    "basisLabel": null
+    "basisLabel": "Basis 400 T"
   },
   "lsAccounts": {
-    "basisLabel": "Basis 30 T",
-    "percentilePct": null,
+    "basisLabel": "Basis 399 T",
+    "percentilePct": 100,
     "last": {
       "date": "2026-12-01",
-      "value": 3.29
+      "value": 3.4000000000000004
     }
   },
   "cmeBasisAnn": {
