@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Entscheidungsstütze k=0 gegen k=1 mit σ̂-Boden.
 
-Logik aus c441f5c7 client/src/lib/taCrossConfirmation.ts
+Logik aus c441f5c7 client/src/lib/taCrossConfirmation.ts, Historie, nicht auf main
 (HYSTERESIS_BARS=3, SIGMA_WINDOW=250, SIGMA_LAG=20, MAD_SCALE=1.4826,
-MIN_EVENT_INDEX=199, CONFIRM_WINDOW_BARS=10).
+MIN_EVENT_INDEX=199). Der Hysterese-Freeze heißt HYSTERESIS_FREEZE_BARS=10.
+CONFIRM_WINDOW_BARS=90 ist Philips 4/4-Fenster auf BTC-Tagesbars, nicht der Freeze.
 k=1 multipliziert mit σ̂ = max(σ_MAD, prior-only 10. Perzentil).
 k=0 bleibt der bindende Default. Ein gehaltener Hysterese-Commit ist nicht LEVERAGE_CONFIRMED.
 Dieses Skript ändert keinen Score und läuft nicht in CI.
@@ -18,10 +19,12 @@ Kein CI-Lauf. Netz nur für den Archivabruf.
 from __future__ import annotations
 
 import io
+import json
 import math
 import random
 import zipfile
 from datetime import datetime, timezone
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ASOF = datetime(2026, 12, 2, 21, 7, tzinfo=timezone.utc)
@@ -30,7 +33,9 @@ SIGMA_WINDOW = 250
 SIGMA_LAG = 20
 MAD_SCALE = 1.4826
 MIN_EVENT_INDEX = 199
-CONFIRM_WINDOW_BARS = 10
+HYSTERESIS_FREEZE_BARS = 10
+CONFIRM_WINDOW_BARS = 90
+SIGMA_NORM_WINDOW = 365
 
 
 def fetch(url: str) -> bytes:
@@ -146,6 +151,27 @@ def sigma_at(spreads: list[float | None], index: int) -> float | None:
     return MAD_SCALE * mad
 
 
+def sigma_norm(closes: list[float], index: int, window: int = SIGMA_NORM_WINDOW) -> float | None:
+    end = index - 1
+    start = end - window
+    if window < 2 or start < 0 or end >= len(closes):
+        return None
+    returns = []
+    for cursor in range(start + 1, end + 1):
+        prev = closes[cursor - 1]
+        now = closes[cursor]
+        if prev <= 0 or now <= 0:
+            return None
+        returns.append(math.log(now / prev))
+    if len(returns) != window:
+        return None
+    center = sum(returns) / len(returns)
+    variance = sum((value - center) ** 2 for value in returns) / (len(returns) - 1)
+    if not math.isfinite(variance) or variance <= 0:
+        return None
+    return math.sqrt(variance)
+
+
 def prior_q10(history: list[float]) -> float | None:
     count = len(history)
     if count == 0:
@@ -188,7 +214,7 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                         break
                     streak += 1
                     cursor -= 1
-                if streak < HYSTERESIS_BARS and streak == 1:
+                if 0 < streak < HYSTERESIS_BARS:
                     partial += 1
                     partials.append({
                         "date": dates[index],
@@ -215,7 +241,7 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                 if commits and commits[-1]["open_for_counter"]:
                     previous = commits[-1]
                     bars = index - previous["detected"]
-                    if index <= previous["index"] + CONFIRM_WINDOW_BARS:
+                    if index <= previous["index"] + HYSTERESIS_FREEZE_BARS:
                         previous["confirmation"] = "false_signal"
                         previous["color"] = "grey"
                         previous["open_for_counter"] = False
@@ -228,10 +254,9 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                         previous["open_for_counter"] = False
                         superseded += 1
                         events.append({"date": dates[index], "kind": "SUPERSEDED"})
-                for attempt in reversed(partials):
+                for attempt in partials:
                     if attempt["side"] == nxt and not attempt["committed"] and attempt["index"] >= tau:
                         attempt["committed"] = True
-                        break
                 commits.append({
                     "date": dates[index],
                     "type": nxt,
@@ -246,10 +271,10 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                 })
                 regime = nxt
         for episode in commits:
-            if episode["confirmation"] == "open" and index >= episode["index"] + CONFIRM_WINDOW_BARS:
+            if episode["confirmation"] == "open" and index >= episode["index"] + HYSTERESIS_FREEZE_BARS:
                 episode["confirmation"] = "HYSTERESIS_CONFIRMED"
                 hysteresis_confirmed += 1
-                freeze_at = episode["index"] + CONFIRM_WINDOW_BARS
+                freeze_at = episode["index"] + HYSTERESIS_FREEZE_BARS
                 events.append({"date": dates[freeze_at], "kind": "HYSTERESIS_CONFIRMED"})
     committed = sum(1 for attempt in partials if attempt["committed"])
     aborted = sum(1 for attempt in partials if not attempt["committed"])
@@ -358,54 +383,294 @@ def summarize_returns(rows: list[dict], horizon: int) -> str:
     )
 
 
-EXPECTED_PAIRS = (
-    ("2020-02-18", "2020-03-25", 36),
-    ("2023-09-12", "2023-10-30", 48),
-    ("2025-04-07", "2025-05-22", 45),
-)
+def first_hit_offset(flags: list[bool], window: int = CONFIRM_WINDOW_BARS) -> int | None:
+    for offset, flag in enumerate(flags[:window]):
+        if flag:
+            return offset
+    return None
 
 
-def assert_superseded_pairs(dates: list[str], spreads: list[float | None]) -> None:
-    assert sigma_at([0.01] * 400, 300) is None
-    assert sigma_at([0.01] * 40, 10) is None
+def ampel_color(offset: int | None, side: str) -> str:
+    if offset is None:
+        return "yellow"
+    if side == "golden":
+        return "green"
+    if side == "death":
+        return "red"
+    raise AssertionError(side)
 
-    def n_h_field(count: int) -> str | None:
-        if count < 8:
-            return f"n_H = {count} < 8, keine Schätzung"
-        return None
 
+def n_h_field(count: int) -> str | None:
+    if count < 8:
+        return f"n_H = {count} < 8, keine Schätzung"
+    return None
+
+
+def run_fixtures() -> None:
+    flat = [0.02] * 260
+    assert sigma_at(flat, 250) is None
+    skipped = run_machine([f"d{i:04d}" for i in range(260)], flat, 1.0)
+    assert skipped["commits"] == []
+    assert skipped["partial"] == 0
+    assert skipped["hysteresis_confirmed"] == 0
+
+    def opening(extra: int) -> dict:
+        tau = MIN_EVENT_INDEX
+        death_at = tau + HYSTERESIS_FREEZE_BARS + extra
+        length = death_at + 1
+        spreads = [0.02] * length
+        for cursor in range(death_at - 2, death_at + 1):
+            spreads[cursor] = -0.02
+        result = run_machine([f"d{i:04d}" for i in range(length)], spreads, 0.0)
+        assert len(result["commits"]) == 2
+        return result
+
+    plus_one = opening(1)
+    assert plus_one["partial_committed"] == 2
+    assert plus_one["partial_aborted"] == 0
+    at_plus_one = plus_one["commits"][0]
+    assert at_plus_one["superseded"] is True
+    assert at_plus_one["confirmation"] == "HYSTERESIS_CONFIRMED"
+    assert at_plus_one["color"] == "green"
+    at_plus_forty = opening(40)["commits"][0]
+    assert at_plus_forty["superseded"] is True
+    assert at_plus_forty["confirmation"] == "HYSTERESIS_CONFIRMED"
+    assert at_plus_forty["color"] == "green"
+    before = opening(-1)["commits"][0]
+    assert before["confirmation"] == "false_signal"
+    assert before["color"] == "grey"
+    assert before["superseded"] is False
+
+    length = 220
+    broken = [0.02] * length
+    broken[210] = -0.02
+    broken[211] = -0.02
+    partial = run_machine([f"d{i:04d}" for i in range(length)], broken, 0.0)
+    assert partial["partial"] == 2
+    assert partial["partial_aborted"] == 2
+    assert partial["partial_committed"] == 0
+
+    assert first_hit_offset([False] * 89 + [True, False, False]) == 89
+    assert ampel_color(89, "golden") == "green"
+    assert first_hit_offset([False] * 90 + [True]) is None
+    assert first_hit_offset([False] * 91 + [True]) is None
+    assert ampel_color(None, "death") == "yellow"
     assert n_h_field(7) == "n_H = 7 < 8, keine Schätzung"
     assert n_h_field(8) is None
-    anchors = (1.373, 1.41, 0.90)
+    path = [100.0 * math.exp(0.001 * i) for i in range(400)]
+    before_shock = sigma_norm(path, 300, 30)
+    shocked = path[:]
+    shocked[300] = shocked[300] * 3
+    assert sigma_norm(shocked, 300, 30) == before_shock
+    shocked[299] = shocked[299] * 3
+    assert sigma_norm(shocked, 300, 30) != before_shock
+    assert sigma_norm(path, 10, 30) is None
+    print("FIXTURES ok")
 
-    def source_decides(level: float) -> bool:
-        return any(abs(level - anchor) <= 0.05 for anchor in anchors)
 
-    assert source_decides(1.41) and source_decides(1.373) and source_decides(0.90)
-    assert source_decides(0.94)
-    assert not source_decides(1.50)
+def ema_series(data: list[float], period: int) -> list[float | None]:
+    result: list[float | None] = [None] * len(data)
+    weight = 2 / (period + 1)
+    value = None
+    for index, point in enumerate(data):
+        if index < period - 1:
+            continue
+        if value is None:
+            value = sum(data[index - period + 1 : index + 1]) / period
+        else:
+            value = point * weight + value * (1 - weight)
+        result[index] = value
+    return result
+
+
+def macd_lines(closes: list[float]) -> tuple[list[float | None], list[float | None]]:
+    fast = ema_series(closes, 12)
+    slow = ema_series(closes, 26)
+    macd: list[float | None] = []
+    for left, right in zip(fast, slow):
+        macd.append(None if left is None or right is None else left - right)
+    present = [point for point in macd if point is not None]
+    raw = ema_series(present, 9)
+    signal: list[float | None] = []
+    cursor = 0
+    for point in macd:
+        if point is None:
+            signal.append(None)
+            continue
+        signal.append(raw[cursor])
+        cursor += 1
+    return macd, signal
+
+
+def sma_series(closes: list[float], period: int) -> list[float | None]:
+    result: list[float | None] = [None] * len(closes)
+    for index in range(period - 1, len(closes)):
+        result[index] = sum(closes[index - period + 1 : index + 1]) / period
+    return result
+
+
+def four_hit(closes: list[float], ma50: list[float | None], ma200: list[float | None], macd: list[float | None], signal: list[float | None], index: int, side: str) -> bool:
+    price = closes[index]
+    slow = ma200[index]
+    fast = ma50[index]
+    line = macd[index]
+    band = signal[index]
+    if slow is None or fast is None or line is None or band is None:
+        return False
+    if side == "golden":
+        return price > slow and fast > slow and line > 0 and line > band
+    if side == "death":
+        return price < slow and fast < slow and line < 0 and line < band
+    raise AssertionError(side)
+
+
+def wilson(hits: int, total: int) -> tuple[float, float] | None:
+    if total <= 0:
+        return None
+    z = 1.96
+    share = hits / total
+    den = 1 + z * z / total
+    center = (share + z * z / (2 * total)) / den
+    margin = z * math.sqrt(share * (1 - share) / total + z * z / (4 * total * total)) / den
+    return center - margin, center + margin
+
+
+def report_ampel(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
     raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
-    commits = run_machine(dates, spreads, 0.0)["commits"]
-    matched = {row["date"]: row for row in match_crosses(raw, commits)}
-    by_detected = {item["date"]: item for item in commits}
-    hits = 0
-    for start, end, expected in EXPECTED_PAIRS:
-        start_index = next(item["index"] for item in raw if item["date"] == start)
-        end_index = next(item["index"] for item in raw if item["date"] == end)
-        measured = end_index - start_index
-        if measured != expected:
-            print(f"ABWEICHUNG {start}->{end} gemessen {measured} erwartet {expected}")
-        episode = by_detected[matched[start]["commit_date"]]
-        assert episode["superseded"] is True
-        assert episode["confirmation"] == "HYSTERESIS_CONFIRMED"
-        assert episode["color"] in ("green", "red")
-        print(
-            f"PAIR {start} superseded_on {episode['superseded_on']} "
-            f"bars {episode['bars_to_counter']} raw_gap {measured} color {episode['color']}"
+    ma50 = sma_series(closes, 50)
+    ma200 = sma_series(closes, 200)
+    macd, signal = macd_lines(closes)
+    matched0 = match_crosses(raw, run_machine(dates, spreads, 0.0)["commits"])
+    matched1 = match_crosses(raw, run_machine(dates, spreads, 1.0)["commits"])
+    waits: list[int] = []
+    within = later = never = 0
+    by_side: dict[str, list[int]] = {"golden": [], "death": []}
+    rows = []
+    for position, cross in enumerate(raw):
+        nxt = raw[position + 1]["index"] if position + 1 < len(raw) else len(closes)
+        gap = None if position + 1 == len(raw) else nxt - cross["index"]
+        ever = None
+        for cursor in range(cross["index"], nxt):
+            if four_hit(closes, ma50, ma200, macd, signal, cursor, cross["type"]):
+                ever = cursor - cross["index"]
+                break
+        if ever is None:
+            never += 1
+            print(f"  never {cross['date']} {cross['type']}")
+        else:
+            waits.append(ever)
+            by_side[cross["type"]].append(ever)
+            if ever < CONFIRM_WINDOW_BARS:
+                within += 1
+            else:
+                later += 1
+        hit = ever if ever is not None and ever < CONFIRM_WINDOW_BARS else None
+        rows.append({"cross": cross, "gap": gap, "ever": ever, "hit": hit, "k0": matched0[position], "k1": matched1[position]})
+
+    def qtext(values: list[int]) -> str:
+        if not values:
+            return "keine"
+        floats = [float(value) for value in values]
+        return (
+            f"n={len(values)} median={median(floats):.1f} "
+            f"p75={percentile_ceil(floats, 0.75)} p90={percentile_ceil(floats, 0.90)} max={max(values)}"
         )
-        hits += 1
-    assert hits >= 1
-    print("ASSERTS ok")
+
+    print(
+        f"\n== 4/4 window={CONFIRM_WINDOW_BARS} n={len(raw)} within={within} later={later} never={never}"
+    )
+    print(" all", qtext(waits))
+    print(" golden", qtext(by_side["golden"]))
+    print(" death", qtext(by_side["death"]))
+    band = wilson(within, len(raw))
+    print(f" within_share={within}/{len(raw)} wilson95={None if band is None else (round(band[0], 3), round(band[1], 3))}")
+
+    def color_at(row: dict, rule: str) -> int | None:
+        cross = row["cross"]
+        gap = row["gap"]
+        if rule == "raw":
+            return cross["index"]
+        if rule == "k0":
+            detected = row["k0"]["detected"]
+            if detected is None or (gap is not None and gap <= HYSTERESIS_FREEZE_BARS):
+                return None
+            return detected - (HYSTERESIS_BARS - 1) + HYSTERESIS_FREEZE_BARS
+        if rule == "k1":
+            return row["k1"]["detected"]
+        if rule == "four":
+            if row["hit"] is None:
+                return None
+            return cross["index"] + row["hit"]
+        if rule == "both":
+            detected = row["k0"]["detected"]
+            if detected is None or row["hit"] is None:
+                return None
+            return max(detected, cross["index"] + row["hit"])
+        raise AssertionError(rule)
+
+    def adverse(side: str, stats: dict) -> float:
+        return stats["trough"] if side == "golden" else stats["peak"]
+
+    print("== rules")
+    for rule in ("raw", "k0", "k1", "four", "both"):
+        colored = before = after = open_colored = 0
+        delays: list[float] = []
+        bag30: list[tuple[float, float]] = []
+        bag90: list[tuple[float, float]] = []
+        for row in rows:
+            point = color_at(row, rule)
+            gap = row["gap"]
+            if point is None:
+                if gap is not None:
+                    before += 1
+                continue
+            colored += 1
+            delays.append(point - row["cross"]["index"])
+            if gap is None:
+                open_colored += 1
+            elif point < row["cross"]["index"] + gap:
+                after += 1
+            else:
+                before += 1
+            for horizon, bag in ((30, bag30), (90, bag90)):
+                stats = forward_window(closes, point, horizon)
+                if stats is not None:
+                    bag.append((stats["ret"], adverse(row["cross"]["type"], stats)))
+        false_band = wilson(after, len(rows))
+
+        def bag_text(bag: list[tuple[float, float]]) -> str:
+            if not bag:
+                return "n=0"
+            returns = [item[0] for item in bag]
+            adverses = [item[1] for item in bag]
+            return f"n={len(bag)} ret_mean={sum(returns)/len(returns):.4f} ret_med={median(returns):.4f} adv_mean={sum(adverses)/len(adverses):.4f} adv_med={median(adverses):.4f}"
+
+        print(
+            f" {rule} colored={colored} before={before} after={after} open={open_colored} "
+            f"delay_med={median(delays) if delays else float('nan'):.1f} "
+            f"false={after}/{len(rows)} wilson95={None if false_band is None else (round(false_band[0], 3), round(false_band[1], 3))}"
+        )
+        print(f"   h30 {bag_text(bag30)}")
+        print(f"   h90 {bag_text(bag90)}")
+
+    print("== three pairs")
+    wanted = {"2020-02-18", "2023-09-12", "2025-04-07"}
+    for row in rows:
+        if row["cross"]["date"] not in wanted:
+            continue
+        bits = [row["cross"]["date"], row["cross"]["type"], f"gap={row['gap']}", f"ever={row['ever']}", f"hit={row['hit']}"]
+        for rule in ("raw", "four", "both", "k0"):
+            point = color_at(row, rule)
+            bits.append(f"{rule}={point}")
+            for horizon in (30, 90):
+                stats = forward_window(closes, point, horizon)
+                if stats is None:
+                    bits.append(f"{rule}h{horizon}=na")
+                else:
+                    bits.append(
+                        f"{rule}h{horizon} ret={stats['ret']:.4f} adv={adverse(row['cross']['type'], stats):.4f}"
+                    )
+        print(" | ".join(bits))
 
 
 def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
@@ -514,7 +779,6 @@ def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list
         for key in ("status_f10", "status_med", "status_p25"):
             report_split(f"{label} {key}", rows, key)
 
-    assert_superseded_pairs(dates, spreads)
     print("\n== fixed freeze counts")
     for length in (10, 20, 40):
         labels = [gap_status(gap, length) for gap in gaps]
@@ -549,7 +813,87 @@ def changes_in(dates: list[str], spreads: list[float | None], k: float, start: s
     return full
 
 
+def http_status(url: str) -> int:
+    request = Request(url, method="HEAD", headers={"User-Agent": "aktienanalyst-research"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            return int(response.status)
+    except HTTPError as error:
+        return int(error.code)
+    except Exception:
+        return -1
+
+
+def report_chain_and_funding() -> None:
+    chain_url = "https://api.blockchain.info/charts/market-price?timespan=all&format=json&sampled=false&cors=true"
+    try:
+        payload = json.loads(fetch(chain_url))
+    except HTTPError as error:
+        print(f"CHAIN status {error.code}")
+        payload = None
+    except Exception as error:
+        print(f"CHAIN fail {type(error).__name__}")
+        payload = None
+    if payload is not None:
+        points: dict[str, float] = {}
+        for row in payload.get("values", []):
+            day = datetime.fromtimestamp(int(row["x"]), tz=timezone.utc).date().isoformat()
+            points[day] = float(row["y"])
+        ordered = sorted(points)
+        print(f"CHAIN n={len(points)} first={ordered[0] if ordered else None} last={ordered[-1] if ordered else None}")
+        closes = [points[day] for day in ordered]
+
+        def show(label: str, peak: str, low: str) -> None:
+            if peak not in points or low not in points:
+                print(f"CHAIN {label} missing")
+                return
+            i_peak = ordered.index(peak)
+            i_low = ordered.index(low)
+            depth = closes[i_low] / closes[i_peak] - 1
+            bars = i_low - i_peak
+            print(f"CHAIN {label} {peak} {closes[i_peak]} -> {low} {closes[i_low]} T={bars} dd={depth:.6f}")
+            for window in (SIGMA_NORM_WINDOW, 90, 30):
+                sigma = sigma_norm(closes, i_peak, window)
+                if sigma is None:
+                    print(f"  w={window} sigma=None")
+                    continue
+                print(f"  w={window} sigma={sigma:.6f} |D*|={abs(depth) / (sigma * math.sqrt(bars)):.4f}")
+
+        show("2026", "2025-10-07", "2026-07-01")
+        show("2022", "2021-11-09", "2022-11-22")
+
+    statuses: list[tuple[str, int]] = []
+    year, month = 2019, 9
+    while (year, month) <= (2026, 11):
+        ym = f"{year:04d}-{month:02d}"
+        url = f"https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-{ym}.zip"
+        statuses.append((ym, http_status(url)))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    ok = [ym for ym, code in statuses if code == 200]
+    missing = [ym for ym, code in statuses if code != 200]
+    print("FUNDING codes", " ".join(f"{ym}:{code}" for ym, code in statuses if code != 200))
+    print(f"FUNDING first={ok[0] if ok else None} last={ok[-1] if ok else None} ok={len(ok)} other={len(missing)}")
+    if not ok:
+        return
+    blob = fetch(
+        f"https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-{ok[0]}.zip"
+    )
+    archive = zipfile.ZipFile(io.BytesIO(blob))
+    lines = [line for line in archive.read(archive.namelist()[0]).decode().splitlines() if line]
+    print("FUNDING header", lines[0][:160])
+    times = []
+    for line in lines[1:]:
+        parts = line.split(",")
+        times.append(int(float(parts[0])))
+    if len(times) >= 2:
+        deltas = sorted(times[i] - times[i - 1] for i in range(1, len(times)))
+        print(f"FUNDING rows={len(times)} delta_ms median={deltas[len(deltas)//2]} min={deltas[0]} max={deltas[-1]}")
+
+
 def main() -> None:
+    run_fixtures()
     spot_base = "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1d/BTCUSDT-1d-{ym}.zip"
     spot = load_monthly(spot_base, (2017, 8), (2026, 11))
     load_daily_tail(
@@ -596,6 +940,7 @@ def main() -> None:
             print(f"  window {name} changes {len(kinds)} " + " ".join(f"{kind} {kinds.count(kind)}" for kind in ("PARTIAL", "false_signal", "SUPERSEDED", "HYSTERESIS_CONFIRMED")))
 
     report_freeze_and_paths(dates, closes, series)
+    report_ampel(dates, closes, series)
     raw = [cross for cross in raw_crosses(dates, series) if cross["date"] >= "2018-01-01"]
     for k in (0.0, 1.0):
         matched = match_crosses(raw, run_machine(dates, series, k)["commits"])
@@ -620,32 +965,39 @@ def main() -> None:
     july = usdm.get("2026-07-01")
     print("USDM 2026-07-01", july)
 
-    def dstar(source: dict[str, float], peak_date: str, low: str) -> None:
+    def dstar(source: dict[str, float], peak_date: str, low: str, label: str) -> None:
         ordered = sorted(source)
+        if peak_date not in source or low not in source:
+            print(f"D* {label} missing {peak_date} or {low}")
+            return
         closes_local = [source[date] for date in ordered]
         i_peak = ordered.index(peak_date)
         i_low = ordered.index(low)
-        rets = []
-        for cursor in range(i_peak - 29, i_peak + 1):
-            rets.append(math.log(closes_local[cursor] / closes_local[cursor - 1]))
-        mu = sum(rets) / len(rets)
-        sigma = math.sqrt(sum((value - mu) ** 2 for value in rets) / (len(rets) - 1))
         bars = i_low - i_peak
         depth = closes_local[i_low] / closes_local[i_peak] - 1
-        star = abs(depth) / (sigma * math.sqrt(bars))
-        print(f"D* peak {peak_date} {closes_local[i_peak]} -> {low} {closes_local[i_low]} T={bars} dd={depth:.6f} sigma={sigma:.6f} |D*|={star:.4f}")
+        print(f"D* {label} {peak_date} {closes_local[i_peak]} -> {low} {closes_local[i_low]} T={bars} dd={depth:.6f}")
+        for window in (SIGMA_NORM_WINDOW, 90, 30):
+            sigma = sigma_norm(closes_local, i_peak, window)
+            if sigma is None:
+                print(f"  w={window} sigma=None")
+                continue
+            star = abs(depth) / (sigma * math.sqrt(bars))
+            print(f"  w={window} sigma={sigma:.6f} |D*|={star:.4f}")
 
     if high in usdm and low_date in usdm:
-        dstar(usdm, high, low_date)
+        dstar(usdm, high, low_date, "USDM")
         if "2026-07-01" in usdm:
-            dstar(usdm, high, "2026-07-01")
+            dstar(usdm, high, "2026-07-01", "USDM-0701")
+    if high in spot and "2022-11-22" in spot and "2021-11-09" in spot:
+        dstar(spot, "2021-11-09", "2022-11-22", "SPOT-2022")
     if high in spot:
         spot_after = [(date, spot[date]) for date in dates if date > high]
         spot_low = min(spot_after, key=lambda item: item[1])
         print("SPOT low after", high, spot_low, "spot high", spot.get(high))
-        dstar(spot, high, spot_low[0])
+        dstar(spot, high, spot_low[0], "SPOT-2026")
         if "2026-07-01" in spot:
-            dstar(spot, high, "2026-07-01")
+            dstar(spot, high, "2026-07-01", "SPOT-0701")
+    report_chain_and_funding()
 
 
 if __name__ == "__main__":
