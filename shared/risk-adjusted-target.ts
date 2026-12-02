@@ -7,6 +7,8 @@ import { formatCurrency } from "./currency-format";
 export const CARD_CURRENCIES = ["USD", "EUR", "GBP", "GBp", "GBX", "JPY", "CHF"] as const;
 /** Kurs und Analyst-PT bleiben in diesem Rahmen. Darüber bricht die Sprechform. */
 export const CARD_AMOUNT_MAX = 1e9;
+/** Wie lange der Podcast auf refresh-risks und die KI-Erklärung derselben Karte wartet. */
+export const CARD_REFRESH_WAIT_MS = 15_000;
 export type CardCurrency = (typeof CARD_CURRENCIES)[number];
 
 const CURRENCY_SPEECH: Record<CardCurrency, { de: string; en: string; enOne: string }> = {

@@ -30,7 +30,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { OPENROUTER_NO_KEY_MESSAGE } from "@shared/openrouter-no-key";
-import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
+import { cardPercentLabel, CARD_REFRESH_WAIT_MS, type PodcastCardValuation } from "@shared/risk-adjusted-target";
 
 export const PODCAST_SCRIPT_PATH = "/api/podcast/script";
 
@@ -219,7 +219,7 @@ export function languagesMarkedByLimit(scope: PodcastLimitScope, language: Podca
 
 export function podcastCardCacheToken(card: { analystPt: number; price: number; totalDamagePct: number; currency: string } | null | undefined): string {
   if (!card) return "none";
-  return `${card.analystPt}|${card.price}|${card.totalDamagePct}|${card.currency}`;
+  return `${card.analystPt}|${card.price}|${cardPercentLabel(card.totalDamagePct)}|${card.currency}`;
 }
 
 export function podcastScriptCacheKey(
@@ -243,6 +243,52 @@ export async function resolvePodcastCardForRequest<T>(opts: {
 }): Promise<void> {
   await opts.gate;
   opts.send(opts.readCard());
+}
+
+export type CardWaitResult = "ready" | "timeout" | "stale";
+
+/**
+ * Wartet, bis die aktuelle Karten-Generation fertig ist.
+ * Die Uhr startet hier. Nach Ablauf ist das Ergebnis timeout, nicht die alte Karte.
+ * Nach dem Eintragen des Waiters wird pending noch einmal gelesen.
+ */
+export async function waitForSettledCard(opts: {
+  isPending: () => boolean;
+  epoch: () => number;
+  requestAlive: () => boolean;
+  waitMs: number;
+  subscribe: (resume: () => void) => void;
+  now?: () => number;
+}): Promise<CardWaitResult> {
+  const clock = opts.now ?? Date.now;
+  const deadline = clock() + opts.waitMs;
+  let seenEpoch = opts.epoch();
+  while (opts.requestAlive()) {
+    const pending = opts.isPending();
+    const epoch = opts.epoch();
+    if (epoch > 0 && !pending) {
+      if (epoch !== seenEpoch) {
+        seenEpoch = epoch;
+        continue;
+      }
+      return "ready";
+    }
+    if (epoch !== seenEpoch) seenEpoch = epoch;
+    const remaining = deadline - clock();
+    if (remaining <= 0) return "timeout";
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, remaining);
+      opts.subscribe(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      if (opts.epoch() > 0 && !opts.isPending()) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+  return "stale";
 }
 
 export function podcastLimitKey(ticker: string, language: PodcastLanguage): string {
@@ -685,8 +731,11 @@ export interface UsePodcastOptions {
   priceLabel: string;
   audioRef: RefObject<HTMLAudioElement>;
   podcastCard?: PodcastCardValuation | null;
-  /** true, solange refresh-risks für diesen Ticker noch läuft. */
+  /** true, solange refresh-risks oder die KI-Erklärung für diesen Ticker noch läuft. */
   cardRefreshPending?: boolean;
+  /** 0, bis Section8 die erste Karte dieser Generation veröffentlicht hat. */
+  cardGateEpoch?: number;
+  cardRefreshWaitMs?: number;
 }
 
 export interface UsePodcastResult {
@@ -717,7 +766,7 @@ export interface UsePodcastResult {
   changeVoice: (voiceId: string) => void;
 }
 
-export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard = null, cardRefreshPending = false }: UsePodcastOptions): UsePodcastResult {
+export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard = null, cardRefreshPending = false, cardGateEpoch = 0, cardRefreshWaitMs = CARD_REFRESH_WAIT_MS }: UsePodcastOptions): UsePodcastResult {
   const [source, setSource] = useState<PodcastSource>("ki");
   const [language, setLanguage] = useState<PodcastLanguage>(() => readPodcastLanguage(browserStorage()));
   const [voiceId, setVoiceId] = useState(() => defaultVoiceForLanguage(readPodcastLanguage(browserStorage())));
@@ -753,10 +802,16 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   const asOfFallback = useRef(asOfLabel);
   const priceFallback = useRef(priceLabel);
   const cardRef = useRef(podcastCard);
-  const cardPendingRef = useRef(cardRefreshPending);
+  const cardPendingRef = useRef(cardGateEpoch === 0 || cardRefreshPending);
+  const cardEpochRef = useRef(cardGateEpoch);
+  const cardWaitMsRef = useRef(cardRefreshWaitMs);
   const cardWaitersRef = useRef<Array<() => void>>([]);
+  const postingRef = useRef(false);
+  const postAbortRef = useRef<AbortController | null>(null);
   cardRef.current = podcastCard;
-  cardPendingRef.current = cardRefreshPending;
+  cardPendingRef.current = cardGateEpoch === 0 || cardRefreshPending;
+  cardEpochRef.current = cardGateEpoch;
+  cardWaitMsRef.current = cardRefreshWaitMs;
 
   sourceRef.current = source;
   languageRef.current = language;
@@ -772,10 +827,9 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     podcastScriptCacheKey(ticker, nextSource, nextLanguage, voice, cardRef.current);
 
   useEffect(() => {
-    if (cardRefreshPending) return;
     const waiters = cardWaitersRef.current.splice(0);
     waiters.forEach((resume) => resume());
-  }, [cardRefreshPending, podcastCard]);
+  }, [cardRefreshPending, cardGateEpoch, podcastCard]);
 
   const clearSpeechTimer = useCallback(() => {
     if (speechTimer.current) window.clearInterval(speechTimer.current);
@@ -836,6 +890,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     setStandPrice(cleared.standPrice);
   }, [releaseActiveAudio, revokeBlobs, stopOutput]);
 
+  // Ein Wechsel des Karten-Tokens verwirft das geladene Skript. Der nächste Lauf
+  // zählt einen neuen Tages-Slot. Das bleibt, bis das Limit wegfällt.
   const seenCardToken = useRef(podcastCardCacheToken(podcastCard));
   useEffect(() => {
     const token = podcastCardCacheToken(podcastCard);
@@ -849,6 +905,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   useEffect(() => {
     return () => {
       reqRef.current += 1;
+      postAbortRef.current?.abort();
       const waiters = cardWaitersRef.current.splice(0);
       waiters.forEach((resume) => resume());
       stopOutput();
@@ -1113,6 +1170,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   }, [applyClock]);
 
   const run = useCallback(async (nextSource: PodcastSource, regenerate: boolean) => {
+    if (postingRef.current) return;
+    postingRef.current = true;
     const requestId = ++reqRef.current;
     setSource(nextSource);
     sourceRef.current = nextSource;
@@ -1121,22 +1180,27 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     stateRef.current = "loading";
     setStage("analyze");
     stopOutput();
-    const gate = cardPendingRef.current
-      ? new Promise<void>((resolve) => { cardWaitersRef.current.push(resolve); })
-      : Promise.resolve();
-    let cardForRequest = cardRef.current;
-    await resolvePodcastCardForRequest({
-      gate,
-      readCard: () => cardRef.current,
-      send: (card) => { cardForRequest = card; },
+    const outcome = await waitForSettledCard({
+      isPending: () => cardPendingRef.current,
+      epoch: () => cardEpochRef.current,
+      requestAlive: () => requestId === reqRef.current,
+      waitMs: cardWaitMsRef.current,
+      subscribe: (resume) => { cardWaitersRef.current.push(resume); },
     });
-    if (requestId !== reqRef.current) return;
+    if (outcome === "stale" || requestId !== reqRef.current) {
+      postingRef.current = false;
+      return;
+    }
+    const cardForRequest = outcome === "ready" ? cardRef.current : null;
+    const sentKey = podcastScriptCacheKey(ticker, nextSource, languageRef.current, voiceRef.current, cardForRequest);
     const started = Date.now();
     const timer = window.setInterval(() => {
       if (requestId !== reqRef.current) return;
       setStage((current) => current === "audio" ? current : stageWhileScriptPending(Date.now() - started));
     }, 400);
     try {
+      const abort = new AbortController();
+      postAbortRef.current = abort;
       const res = await apiRequest(
         "POST",
         PODCAST_SCRIPT_PATH,
@@ -1149,6 +1213,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
           card: cardForRequest,
         }),
         PODCAST_SCRIPT_TIMEOUT_MS,
+        undefined,
+        abort.signal,
       );
       if (requestId !== reqRef.current) return;
       const body = await readJsonBody(res);
@@ -1160,8 +1226,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
           limitRef.current.set(podcastLimitKey(ticker, marked), true);
         }
         const limitVoice = voiceRef.current;
-        const remembered = scriptCacheRef.current.get(scriptKey(nextSource, languageRef.current, limitVoice));
-        scriptCacheRef.current.set(scriptKey(nextSource, languageRef.current, limitVoice), {
+        const remembered = scriptCacheRef.current.get(sentKey);
+        scriptCacheRef.current.set(sentKey, {
           chapters: parsed?.chapters ?? remembered?.chapters ?? chaptersRef.current,
           cacheKey: parsed?.cacheKey ?? remembered?.cacheKey ?? cacheKeyRef.current,
           asOf: parsed?.asOf ?? remembered?.asOf ?? "",
@@ -1183,7 +1249,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
       }
       adoptScript(parsed);
       const storedVoice = voiceRef.current;
-      const slotKey = scriptKey(nextSource, parsed.language ?? languageRef.current, storedVoice);
+      const slotKey = sentKey;
       scriptCacheRef.current.set(slotKey, {
         chapters: parsed.chapters,
         cacheKey: parsed.cacheKey,
@@ -1209,6 +1275,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
       stateRef.current = "error";
     } finally {
       window.clearInterval(timer);
+      if (postAbortRef.current) postAbortRef.current = null;
+      postingRef.current = false;
     }
   }, [adoptScript, loadAudio, play, stopOutput, ticker]);
 

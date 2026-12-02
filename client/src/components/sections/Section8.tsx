@@ -21,7 +21,7 @@ import {
   type CreditLevelReading,
   type CreditMetricReading,
 } from "../../../../shared/credit";
-import { cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
+import { CARD_REFRESH_WAIT_MS, cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
@@ -51,28 +51,53 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
   const autoTriggeredRef = useRef(false);
   const riskRefreshTriggeredRef = useRef<string | null>(null);
   const refreshPendingRef = useRef(false);
+  const gateSeq = useRef(0);
+  const gateHolds = useRef(0);
+  const refreshTimedOut = useRef(false);
+  const [gateTick, setGateTick] = useState(0);
 
   // Auto-refresh generic template risks with company-specific LLM risks
   useEffect(() => {
+    const seq = ++gateSeq.current;
+    gateHolds.current = 0;
+    refreshTimedOut.current = false;
+    const ticker = data.ticker;
     const allGeneric = data.risks.length > 0 && data.risks.every(r => GENERIC_RISK_NAMES.has(r.name));
-    const alreadyTriggered = riskRefreshTriggeredRef.current === data.ticker;
+    const alreadyTriggered = riskRefreshTriggeredRef.current === ticker;
     if (!allGeneric || alreadyTriggered || refreshingRisks || !data.description || !data.catalysts?.length) {
       if (!alreadyTriggered) {
-        riskRefreshTriggeredRef.current = data.ticker;
+        riskRefreshTriggeredRef.current = ticker;
         refreshPendingRef.current = false;
         if (refreshingRisks) setRefreshingRisks(false);
       }
+      setGateTick((n) => n + 1);
       return;
     }
 
-    const ticker = data.ticker;
     riskRefreshTriggeredRef.current = ticker;
     refreshPendingRef.current = true;
+    gateHolds.current = 1;
     setRefreshingRisks(true);
+    setGateTick((n) => n + 1);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CARD_REFRESH_WAIT_MS);
+    let closed = false;
+    const release = (timedOut: boolean) => {
+      if (closed || gateSeq.current !== seq) return;
+      closed = true;
+      clearTimeout(timer);
+      if (timedOut) refreshTimedOut.current = true;
+      refreshPendingRef.current = gateHolds.current > 1;
+      gateHolds.current = Math.max(0, gateHolds.current - 1);
+      if (gateHolds.current === 0) refreshPendingRef.current = false;
+      setRefreshingRisks(false);
+      setGateTick((n) => n + 1);
+    };
 
     fetch("/api/refresh-risks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         ticker: data.ticker,
         companyName: data.companyName,
@@ -91,18 +116,26 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
     })
       .then(r => r.json())
       .then(json => {
-        if (riskRefreshTriggeredRef.current !== ticker) return;
+        if (gateSeq.current !== seq) return;
         if (json.risks && Array.isArray(json.risks) && json.risks.length >= 3) {
           setRisks(json.risks);
           console.log(`[Section8] Refreshed risks for ${ticker}:`, json.risks.map((r: Risk) => r.name));
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        if (riskRefreshTriggeredRef.current !== ticker) return;
-        refreshPendingRef.current = false;
-        setRefreshingRisks(false);
-      });
+      .catch((err: unknown) => {
+        if (gateSeq.current !== seq) return;
+        const aborted = err instanceof Error && err.name === "AbortError";
+        if (aborted) refreshTimedOut.current = true;
+        const name = err instanceof Error ? err.name : "NonError";
+        const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+        console.error(`[Section8] refresh-risks ticker=${ticker} class=${name} message=${message}`);
+      })
+      .finally(() => release(refreshTimedOut.current));
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [data.ticker]);
 
   // Wenn KI beim ersten Mount aktiv ist und noch keine Erklärungen vorhanden
@@ -187,17 +220,17 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
   const riskAdjVsPrice = cardRa ? cardRa.vsPricePct : (invertedDCF.perShare / data.currentPrice - 1) * 100;
   const riskAdjVsPT = cardRa ? cardRa.vsPtPct : 0;
   useEffect(() => {
-    const card = hasPT
-      ? parsePodcastCard({
+    const card = refreshTimedOut.current || !hasPT
+      ? null
+      : parsePodcastCard({
         analystPt: analystPT,
         price: data.currentPrice,
         totalDamagePct: totalExpectedDamage,
         currency: data.currency,
-      })
-      : null;
-    onCardValuation?.(data.ticker, card, refreshPendingRef.current || refreshingRisks);
+      });
+    onCardValuation?.(data.ticker, card, gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks);
     return () => onCardValuation?.(data.ticker, null, false);
-  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, refreshingRisks]);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, refreshingRisks, gateTick]);
   const belowReference = riskAdjTarget < data.currentPrice;
   // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
   const dcfCcy = statementCurrency(data);
@@ -210,6 +243,10 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
 
   // === KI Analyse Trigger (analog Katalysatoren – via Claude 3.5 Haiku) ===
   async function triggerKI() {
+    const seq = gateSeq.current;
+    gateHolds.current += 1;
+    refreshPendingRef.current = true;
+    setGateTick((n) => n + 1);
     setLlmLoading(true);
     setLlmError(null);
     try {
@@ -246,6 +283,9 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
         setLlmError("Keine Erklärungen erhalten.");
       }
     } catch (err: any) {
+      const name = err instanceof Error ? err.name : "NonError";
+      const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+      console.error(`[Section8] risk-explanations ticker=${data.ticker} class=${name} message=${message}`);
       const msg = err?.message || "";
       if (/503|402/.test(msg)) {
         setLlmError("KI-Analyse nicht verfügbar (Token-Budget erschöpft). Basis-Risiken werden angezeigt.");
@@ -254,6 +294,11 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
       }
     } finally {
       setLlmLoading(false);
+      if (gateSeq.current === seq) {
+        gateHolds.current = Math.max(0, gateHolds.current - 1);
+        refreshPendingRef.current = gateHolds.current > 0;
+        setGateTick((n) => n + 1);
+      }
     }
   }
 

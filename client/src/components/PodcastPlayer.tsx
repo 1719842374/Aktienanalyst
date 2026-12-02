@@ -622,15 +622,17 @@ export function PodcastPlayer({
   priceLabel,
   podcastCard = null,
   cardRefreshPending = false,
+  cardGateEpoch = 0,
 }: {
   ticker: string;
   asOfLabel: string;
   priceLabel: string;
   podcastCard?: PodcastCardValuation | null;
   cardRefreshPending?: boolean;
+  cardGateEpoch?: number;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
-  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard, cardRefreshPending });
+  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard, cardRefreshPending, cardGateEpoch });
   return (
     <PodcastPlayerView
       ticker={ticker}
