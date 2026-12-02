@@ -251,6 +251,34 @@ async function main() {
   assert.equal(podcastDailyCount("ORCL", noonMadridWinter), 0);
   ok("Ein Rate-Limit wird nicht erneut versucht");
 
+  for (const analystPt of [1.7e308, 1e300, 1e9 + 1, Number.NaN]) {
+    const out = await handleStockPodcastScript({
+      ticker: "HUGE",
+      source: "pdf",
+      card: { analystPt, price: 10, totalDamagePct: 1, currency: "USD" },
+    }, deps);
+    assert.equal(out.http, 400, String(analystPt));
+    assert.equal(out.body.ok, false);
+    if (!out.body.ok) assert.equal(out.body.errorCode, "BAD_REQUEST");
+    assert.equal(podcastDailyCount("HUGE", noonMadridWinter), 0);
+  }
+  ok("1.7e308, 1e300, 1e9+1 und NaN sind 400 und verbrauchen kein Tageslimit");
+
+  const boom = await handleStockPodcastScript({ ticker: "BOOM", source: "pdf" }, {
+    ...deps,
+    llm: async () => {
+      throw new Error("assemble");
+    },
+  });
+  assert.equal(boom.http, 503);
+  assert.equal(boom.body.ok, false);
+  if (!boom.body.ok) {
+    assert.equal(boom.body.errorCode, "LLM_UNAVAILABLE");
+    assert.equal(boom.body.ok, false);
+  }
+  assert.equal(podcastDailyCount("BOOM", noonMadridWinter), 0);
+  ok("Ein Wurf beim Assemblieren gibt den Limit-Slot frei und ist kein ok");
+
   console.log(`ki-podcast cache/limit: ${n} checks ok`);
 }
 

@@ -2,7 +2,7 @@
  * Rundung und Sprechform für den Aktien-Podcast.
  * Das Modell schreibt diese Wörter nicht. Nur der Code setzt sie ein.
  */
-import { cardCurrencySpeech } from "./risk-adjusted-target";
+import { cardCurrencySpeech, cardMoneyParts, cardPercentParts } from "./risk-adjusted-target";
 
 const ONES = ["null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"] as const;
 const TEENS = ["zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn"] as const;
@@ -126,6 +126,16 @@ export function speakPercent(n: number): string | null {
   return withUnit(`${neg}${body}`, "Prozent");
 }
 
+/** Eine Nachkommastelle wie cardPercentLabel, also wie Karte 10. */
+export function speakPercentShown(n: number): string | null {
+  const parts = cardPercentParts(n);
+  if (!parts) return null;
+  const neg = parts.negative ? "minus " : "";
+  const head = parts.whole === 1 && parts.tenth !== 0 ? "ein" : speakUnsigned(parts.whole);
+  const body = parts.tenth === 0 ? head : `${head} Komma ${ONES[parts.tenth]}`;
+  return withUnit(`${neg}${body}`, "Prozent");
+}
+
 export function speakAmountUsd(n: number): string | null {
   if (!Number.isFinite(n)) return null;
   const abs = Math.abs(n);
@@ -153,17 +163,14 @@ export function speakPriceUsd(n: number, sig = 3): string | null {
   return withUnit(spoken, "Dollar");
 }
 
-/** Zwei Nachkommastellen, wie die Anzeige des Zielkurses. Die Einheit ist die Währung der Karte. */
+/** Zwei Nachkommastellen wie cardMoneyLabel. Die Einheit ist die Währung der Karte. */
 export function speakPriceShown(n: number, currency = "USD"): string | null {
-  if (!Number.isFinite(n)) return null;
-  const neg = n < 0;
-  const rounded = Math.round(Math.abs(n) * 100) / 100;
-  const int = Math.trunc(rounded);
-  const cents = Math.round((rounded - int) * 100);
-  const head = speakUnsigned(int);
-  const body = `${head} Komma ${ONES[Math.floor(cents / 10)]} ${ONES[cents % 10]}`;
+  const parts = cardMoneyParts(n);
+  if (!parts) return null;
+  const head = speakUnsigned(parts.int);
+  const body = `${head} Komma ${ONES[Math.floor(parts.cents / 10)]} ${ONES[parts.cents % 10]}`;
   const unit = cardCurrencySpeech(currency, "de", false) ?? "Dollar";
-  return neg ? `minus ${body} ${unit}` : `${body} ${unit}`;
+  return parts.negative ? `minus ${body} ${unit}` : `${body} ${unit}`;
 }
 
 function ordinalInCase(ordinal: string, gramCase: "nom" | "dat"): string {

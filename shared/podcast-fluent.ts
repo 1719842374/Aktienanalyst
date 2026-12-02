@@ -12,8 +12,8 @@ import { DE_NOUN_LEMMAS } from "./de-nouns";
 import { EN_COMMON_WORDS } from "./en-common";
 import { countryPhrases, PODCAST_PLACEHOLDERS, type PodcastFacts, type PodcastMeasures } from "./podcast-facts";
 import { chaptersForSource } from "./podcast-script";
-import { cardCurrencySpeech } from "./risk-adjusted-target";
-import { roundedParts, speakPercent, speakPriceShown, speakPriceUsd } from "./podcast-speak";
+import { cardCurrencySpeech, cardMoneyParts, cardPercentParts } from "./risk-adjusted-target";
+import { roundedParts, speakPercent, speakPercentShown, speakPriceShown, speakPriceUsd } from "./podcast-speak";
 
 export interface SpeechFact {
   id: string;
@@ -516,6 +516,12 @@ function percentWords(language: PodcastLanguage, value: number | null): string |
   return language === "de" ? speakPercent(value) : enPercent(value);
 }
 
+function percentShownWords(language: PodcastLanguage, value: number | null): string | null {
+  if (value == null) return null;
+  const abs = Math.abs(value);
+  return language === "de" ? speakPercentShown(abs) : enPercentShown(abs);
+}
+
 function riskMetricTail(language: PodcastLanguage, row: { ew: number | null; impact: number | null; expectedDamage: number | null }): string {
   const bits: string[] = [];
   const ew = percentWords(language, row.ew);
@@ -539,18 +545,24 @@ function shownMoney(language: PodcastLanguage, value: number | null, currency = 
 }
 
 function enMoneyShown(n: number, currency = "USD"): string | null {
-  if (!Number.isFinite(n)) return null;
-  const neg = n < 0;
-  const rounded = Math.round(Math.abs(n) * 100) / 100;
-  const int = Math.trunc(rounded);
-  const cents = Math.round((rounded - int) * 100);
-  const head = speakEnInt(int);
+  const parts = cardMoneyParts(n);
+  if (!parts) return null;
+  const head = speakEnInt(parts.int);
   if (!head) return null;
-  const body = `${head} point ${ONES[Math.floor(cents / 10)]} ${ONES[cents % 10]}`;
-  const words = neg ? `negative ${body}` : body;
-  const one = int === 1 && cents === 0;
+  const body = `${head} point ${ONES[Math.floor(parts.cents / 10)]} ${ONES[parts.cents % 10]}`;
+  const words = parts.negative ? `negative ${body}` : body;
+  const one = parts.int === 1 && parts.cents === 0;
   const unit = cardCurrencySpeech(currency, "en", one) ?? (one ? "dollar" : "dollars");
   return `${words} ${unit}`;
+}
+
+function enPercentShown(n: number): string | null {
+  const parts = cardPercentParts(Math.abs(n));
+  if (!parts) return null;
+  const head = speakEnInt(parts.whole);
+  if (!head) return null;
+  const body = parts.tenth === 0 ? head : `${head} point ${ONES[parts.tenth]}`;
+  return `${body} percent`;
 }
 
 function sameFoldedName(left: string, right: string): boolean {
@@ -568,9 +580,9 @@ function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefi
   const source = "analysis.analystPT+analysis.risks";
   const currency = valuation.currency;
   addFact(out, "ra_pt", shownMoney(language, valuation.analystPt, currency), `${source}.median`);
-  addFact(out, "ra_pt_vs", percentWords(language, Math.abs(valuation.analystVsPricePct)), "section10.analystPt.vsPrice");
+  addFact(out, "ra_pt_vs", percentShownWords(language, Math.abs(valuation.analystVsPricePct)), "section10.analystPt.vsPrice");
   addFact(out, "ra_target", shownMoney(language, valuation.target, currency), "section10.riskAdjustedTarget");
-  addFact(out, "ra_upside", percentWords(language, Math.abs(valuation.upsideVsPricePct)), "section10.riskAdjustedTarget.vsPrice");
+  addFact(out, "ra_upside", percentShownWords(language, Math.abs(valuation.upsideVsPricePct)), "section10.riskAdjustedTarget.vsPrice");
 }
 
 function valuationCodeLines(measures: PodcastMeasures | undefined, language: PodcastLanguage): string[] {
@@ -578,8 +590,8 @@ function valuationCodeLines(measures: PodcastMeasures | undefined, language: Pod
   if (!valuation) return [];
   const target = shownMoney(language, valuation.target, valuation.currency);
   const pt = shownMoney(language, valuation.analystPt, valuation.currency);
-  const up = percentWords(language, Math.abs(valuation.upsideVsPricePct));
-  const ptVs = percentWords(language, Math.abs(valuation.analystVsPricePct));
+  const up = percentShownWords(language, Math.abs(valuation.upsideVsPricePct));
+  const ptVs = percentShownWords(language, Math.abs(valuation.analystVsPricePct));
   if (!target || !pt || !up || !ptVs) return [];
   const de = language === "de";
   const targetBelow = valuation.upsideVsPricePct < 0;
@@ -1737,8 +1749,7 @@ function shownFor(sheet: SpeechSheet, value: number): string | null {
 }
 
 function percentFor(sheet: SpeechSheet, value: number): string | null {
-  const abs = Math.abs(value);
-  return sheet.language === "de" ? speakPercent(abs) : enPercent(abs);
+  return percentShownWords(sheet.language, Math.abs(value));
 }
 
 function valuationPercentMismatch(chapterId: string, sheet: SpeechSheet): string | null {

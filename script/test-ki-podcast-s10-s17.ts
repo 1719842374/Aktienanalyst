@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { buildPodcastFacts, hashPodcastFacts, podcastCardValuation } from "../shared/podcast-facts";
-import { parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
+import { cardMoneyLabel, cardPercentLabel, parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
 import { readFileSync } from "node:fs";
 import { speakPercent, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
 import { invertedDcf } from "../shared/valuation-signal";
@@ -625,9 +625,36 @@ function main(): void {
   const section8 = readFileSync(new URL("../client/src/components/sections/Section8.tsx", import.meta.url), "utf8");
   const formula = readFileSync(new URL("../shared/risk-adjusted-target.ts", import.meta.url), "utf8");
   assert.match(section8, /riskAdjustedTarget\(/);
+  assert.match(section8, /cardMoneyLabel\(/);
+  assert.match(section8, /cardPercentLabel\(/);
   assert.equal(/analystPT \* \(1 - totalExpectedDamage \/ 100\)/.test(section8), false);
   assert.match(formula, /totalDamagePct \/ 100/);
   assert.equal(riskAdjustedTarget(230, nvdaDamage, cardPrice).target, cardVal.target);
+
+  const halfCent = 430.78499999999997;
+  assert.equal(Math.round(halfCent * 100) / 100, 430.79);
+  assert.equal(cardMoneyLabel(halfCent, "USD"), "$430.78");
+  const halfCard = { analystPt: halfCent, price: 100, totalDamagePct: 0, currency: "USD" as const };
+  const halfDe = fallbackParagraph("inversion", buildSpeechSheet(buildPodcastFacts(pack(fresh), NOON, halfCard), "de"));
+  const halfEn = fallbackParagraph("inversion", buildSpeechSheet(buildPodcastFacts(pack(fresh), NOON, halfCard), "en"));
+  assert.match(halfDe, /vierhundertdreißig Komma sieben acht Dollar/);
+  assert.equal(halfDe.includes("Komma sieben neun"), false, halfDe);
+  assert.match(halfEn, /four hundred thirty point seven eight dollars/);
+  assert.equal(halfEn.includes("point seven nine"), false, halfEn);
+  const edgePct = (1.03 / 20 - 1) * 100;
+  assert.equal(cardPercentLabel(edgePct), "-94.8");
+  assert.equal((Math.round(Math.abs(edgePct) * 10) / 10).toFixed(1), "94.9");
+  const edgeCard = { analystPt: 1.03, price: 20, totalDamagePct: 0, currency: "USD" as const };
+  const edgeDe = fallbackParagraph("inversion", buildSpeechSheet(buildPodcastFacts(pack(fresh), NOON, edgeCard), "de"));
+  const edgeEn = fallbackParagraph("inversion", buildSpeechSheet(buildPodcastFacts(pack(fresh), NOON, edgeCard), "en"));
+  assert.match(edgeDe, /vierundneunzig Komma acht Prozent/);
+  assert.equal(edgeDe.includes("Komma neun"), false, edgeDe);
+  assert.match(edgeEn, /ninety four point eight percent/);
+  assert.equal(edgeEn.includes("point nine"), false, edgeEn);
+  for (const analystPt of [1.7e308, 1e300, 1e9 + 1, Number.NaN]) {
+    assert.equal(parsePodcastCard({ analystPt, price: 10, totalDamagePct: 1, currency: "USD" }), null, String(analystPt));
+  }
+  assert.equal(parsePodcastCard({ analystPt: 1e9, price: 10, totalDamagePct: 0, currency: "USD" })?.analystPt, 1e9);
 
   console.log("ok ki podcast s10 s17 s3");
 }

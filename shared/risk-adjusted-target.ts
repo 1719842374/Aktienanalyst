@@ -1,8 +1,12 @@
 /**
  * Risk-Adjusted Target wie Karte 10 (Section8): Analyst-PT × (1 − Summe expectedDamage / 100).
- * Die Anzeige rundet den Betrag auf zwei Stellen und die Prozente auf eine Stelle.
+ * Betrag und Prozente werden mit derselben Formatierung gesprochen, die die Karte zeigt.
  */
+import { formatCurrency } from "./currency-format";
+
 export const CARD_CURRENCIES = ["USD", "EUR", "GBP", "GBp", "GBX", "JPY", "CHF"] as const;
+/** Kurs und Analyst-PT bleiben in diesem Rahmen. Darüber bricht die Sprechform. */
+export const CARD_AMOUNT_MAX = 1e9;
 export type CardCurrency = (typeof CARD_CURRENCIES)[number];
 
 const CURRENCY_SPEECH: Record<CardCurrency, { de: string; en: string; enOne: string }> = {
@@ -55,6 +59,48 @@ function damageInRange(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
 }
 
+function amountInRange(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= CARD_AMOUNT_MAX;
+}
+
+/** Dieselbe Zeichenkette wie formatCurrency(..., 2) auf Karte 10. */
+export function cardMoneyLabel(value: number, currency?: string | null): string {
+  return formatCurrency(value, 2, currency);
+}
+
+/** Dieselbe Zeichenkette wie Number#toFixed(1) auf Karte 10, ohne Prozentzeichen. */
+export function cardPercentLabel(value: number): string {
+  if (!Number.isFinite(value)) return (0).toFixed(1);
+  return value.toFixed(1);
+}
+
+/** Ziffern von cardMoneyLabel, ohne Währungssymbol und ohne Tausenderzeichen. */
+export function cardMoneyParts(value: number): { negative: boolean; int: number; cents: number } | null {
+  if (!Number.isFinite(value)) return null;
+  const label = Math.abs(value).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+    useGrouping: false,
+  });
+  const [whole, frac] = label.split(".");
+  const int = Number(whole);
+  const cents = Number(frac);
+  if (!Number.isInteger(int) || !Number.isInteger(cents) || cents < 0 || cents > 99) return null;
+  return { negative: value < 0, int, cents };
+}
+
+/** Ziffern von cardPercentLabel. */
+export function cardPercentParts(value: number): { negative: boolean; whole: number; tenth: number } | null {
+  if (!Number.isFinite(value)) return null;
+  const label = value.toFixed(1);
+  const negative = label.startsWith("-");
+  const [whole, frac] = label.slice(negative ? 1 : 0).split(".");
+  const int = Number(whole);
+  const tenth = Number(frac);
+  if (!Number.isInteger(int) || !Number.isInteger(tenth) || tenth < 0 || tenth > 9) return null;
+  return { negative, whole: int, tenth };
+}
+
 function allowedCurrency(value: unknown): value is CardCurrency {
   return typeof value === "string" && (CARD_CURRENCIES as readonly string[]).includes(value.trim());
 }
@@ -86,8 +132,7 @@ export function parsePodcastCard(data: unknown): PodcastCardValuation | null {
   const price = row.price ?? row.currentPrice;
   const currency = typeof row.currency === "string" ? row.currency.trim() : row.currency;
   if (!damageInRange(totalDamagePct)) return null;
-  if (typeof analystPt !== "number" || !Number.isFinite(analystPt) || analystPt <= 0) return null;
-  if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) return null;
+  if (!amountInRange(analystPt) || !amountInRange(price)) return null;
   if (!allowedCurrency(currency)) return null;
   return { analystPt, price, totalDamagePct, currency };
 }
