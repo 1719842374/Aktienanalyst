@@ -903,23 +903,92 @@ export async function fmpStockList(): Promise<Array<{ symbol: string; companyNam
 const fxRateCache = new Map<string, { rate: number; fetchedAt: number }>();
 const FX_CACHE_TTL_MS = 60 * 60 * 1000; // 1h — FX doesn't need to be real-time for this use case
 
-export async function getFxRateToUsd(currency: string): Promise<number> {
+/** Grund, wenn kein FX-Kurs da ist. Kein Kurs 1 als Ersatz. */
+export const FX_RATE_UNAVAILABLE_REASON = "FX-Kurs nicht verfügbar";
+
+export type FxMissingMark = {
+  from: string;
+  reason: typeof FX_RATE_UNAVAILABLE_REASON;
+};
+
+type FxQuoteLoader = (pair: string) => Promise<{ price?: unknown } | null>;
+let loadFxQuote: FxQuoteLoader = (pair) => fmpQuote(pair);
+
+/** Tests: FX-Quote ersetzen. null stellt fmpQuote wieder her. */
+export function setFxQuoteLoaderForTests(loader: FxQuoteLoader | null): void {
+  loadFxQuote = loader ?? ((pair) => fmpQuote(pair));
+}
+
+export function clearFxRateCacheForTests(): void {
+  fxRateCache.clear();
+}
+
+export async function getFxRateToUsd(currency: string): Promise<number | null> {
   const cur = (currency || "USD").toUpperCase();
   if (cur === "USD") return 1;
   const cached = fxRateCache.get(cur);
   if (cached && Date.now() - cached.fetchedAt < FX_CACHE_TTL_MS) return cached.rate;
   try {
-    const q = await fmpQuote(`${cur}USD`);
+    const q = await loadFxQuote(`${cur}USD`);
     const rate = Number(q?.price);
     if (rate > 0 && rate < 1000) {
       fxRateCache.set(cur, { rate, fetchedAt: Date.now() });
       return rate;
     }
-  } catch { /* fall through to stale cache / 1 */ }
+  } catch { /* fall through to stale cache / null */ }
   // Stale cache is still better than silently treating foreign currency as USD
   if (cached) return cached.rate;
-  console.warn(`[FX] Could not fetch ${cur}USD rate — financial figures may be misdenominated`);
-  return 1;
+  console.warn(`[FX] Could not fetch ${cur}USD rate — figures left n/a (${FX_RATE_UNAVAILABLE_REASON})`);
+  return null;
+}
+
+export function readFxMissing(row: unknown): FxMissingMark | null {
+  if (!row || typeof row !== "object") return null;
+  const mark = (row as { _fxMissing?: { from?: unknown; reason?: unknown } })._fxMissing;
+  if (!mark || mark.reason !== FX_RATE_UNAVAILABLE_REASON || typeof mark.from !== "string" || !mark.from) return null;
+  return { from: mark.from, reason: FX_RATE_UNAVAILABLE_REASON };
+}
+
+/** Erste Zeile mit FX-Lücke in Abschluss oder Schätzungen. */
+export function statementFxMissingMark(
+  financials: { income?: unknown; cashflow?: unknown; balanceSheet?: unknown } | null | undefined,
+  estimates?: unknown,
+): FxMissingMark | null {
+  const buckets = [financials?.income, financials?.cashflow, financials?.balanceSheet, estimates];
+  for (const bucket of buckets) {
+    const rows = Array.isArray(bucket) ? bucket : [];
+    for (const row of rows) {
+      const mark = readFxMissing(row);
+      if (mark) return mark;
+    }
+  }
+  return null;
+}
+
+/** Betrag vor dem Nullsetzen, nur auf Zeilen mit FX-Lücke. Für Verhältnisse, nicht als USD. */
+export function reportedAmount(row: unknown, field: string): number | null {
+  if (!row || typeof row !== "object") return null;
+  const reported = (row as { _fxMissing?: { reported?: Record<string, unknown> } })._fxMissing?.reported;
+  const value = reported?.[field];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function reportedGrowthPct(latest: unknown, previous: unknown, field: string): number | null {
+  const end = reportedAmount(latest, field);
+  const start = reportedAmount(previous, field);
+  if (end == null || start == null || !(start > 0)) return null;
+  return ((end - start) / start) * 100;
+}
+
+export function reportedSharePct(row: unknown, partField: string, wholeField: string): number | null {
+  return reportedCrossSharePct(row, partField, row, wholeField);
+}
+
+export function reportedCrossSharePct(partRow: unknown, partField: string, wholeRow: unknown, wholeField: string): number | null {
+  const part = reportedAmount(partRow, partField);
+  const whole = reportedAmount(wholeRow, wholeField);
+  if (part == null || whole == null || !(whole > 0)) return null;
+  return (part / whole) * 100;
 }
 
 // Converts the numeric financial-statement fields of a FMP income/cashflow/balance-sheet
@@ -949,11 +1018,24 @@ export const FX_CONVERTIBLE_FIELDS = new Set([
   "investedCapital", "freeCashFlowToFirm", "freeCashFlowToEquity", "grahamNumber", "grahamNetNet",
 ]);
 
+function blankFxAmounts<T extends Record<string, any>>(row: T, currency: string): T {
+  const reported: Record<string, number> = {};
+  const next: Record<string, any> = { ...row };
+  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
+    if (typeof next[field] === "number") {
+      reported[field] = next[field];
+      next[field] = null;
+    }
+  }
+  next._fxMissing = { from: currency, reason: FX_RATE_UNAVAILABLE_REASON, reported };
+  return next as T;
+}
+
 export async function convertFmpRowToUsd<T extends Record<string, any>>(row: T): Promise<T> {
   const currency = row?.reportedCurrency;
   if (!currency || currency === "USD") return row;
   const rate = await getFxRateToUsd(currency);
-  if (rate === 1) return row; // fetch failed — leave as-is rather than guess
+  if (rate == null) return blankFxAmounts(row, currency);
   const converted: any = { ...row };
   for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
     if (typeof converted[field] === "number") converted[field] = converted[field] * rate;
@@ -969,7 +1051,7 @@ export async function convertFmpRowsToUsd<T extends Record<string, any>>(rows: T
   const currency = rows[0]?.reportedCurrency;
   if (!currency || currency === "USD") return rows;
   const rate = await getFxRateToUsd(currency);
-  if (rate === 1) return rows;
+  if (rate == null) return rows.map((row) => blankFxAmounts(row, currency));
   return rows.map((row) => {
     const converted: any = { ...row };
     for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
