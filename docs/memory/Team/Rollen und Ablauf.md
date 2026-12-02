@@ -124,4 +124,4 @@ Ergänzend (Stabschef-Präzisierung): Team 2 arbeitet im selben TEAM-ABLAUF, pr�
 
 Zusatzpunkt, nur angehängt. Die Punkte 1)–6) vom 25.11.2026 16:19 Europe/Madrid bleiben unverändert gültig. Kanonische Stelle des Blocks ist diese Notiz.
 
-Ergänzung 02.12.2026 22:42: Team Ideengenerierung 2 und die Delegationsregel. Verweis: der Abschnitt „Team Ideengenerierung 2“ in dieser Datei (`docs/memory/Team/Rollen und Ablauf.md`). Team 2 arbeitet im selben Ablauf. Merge erst nach DC Diff-GO durch die GitHub-Lane.
+Ergänzung 02.12.2026 22:42: Team Ideengenerierung 2 und die Delegationsregel. Verweis: der Abschnitt „Team Ideengenerierung 2“ in dieser Datei (`docs/memory/Team/Rollen und Ablauf.md`). Team 2 arbeitet im selben Ablauf. Merge erst nach DC Diff-GO durch die GitHub-Lane; bei UI zusätzlich Tester-PASS laut TEAM-ABLAUF 2e).
