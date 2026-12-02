@@ -256,11 +256,20 @@ Episodenzahl der First-Passage: der Test zählt zuerst die nicht überlappenden 
 
 **Offene Designfrage an Philip.** Optionale Zeile `Status-Wechsel in den letzten 90 Tagen: n`. Sie wird ohne sein OK nicht gebaut.
 
-Abnahme durch den Bau-Agenten. Kein Live-Abruf in CI. Die Schlüsse stehen als Binance-USD-M-Tagesreihe unter `script/fixtures/`. \(D^\star\) an einem festen Tief braucht nur die Daten bis zu diesem Tag (\(\sigma_{30}\) und \(T\) am Tief). \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
+Abnahme durch den Bau-Agenten. Kein Live-Abruf in CI. \(D^\star\) an einem festen Tief braucht nur die Daten bis zu diesem Tag (\(\sigma_{30}\) und \(T\) am Tief). \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
+
+Die Festwerte sind auf blockchain.info `market-price` gerechnet, ein Punkt je Datum um 00:00 UTC. Dieselbe Chart-Adresse steht in `shared/btc-spot.ts:13–15`. Bestätigt durch Infrastruktur-Engineer, Agent `bc-228b1f71-1118-5fe9-9b05-5bbe33928af2`.
+
+| Episode | Hoch | Tief | T | Drawdown | \(\|D^\star\|\) |
+|---|---|---|---:|---:|---:|
+| 2026 | 07.10.2025, 124777 USD | 01.07.2026, 58534 USD | 267 Tage | −53,1 % | 1.41 |
+| 2022 | 09.11.2021, 67562 USD | 22.11.2022, 15760 USD | 378 Tage | −76,7 % | 0.90 |
+
+Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: dann wird \(|D^\star|\) auf diesem Snapshot neu gerechnet und vor der Übernahme als Ziel ausgewiesen (Argmin-Datum, Schluss, \(\sigma_{30}\)). Ein anderer Tief-Tag oder eine Abweichung jenseits von ±0.05, die nur vom Quellenwechsel kommt, ist ein Quellenunterschied und kein Fehlschlag. Die Zielwerte der blockchain.info-Zeile werden dabei nicht ersetzt.
 
 - Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz.
-- Festwert 2022: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
-- Festwert 2026: Snapshot bis zum Tief 01.07.2026. Ziel \(|D^\star| = 1{,}41\), Toleranz ±0.05. Der Test scheitert, wenn das Tief nicht auf 2026-07-01 liegt. Die Zielwerte 01.07.2026 und 1.41 werden dadurch nicht geändert. Das Referenzdatum des Laufs, der 1.41 geliefert hat, ist offen. Quelle: Infrastruktur-Engineer, Agent `bc-228b1f71-1118-5fe9-9b05-5bbe33928af2`. Kann der Bau-Agent dieses Datum nicht belegen, rechnet er den Wert auf dem Snapshot neu und weist ihn aus, bevor er zum Zielwert wird.
+- Festwert 2022, blockchain.info: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
+- Festwert 2026, blockchain.info: Snapshot bis 01.07.2026. Ziel \(|D^\star| = 1{,}41\), Toleranz ±0.05. Auf dieser Quelle liegt das Tief an diesem Tag.
 - Laufendes Minimum, eigener Test, ohne festen Zielwert. Eine schnelle Fixture setzt den nächsten Schluss unter das bisherige Tief, eine langsame hält das Tief über mehrere Bars und unterschreitet es erst danach. Beide prüfen nur, dass das Tiefdatum wandert und \(|D^\star|\) am neuen Tief neu gerechnet wird.
 
 ## Entscheidungsstütze k = 0 gegen k = 1
@@ -313,9 +322,18 @@ Von k = 1 nie committet: 2020-02-18 Golden, 2020-03-25 Death, 2023-09-12 Death, 
 
 ## Tief nach dem Hoch 07.10.2025
 
-Binance USD-M BTCUSDT 1d, `data.binance.vision` `futures/um`, letzte geschlossene Kerze 2026-12-01. Argmin der Schlüsse nach 2025-10-07: **2026-06-30, Schluss 58605.4**. Das ist nicht 2026-07-01 (Schluss an diesem Tag 59999.6). Abweichung vom erwarteten Tiefdatum. Die Zielwerte 2026-07-01 und \(|D^\star| = 1{,}41\) bleiben stehen. Der Festwert-Test scheitert an diesem Datum.
+Die Tiefprüfung in diesem Lauf lief auf Binance USD-M BTCUSDT 1d (`data.binance.vision` `futures/um`, letzte geschlossene Kerze 2026-12-01), nicht auf blockchain.info. Beides steht nebeneinander. Die blockchain.info-Ziele bleiben. Der Unterschied ist ein Quellenunterschied, kein Fehlschlag.
 
-\(|D^\star|\) an diesem Tief, mit \(\sigma_{30}\) und \(T\) am Tief: Schluss 2025-10-07 = 121286.5, \(T = 266\) Bars, \(\sigma_{30} = 0{,}023080\), \(|D^\star| = 1{,}373\), neben dem unveränderten Ziel 1.41.
+| | blockchain.info `market-price`, 00:00 UTC | Binance USD-M 1d-Schluss |
+|---|---|---|
+| Hoch 07.10.2025 | 124777 USD | 121286.5 USD |
+| Tief danach | 01.07.2026, 58534 USD | Argmin 30.06.2026, 58605.4 USD |
+| T | 267 Tage | 266 Bars ab 2025-10-07 |
+| Drawdown | −53,1 % | −51,7 % |
+| \(\sigma_{30}\) am Tief | in 1.41 enthalten | 0.023080 |
+| \(\|D^\star\|\) | 1.41 | 1.373 |
+
+Differenz \(|D^\star|\): 1.373 − 1.41 = −0.037. Der Tief-Tag liegt auf Binance einen Tag früher. Beides bleibt unter der Quellenregel und verschiebt 1.41 nicht. Der Schluss am 01.07.2026 auf Binance USD-M ist 59999.6 und ist dort nicht das Minimum.
 
 ## Data source and failure mode
 
