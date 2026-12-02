@@ -1,0 +1,306 @@
+/**
+ * Fragilitäts-Ampel Release 1. Nur Anzeige, kein Score-Einfluss.
+ * Ausführen: npx tsx script/test-revenue-fragility.ts
+ */
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { calculateDCF } from "../shared/valuation-signal";
+import { computeOverallScore } from "../shared/bias-fixes";
+import {
+  FRAGILITY_MIN_COVERAGE_V1,
+  FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1,
+  FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
+  FRAGILITY_THRESHOLDS_V1,
+  computeRevenueFragility,
+  fragilityDotClass,
+  fragilityFStar,
+  fragilityFrameClass,
+  fragilityTooltip,
+  isResidualSegmentName,
+} from "../shared/revenue-fragility";
+
+let failed = 0;
+function check(name: string, condition: boolean, detail?: string) {
+  if (condition) console.log(`  ✅ ${name}`);
+  else {
+    failed++;
+    console.log(`  ❌ ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+function close(actual: number | undefined, expected: number, digits = 6): boolean {
+  return typeof actual === "number" && Number.isFinite(actual) && Math.abs(actual - expected) < 10 ** -digits;
+}
+
+const filing = { source: "fmp" as const };
+
+console.log("\n=== Schwellen, benannt und versioniert ===");
+check("Gelb ab 25, Rot ab 50", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
+check("Einzelregel 50, Hysterese 45", FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 === 50 && FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1 === 45);
+check("Abdeckung 70 %", FRAGILITY_MIN_COVERAGE_V1 === 0.7);
+
+console.log("\n=== HHI, roh, nicht normiert ===");
+{
+  const even = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "A", revenue: 25, percentage: 25 },
+        { name: "B", revenue: 25, percentage: 25 },
+        { name: "C", revenue: 25, percentage: 25 },
+        { name: "D", revenue: 25, percentage: 25 },
+      ],
+    },
+    region: { ...filing, companyRevenue: 100, segments: [] },
+  });
+  check("vier gleiche Segmente: F = 25", close(even.f, 25), String(even.f));
+  check("vier gleiche Segmente: gelb, Grenze inklusive", even.color === "yellow" && even.dimension === "product");
+  check("N_eff = 100/F = 4", close(even.nEff, 4), String(even.nEff));
+  check("F* bei Gleichverteilung ist 0", even.product.f != null && close(fragilityFStar(even.product.f, 4) ?? NaN, 0));
+
+  const five = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [1, 2, 3, 4, 5].map((n) => ({ name: `S${n}`, revenue: 20, percentage: 20 })),
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("fünf gleiche Segmente: F = 20, grün", close(five.f, 20) && five.color === "green", `${five.f} ${five.color}`);
+
+  const half = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Links", revenue: 50, percentage: 50 },
+        { name: "Rechts", revenue: 50, percentage: 50 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("50/50: F = 50", close(half.f, 50), String(half.f));
+  check("50/50 ist rot", half.color === "red" && half.status === "ok");
+  check("50/50 löst die Einzelregel nicht aus (Anteil nicht über 50)", half.singleSegmentRed === false);
+  check("50/50: N_eff = 2", close(half.nEff, 2));
+  check("50/50: F* = 0, nur Info, nicht die Farbe", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "red");
+  check("grobe Berichtsstruktur bei 2 Segmenten", half.coarseReporting === true);
+  const tip = fragilityTooltip(half);
+  check("Tooltip nennt Abhängigkeit und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
+}
+
+console.log("\n=== n/a, grau, nie grün ===");
+{
+  const one = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [{ name: "Nur", revenue: 100, percentage: 100 }],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("ein Segment: n/a", one.status === "na" && one.color === "na");
+  check("ein Segment nennt den Grund", (one.reason ?? "").includes("Nur ein Segment gemeldet"));
+  check("ein Segment ist nicht grün", one.color !== "green" && !fragilityFrameClass("na").includes("emerald"));
+
+  const thin = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 1000,
+      segments: [
+        { name: "A", revenue: 349, percentage: 34.9 },
+        { name: "B", revenue: 350, percentage: 35 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("Abdeckung 69,9 %: n/a", thin.status === "na" && (thin.reason ?? "").includes("70"), thin.reason);
+
+  const edge = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 1000,
+      segments: [
+        { name: "A", revenue: 350, percentage: 35 },
+        { name: "B", revenue: 350, percentage: 35 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("Abdeckung 70 % zählt", edge.status === "ok" && close(edge.f, 50), `${edge.status} ${edge.f} ${edge.reason ?? ""}`);
+
+  const curated = computeRevenueFragility({
+    product: {
+      source: "curated",
+      companyRevenue: 100,
+      segments: [
+        { name: "A", revenue: 40, percentage: 40 },
+        { name: "B", revenue: 30, percentage: 30 },
+        { name: "C", revenue: 30, percentage: 30 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("kuratierte Liste: n/a ohne Zahl", curated.status === "na" && curated.f == null && (curated.reason ?? "").includes("kuratierter Liste"));
+  check("kuratiert ist grau", curated.color === "na");
+}
+
+console.log("\n=== Restzeilen und 50-%-Regel ===");
+{
+  check("Other ist Restzeile", isResidualSegmentName("Other") && isResidualSegmentName("All Other"));
+  check("Eliminierungen sind Restzeilen", isResidualSegmentName("Other activities and eliminations") && isResidualSegmentName("Intersegment eliminations"));
+  check("Produktnamen mit Other bleiben", !isResidualSegmentName("Other Diabetes care") && !isResidualSegmentName("Insulin & Other Diabetes"));
+  check("Rest of World bleibt Region", !isResidualSegmentName("Rest of World"));
+
+  const apple = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "iPhone", revenue: 53, percentage: 53 },
+        { name: "Services", revenue: 45, percentage: 45 },
+        { name: "Other", revenue: 2, percentage: 2 },
+      ],
+    },
+    region: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Americas", revenue: 40, percentage: 40 },
+        { name: "Europe", revenue: 30, percentage: 30 },
+        { name: "Greater China", revenue: 20, percentage: 20 },
+        { name: "Rest of World", revenue: 10, percentage: 10 },
+      ],
+    },
+  });
+  const expectedF = 100 * ((53 / 98) ** 2 + (45 / 98) ** 2);
+  check("Other fällt aus dem HHI", apple.product.segmentCount === 2 && close(apple.product.f, expectedF), String(apple.product.f));
+  check("angezeigter Anteil ist der Konzernanteil, iPhone 53 %", close(apple.largestSharePct, 53) && apple.largestName === "iPhone", String(apple.largestSharePct));
+  check("Produkt-F über Region-F, Label Produkt", apple.dimension === "product" && apple.dimensionLabel === "Produkt");
+  check("iPhone über 50 % ist rot", apple.color === "red" && apple.singleSegmentRed === true);
+  const appleTip = fragilityTooltip(apple);
+  check("Tooltip iPhone 53 %", appleTip.includes("iPhone 53 %") && appleTip.includes("N_eff"), appleTip);
+  check("Region bleibt gewertet, Rest of World dabei", apple.region.status === "ok" && apple.region.segmentCount === 4);
+
+  const spread = [46, ...Array.from({ length: 54 }, () => 1)];
+  const names = spread.map((revenue, index) => ({ name: index === 0 ? "Kern" : `Klein ${index}`, revenue, percentage: revenue }));
+  const quiet = computeRevenueFragility({
+    product: { ...filing, companyRevenue: 100, segments: names },
+    region: { source: "none", segments: [] },
+  });
+  check("46 % bei feiner Struktur ist ohne Vorgeschichte nicht rot", quiet.color !== "red" && quiet.singleSegmentRed === false, quiet.color);
+  const held = computeRevenueFragility({
+    product: { ...filing, companyRevenue: 100, segments: names },
+    region: { source: "none", segments: [] },
+    previousSingleSegmentRed: true,
+  });
+  check("Hysterese hält rot über 45 %", held.color === "red" && held.singleSegmentRed === true, held.color);
+
+  const releaseNames = names.map((row) => (row.name === "Kern" ? { ...row, revenue: 45, percentage: 45 } : row));
+  const released = computeRevenueFragility({
+    product: { ...filing, companyRevenue: 100, segments: releaseNames },
+    region: { source: "none", segments: [] },
+    previousSingleSegmentRed: true,
+  });
+  check("bei 45 % fällt die Hysterese", released.singleSegmentRed === false && released.color !== "red", `${released.color} ${released.singleSegmentRed}`);
+
+  const forced = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Dominant", revenue: 51, percentage: 51 },
+        { name: "B", revenue: 7, percentage: 7 },
+        { name: "C", revenue: 7, percentage: 7 },
+        { name: "D", revenue: 7, percentage: 7 },
+        { name: "E", revenue: 7, percentage: 7 },
+        { name: "F", revenue: 7, percentage: 7 },
+        { name: "G", revenue: 7, percentage: 7 },
+        { name: "H", revenue: 7, percentage: 7 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("51 % macht rot, auch wenn F unter 50 liegt", forced.color === "red" && forced.singleSegmentRed === true && (forced.f ?? 100) < 50, `${forced.f} ${forced.color}`);
+}
+
+console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
+{
+  const regionWins = computeRevenueFragility({
+    product: {
+      source: "curated",
+      companyRevenue: 100,
+      segments: [
+        { name: "A", revenue: 50, percentage: 50 },
+        { name: "B", revenue: 50, percentage: 50 },
+      ],
+    },
+    region: {
+      source: "sec",
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 70, percentage: 70 },
+        { name: "Süd", revenue: 30, percentage: 30 },
+      ],
+    },
+  });
+  check("kuratiertes Produkt bleibt n/a, Region aus dem Filing zählt", regionWins.product.status === "na" && regionWins.dimension === "region" && regionWins.dimensionLabel === "Region");
+  check("SEC ist eine Filing-Quelle", regionWins.status === "ok" && regionWins.color === "red");
+
+  const moduleSource = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
+  check("keine Ticker-Sonderfälle in der Rechnung", !/\b(AAPL|MSFT|NVO|ASML|TSM)\b/.test(moduleSource));
+}
+
+console.log("\n=== Farbe nur Rahmen und Punkt ===");
+{
+  for (const color of ["green", "yellow", "red", "na"] as const) {
+    const frame = fragilityFrameClass(color);
+    const dot = fragilityDotClass(color);
+    check(`${color}: Rahmen ohne Vollfläche`, frame.includes("bg-transparent") && frame.includes("border") && !/bg-(red|emerald|amber|green|yellow)-/.test(frame), frame);
+    check(`${color}: Punkt trägt die Farbe`, dot.includes("bg-"), dot);
+  }
+  const card = readFileSync(new URL("../client/src/components/ExecSummaryCard.tsx", import.meta.url), "utf8");
+  check("UI-Anker unter der Executive Summary", card.includes('data-testid="exec-summary-fragility"') && card.includes("Umsatzkonzentration"));
+}
+
+console.log("\n=== Score, Rating, DCF byte-gleich ===");
+{
+  const score = computeOverallScore({
+    quantitativeBase: 5,
+    pestelFactor: 1,
+    managementScore: 6,
+    thesisScore: 6,
+    moatMultiplier: 1,
+    technicalComponent: 0.1,
+    positiveGbPct: 4,
+  });
+  check("Gesamtscore bleibt 6.5", score.overallScore === 6.5, String(score.overallScore));
+  check("Rating bleibt LEICHT ATTRAKTIV", score.overallRating === "LEICHT ATTRAKTIV", score.overallRating);
+  const dcf = calculateDCF({
+    fcfBase: 100,
+    haircut: 0,
+    wacc: 10,
+    g1: 0,
+    g2: 0,
+    terminalG: 0,
+    sharesOutstanding: 10,
+    netDebt: 0,
+  });
+  check("DCF je Aktie bleibt 100", Math.abs(dcf.perShare - 100) < 1e-6 && Math.abs(dcf.intrinsicValue - 1000) < 1e-6, String(dcf.perShare));
+  let diff = "";
+  try {
+    diff = execSync("git diff --name-only origin/main -- shared/bias-fixes.ts shared/valuation-signal.ts server/researcher.ts", { encoding: "utf8" });
+  } catch (err) {
+    diff = `git diff fehlgeschlagen: ${err instanceof Error ? err.message : "unbekannt"}`;
+  }
+  check("bias-fixes.ts, valuation-signal.ts und researcher.ts unverändert gegen origin/main", diff.trim() === "", diff.trim());
+  const bias = readFileSync(new URL("../shared/bias-fixes.ts", import.meta.url), "utf8");
+  check("computeOverallScore liest die Ampel nicht", !bias.includes("revenueFragility") && !bias.includes("revenue-fragility"));
+}
+
+if (failed > 0) {
+  console.error(`\n${failed} Checks fehlgeschlagen`);
+  process.exit(1);
+}
+console.log("\nAlle Fragilitäts-Checks grün");

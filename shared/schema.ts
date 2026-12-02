@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { BiasFixPayload, CatalystSource } from "./bias-fixes";
 import type { AnalysisDataSource } from "./data-source";
+import type { RevenueFragility } from "./revenue-fragility";
 
 // === Request Schema ===
 export const analyzeRequestSchema = z.object({
@@ -746,6 +747,10 @@ export interface StockAnalysis {
   // (e.g. "Segmentreporting nicht in den letzten 10-K/20-F enthalten" or
   // "Unternehmen berichtet nur geografisch"). Never a generic "N/A".
   revenueSegmentsMessage?: string;
+  /**
+   * Fragilitäts-Ampel Release 1. Nur Anzeige. computeOverallScore, Rating und DCF lesen das Feld nicht.
+   */
+  revenueFragility?: RevenueFragility;
   isEtf?: boolean;
   isFund?: boolean;
 }
