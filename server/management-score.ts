@@ -813,10 +813,10 @@ export interface ManagementScoreRequestInput {
 
 /**
  * Benannte Parameter der Segmentauswahl.
- * SEGMENT_LEADER_CAP: ab diesem Anteil (als Quote, 0.50 = 50 %) gilt Prio 1
- * nur noch für den Wachstumsführer.
- * HYSTERESIS: unter dieser Quote ist der Anteil nicht dominant. Zwischen
- * HYSTERESIS und CAP bleibt jede steigende Zeile wählbar. Darüber nur der Führer.
+ * SEGMENT_LEADER_CAP: ab diesem Anteil (0.50 = 50 %) gilt Prio 1 nur für den
+ * Wachstumsführer, wenn das Segment im Vorjahr nicht schon darüber lag.
+ * HYSTERESIS: lag der Vorjahresanteil über CAP, bleibt diese Führer-Pflicht,
+ * bis der Anteil unter 0.45 fällt. Sonst gilt CAP.
  * Prio 2 bleibt bei 35 % Anteil und 15 % Wachstum.
  */
 export const SEGMENT_SELECTION_PARAMS = {
@@ -829,6 +829,9 @@ export const SEGMENT_SELECTION_PARAMS = {
 } as const;
 
 export type SegmentCapMode = "hard" | "leader";
+
+/** Laufender Pfad. "leader" erst nach Philips Freigabe auf der Tabelle. */
+export const SEGMENT_SELECTION_MODE: SegmentCapMode = "hard";
 
 /**
  * Restzeilen. Es zählt der ganze Zeilenname, nicht ein Wort darin.
@@ -846,7 +849,9 @@ const RESIDUAL_SEGMENT_NAMES = new Set([
   "other activities and eliminations",
   "corporate",
   "corporate and eliminations",
+  "corporate eliminations",
   "corporate and other",
+  "sonstige",
   "reconciliation",
   "reconciling items",
   "inter segment elimination unallocated amount",
@@ -890,18 +895,29 @@ function positiveGrowthRank(segment: SegmentRow, pool: SegmentRow[]): number {
 }
 
 /**
+ * true, wenn der Anteil die Führer-Pflicht auslöst.
+ * Lag der Vorjahresanteil über CAP, bleibt das so, bis der Anteil unter
+ * HYSTERESIS fällt. Sonst gilt nur CAP.
+ */
+export function leaderCapApplies(sharePct: number, prevSharePct: number | null): boolean {
+  const share = sharePct / 100;
+  const prev = prevSharePct == null ? null : prevSharePct / 100;
+  const wasAboveCap = prev != null && prev > SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP;
+  if (wasAboveCap) return share >= SEGMENT_SELECTION_PARAMS.HYSTERESIS;
+  return share >= SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP;
+}
+
+/**
  * hard: Anteil muss unter SEGMENT_LEADER_CAP liegen.
- * leader: unter HYSTERESIS und im Band bis zum Cap bleibt die Zeile drin.
- * Ab dem Cap nur noch, wenn sie der Wachstumsführer ist.
+ * leader: Führer-Pflicht nach leaderCapApplies, sonst bleibt die Zeile drin.
  */
 function staysInPrio1(segment: SegmentRow, pool: SegmentRow[], capMode: SegmentCapMode): boolean {
-  const share = segment.percentage / 100;
+  const prev = typeof segment.prevPercentage === "number" ? segment.prevPercentage : null;
   switch (capMode) {
     case "hard":
-      return share < SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP;
+      return segment.percentage / 100 < SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP;
     case "leader":
-      if (share < SEGMENT_SELECTION_PARAMS.HYSTERESIS) return true;
-      if (share < SEGMENT_SELECTION_PARAMS.SEGMENT_LEADER_CAP) return true;
+      if (!leaderCapApplies(segment.percentage, prev)) return true;
       return positiveGrowthRank(segment, pool) <= SEGMENT_SELECTION_PARAMS.growthLeaderRank;
     default: {
       const unexpected: never = capMode;
@@ -913,8 +929,8 @@ function staysInPrio1(segment: SegmentRow, pool: SegmentRow[], capMode: SegmentC
 /**
  * Segment-Heuristik.
  * Restzeilen bleiben in der Anzeige und fallen aus der Auswahl.
- * capMode "leader" ist der laufende Pfad. "hard" ist die Variante ohne
- * Führer-Ausnahme, für die Vorher/Nachher-Tabelle.
+ * capMode "hard" ist der Default und der Handler-Pfad, wie auf main.
+ * "leader" bleibt der benannte Modus für die Tabelle, bis Philip ihn freigibt.
  *
  * 1. Positives Wachstum und steigender Anteil, Anteil nach capMode.
  * 2. Wachstum mindestens 15 % und Anteil unter 35 %.
@@ -924,7 +940,7 @@ function staysInPrio1(segment: SegmentRow, pool: SegmentRow[], capMode: SegmentC
  */
 export function identifyNewSegment(
   segments: ManagementScoreRequestInput["segments"],
-  capMode: SegmentCapMode = "leader"
+  capMode: SegmentCapMode = SEGMENT_SELECTION_MODE
 ): { name: string; sharePct: number; sharePrevPct: number | null; growthPct: number | null; fiscalYear?: string; noPriorYearFlag?: boolean; priority: 1 | 2 | 3 } | null {
   if (!Array.isArray(segments) || segments.length === 0) return null;
   const pool = segments.filter((segment) => !isResidualSegmentName(segment.name));
@@ -1131,7 +1147,7 @@ export async function computeManagementScoreForTicker(
   }
   console.log(`[MGMT-SCORE][${upperTicker}] Nach Normalisierung (Matching-Map):`, JSON.stringify(segmentMatchMap));
 
-  const newSeg = identifyNewSegment(input.segments);
+  const newSeg = identifyNewSegment(input.segments, SEGMENT_SELECTION_MODE);
   if (newSeg) {
     console.log(`[MGMT-SCORE][${upperTicker}] Gewaehltes Segment: \"${newSeg.name}\" (Prio ${newSeg.priority}) — share=${newSeg.sharePct}%, prevShare=${newSeg.sharePrevPct ?? "n/a"}, growth=${newSeg.growthPct ?? "n/a"}%`);
   } else {

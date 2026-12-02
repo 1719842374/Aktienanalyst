@@ -1078,9 +1078,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // ONLY used as a fallback when FMP returns 0 rows. NEVER overrides live
       // FMP data.
       if (revenueSegments.length === 0 && revenue > 0) {
-        // Eine Quelle: server/curated-product-segments.ts. Prozente sind
-        // Umsatzanteile aus dem Bericht, nicht nachnormiert. source "curated"
-        // plus Jahr, Währung und URL: belegt, aber kein Live-Messwert.
+        // revenue ist Konzernumsatz × Anteil, gerundet. Das ist nicht der Betrag
+        // aus dem Bericht. filingRevenue und filingAmountUnit tragen diesen
+        // Betrag. Bestehende Leser von revenue bleiben unverändert.
         const filing = curatedFilingForTicker(upperTicker) ?? (adrInfo ? curatedFilingForTicker(fmpSymbol) : undefined);
         if (filing) {
           const filingSource = filingSourceText(filing);
@@ -1096,6 +1096,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             filingSource,
             filingRevenue: row.revenue,
             filingAmountUnit: filing.amountUnit,
+            ...(filing.dimension ? { segmentDimension: filing.dimension } : {}),
           }));
           console.log(`[SEGMENTS] Using curated fallback for ${upperTicker} (FMP had no product data, ${filing.sourceLabel})`);
         }

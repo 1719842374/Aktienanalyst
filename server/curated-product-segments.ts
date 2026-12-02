@@ -25,6 +25,8 @@ export interface CuratedProductFiling {
   /** Wie die Beträge in der Quelle stehen, z. B. "EUR million". */
   amountUnit: string;
   sourceLabel: string;
+  /** Anzeige-Dimension, nur wenn der Bericht sie so nennt. */
+  dimension?: string;
   accession?: string;
   url: string;
   segments: CuratedSegmentAmount[];
@@ -181,6 +183,7 @@ export const CURATED_PRODUCT_FILINGS: Record<string, CuratedProductFiling> = {
     currency: "JPY",
     amountUnit: "JPY million",
     sourceLabel: "Toyota Form 20-F, Geschäftssegment, Umsatz mit externen Kunden, year ended 31 March 2026",
+    dimension: "Geschäftssegment",
     accession: "0001193125-26-264811",
     url: "https://www.sec.gov/Archives/edgar/data/1094517/000119312526264811/d101983d20f.htm",
     segments: [

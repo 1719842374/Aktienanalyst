@@ -633,14 +633,25 @@ export function SegmentEstimateBlock({ data }: Props) {
               <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Umsatz nach Geschäftssegmenten (Business Segments)</h3>
               {(() => {
                 const src = data.revenueSegmentsSource;
-                const fy = data.revenueSegments!.find(s => s.fiscalYear)?.fiscalYear;
-                const currency = data.revenueSegments!.find(s => s.reportedCurrency)?.reportedCurrency;
+                const rows = data.revenueSegments!;
+                const fy = rows.find(s => s.fiscalYear)?.fiscalYear;
+                const currency = rows.find(s => s.reportedCurrency)?.reportedCurrency;
+                const dimension = rows.find(s => s.segmentDimension)?.segmentDimension;
+                const filingHref = rows.map(s => s.filingSource ?? "").map(text => text.match(/https?:\/\/\S+/)?.[0]).find((href): href is string => Boolean(href));
                 const label = src === "sec" ? `Quelle: 10-K/20-F${fy ? ` ${fy}` : ""}`
                   : src === "fmp" ? "Quelle: FMP"
-                  : src === "curated" ? `Quelle: Geschäftsbericht${fy ? ` ${fy}` : ""}${currency ? ` · ${currency}` : ""} · Balken = Umsatzanteil`
+                  : src === "curated" ? `Quelle: Geschäftsbericht${fy ? ` ${fy}` : ""}${currency ? ` · ${currency}` : ""}${dimension ? ` · ${dimension}` : ""} · Balken = Umsatzanteil`
                   : null;
                 return label ? (
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-muted/50 text-muted-foreground font-medium">{label}</span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-muted/50 text-muted-foreground font-medium">
+                    {label}
+                    {src === "curated" && filingHref ? (
+                      <>
+                        {" · "}
+                        <a href={filingHref} className="underline" target="_blank" rel="noreferrer">Bericht</a>
+                      </>
+                    ) : null}
+                  </span>
                 ) : null;
               })()}
             </div>

@@ -440,6 +440,8 @@ export interface RevenueSegment {
   /** Betrag aus dem Bericht, in filingAmountUnit. Nicht der auf den Konzernumsatz skalierte Wert. */
   filingRevenue?: number;
   filingAmountUnit?: string;
+  /** Dimension aus dem Bericht, z. B. Geschäftssegment. */
+  segmentDimension?: string;
   // Management-Score-Fix (05.08.2026): Umsatzanteil (%) dieses Segments in der
   // VORPERIODE — noetig fuer ΔSegment-Anteil (S_Segment.S_Share). undefined,
   // wenn keine Vorperiode gefunden wurde (kein Fake-0).

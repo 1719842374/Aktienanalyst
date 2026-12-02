@@ -16,6 +16,7 @@ import {
   computeQualNewsScore, deriveStructuredNewsAdjustments,
   computeManagementScoreBreakdown,
   deriveStatementTrends, countAvailableDeliveryInputs, identifyNewSegment, computeOldSegmentsGrowth, isResidualSegmentName,
+  leaderCapApplies,
 } from "../server/management-score";
 
 let failed = 0;
@@ -486,8 +487,9 @@ console.log("\n=== identifyNewSegment v2 (Nutzer-Entscheidung 06.08.2026, MSFT-L
     { name: "Dominant", revenue: 60_000_000_000, percentage: 60, growth: 10, prevRevenue: 54_000_000_000, prevPercentage: 55 },
     { name: "Klein", revenue: 40_000_000_000, percentage: 40, growth: 3, prevRevenue: 39_000_000_000, prevPercentage: 40.5 },
   ];
-  const rDominant = identifyNewSegment(dominantSegment as any);
-  check("Wachstumsführer über 50 % bleibt gewählt", rDominant?.name === "Dominant", JSON.stringify(rDominant));
+  const rDominant = identifyNewSegment(dominantSegment as any, "leader");
+  check("Wachstumsführer über 50 % bleibt im Modus leader gewählt", rDominant?.name === "Dominant", JSON.stringify(rDominant));
+  check("Default ist die harte Grenze", identifyNewSegment(dominantSegment as any)?.name !== "Dominant", JSON.stringify(identifyNewSegment(dominantSegment as any)));
   check("harte Grenze lässt den 60-%-Führer aus", identifyNewSegment(dominantSegment as any, "hard")?.name !== "Dominant");
 
   const incumbentNotLeader = [
@@ -508,6 +510,26 @@ console.log("\n=== identifyNewSegment v2 (Nutzer-Entscheidung 06.08.2026, MSFT-L
   check("Other Diabetes care ist keine Restzeile", isResidualSegmentName("Other Diabetes care") === false);
   check("Insulin & Other Diabetes ist keine Restzeile", isResidualSegmentName("Insulin & Other Diabetes") === false);
   check("ein Wort elimination in einem Produktnamen ist keine Restzeile", isResidualSegmentName("Diabetes elimination program") === false);
+  check("Sonstige ist eine Restzeile", isResidualSegmentName("Sonstige") === true);
+  check("Corporate/Eliminations ist eine Restzeile", isResidualSegmentName("Corporate/Eliminations") === true);
+  check("Corporate Eliminations ohne and ist eine Restzeile", isResidualSegmentName("Corporate Eliminations") === true);
+
+  // Hysterese: Vorjahr über CAP hält die Führer-Pflicht bis unter 0,45.
+  // Sonst gilt 0,50. Geprüft für einen Nicht-Führer.
+  const capCases: Array<{ pct: number; prev: number | null; applies: boolean }> = [
+    { pct: 44, prev: 40, applies: false },
+    { pct: 44, prev: 60, applies: false },
+    { pct: 47, prev: 40, applies: false },
+    { pct: 47, prev: 60, applies: true },
+    { pct: 52, prev: 40, applies: true },
+    { pct: 52, prev: 60, applies: true },
+  ];
+  for (const row of capCases) {
+    const prior = row.prev != null && row.prev > 50 ? "Vorjahr über CAP" : "Vorjahr nicht über CAP";
+    check(`Hysterese ${row.pct}% , ${prior}`, leaderCapApplies(row.pct, row.prev) === row.applies, `applies=${leaderCapApplies(row.pct, row.prev)}`);
+  }
+  check("52% Führer bleibt trotz CAP", leaderCapApplies(52, 40) === true);
+  check("47% ohne Vorjahr über CAP löst die Führer-Pflicht nicht aus", leaderCapApplies(47, null) === false);
 
   const residualWinsWithoutFilter = [
     { name: "Other activities and eliminations", revenue: 671, percentage: 0.83, growth: 33.13, prevRevenue: 504, prevPercentage: 0.6 },
