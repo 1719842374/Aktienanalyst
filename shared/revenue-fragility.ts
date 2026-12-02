@@ -169,6 +169,7 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
     lines.push(view?.reason ?? "nicht im Analyseergebnis");
     return lines.join("\n");
   }
+  if (view.dimensionLabel) lines.push(`Dimension: ${view.dimensionLabel}`);
   lines.push(`${view.largestName} ${formatFragilityShare(view.largestSharePct)}`);
   lines.push(`Segmentzahl ${view.segmentCount}`);
   lines.push(`N_eff ${formatFragilityNumber(view.nEff)}`);
@@ -182,6 +183,16 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
 function finitePositive(value: number | null | undefined): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   return value;
+}
+
+/** Nach dem Null-Check eine echte number[]. Kein Element bleibt number | null. */
+function finiteList(values: readonly (number | null)[]): number[] | null {
+  const out: number[] = [];
+  for (const value of values) {
+    if (value == null) return null;
+    out.push(value);
+  }
+  return out;
 }
 
 function isResidualRow(segment: FragilitySegmentInput): boolean {
@@ -233,20 +244,19 @@ function measureDimension(
 
   const scale = percentageScale(kept);
   const companyRevenue = finitePositive(input.companyRevenue);
-  const revenues = kept.map((segment) => finitePositive(segment.revenue));
-  const allRevenue = revenues.every((revenue): revenue is number => revenue != null);
-  const revenueSum = allRevenue ? revenues.reduce((sum, revenue) => sum + revenue, 0) : 0;
-  const revenueCoverage = allRevenue && companyRevenue != null ? revenueSum / companyRevenue : null;
+  const revenueNumbers = finiteList(kept.map((segment) => finitePositive(segment.revenue)));
+  const revenueSum = revenueNumbers == null ? 0 : revenueNumbers.reduce((sum, revenue) => sum + revenue, 0);
+  const revenueCoverage = revenueNumbers != null && companyRevenue != null ? revenueSum / companyRevenue : null;
   const useRevenue = revenueCoverage != null && revenueCoverage <= 1.05;
 
-  const shares = kept.map((segment, index) => {
-    if (useRevenue) return revenues[index] as number;
+  const shareNumbers = finiteList(kept.map((segment, index) => {
+    if (useRevenue && revenueNumbers != null) return revenueNumbers[index] ?? null;
     return companySharePct(segment, scale);
-  });
-  if (shares.some((share) => share == null)) {
+  }));
+  if (shareNumbers == null) {
     return naDimension(id, label, "Abdeckung nicht belegbar");
   }
-  const weightSum = shares.reduce((sum, share) => sum + (share ?? 0), 0);
+  const weightSum = shareNumbers.reduce((sum, share) => sum + share, 0);
   if (weightSum <= 0) return naDimension(id, label, "Abdeckung nicht belegbar");
 
   let coverage: number | null = useRevenue ? revenueCoverage : null;
@@ -266,7 +276,7 @@ function measureDimension(
   let largestName = kept[0]?.name ?? "";
   let largestSharePct = 0;
   kept.forEach((segment, index) => {
-    const weight = shares[index] ?? 0;
+    const weight = shareNumbers[index] ?? 0;
     const mixShare = weight / weightSum;
     squareSum += mixShare * mixShare;
     const rawShare = useRevenue && companyRevenue != null ? (weight / companyRevenue) * 100 : weight;

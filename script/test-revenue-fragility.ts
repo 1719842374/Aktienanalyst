@@ -87,7 +87,7 @@ console.log("\n=== HHI, roh, nicht normiert ===");
   check("50/50: F* = 0, nur Info, nicht die Farbe", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "red");
   check("grobe Berichtsstruktur bei 2 Segmenten", half.coarseReporting === true);
   const tip = fragilityTooltip(half);
-  check("Tooltip nennt Abhängigkeit, Basis und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes(FRAGILITY_BASIS_NOTE) && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
+  check("Tooltip nennt Abhängigkeit, Basis, Dimension und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes(FRAGILITY_BASIS_NOTE) && tip.includes("Dimension: Produkt") && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
 }
 
 console.log("\n=== n/a, grau, nie grün ===");
@@ -264,7 +264,75 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
   });
   check("55/15/15/15 gegen Region 50/30/20 ist rot, Anzeige Region", both.color === "red" && both.dimension === "region" && close(both.product.f, 37, 4) && close(both.region.f, 38, 4), `${both.dimension} ${both.product.f} ${both.region.f}`);
   check("Region 50 % löst die Einzelregel nicht aus, Produkt 55 % schon", both.region.largestSharePct === 50 && both.singleSegmentTriggers?.length === 1 && both.singleSegmentTriggers[0]?.segmentName === "Alpha");
-  check("Tooltip nennt Produkt Alpha", fragilityTooltip(both).includes("Treiber: Produkt · Alpha 55 %"));
+  check("Tooltip nennt Produkt Alpha", fragilityTooltip(both).includes("Dimension: Region") && fragilityTooltip(both).includes("Treiber: Produkt · Alpha 55 %"));
+
+  // 10-K FY2025, Acc. 0000320193-25-000079, Jahr bis 27.09.2025, Mio. USD.
+  // Fünf Produktkategorien und fünf berichtspflichtige Segmente, Summe je 416161. Kein Korrekturfaktor.
+  const aapl10k = computeRevenueFragility({
+    product: {
+      source: "sec",
+      companyRevenue: 416161,
+      segments: [
+        { name: "iPhone", revenue: 209586 },
+        { name: "Mac", revenue: 33708 },
+        { name: "iPad", revenue: 28023 },
+        { name: "Wearables, Home and Accessories", revenue: 35686 },
+        { name: "Services", revenue: 109158 },
+      ],
+    },
+    region: {
+      source: "sec",
+      companyRevenue: 416161,
+      segments: [
+        { name: "Americas", revenue: 178353 },
+        { name: "Europe", revenue: 111032 },
+        { name: "Greater China", revenue: 64377 },
+        { name: "Japan", revenue: 28703 },
+        { name: "Rest of Asia Pacific", revenue: 33696 },
+      ],
+    },
+  });
+  check("AAPL 10-K FY2025 Produkt-F 34,09", close(aapl10k.product.f, 34.09, 2), String(aapl10k.product.f));
+  check("AAPL 10-K FY2025 Region-F 29,01", close(aapl10k.region.f, 29.01, 2), String(aapl10k.region.f));
+  check("AAPL iPhone 50,36 % ist rot über die 50-%-Regel", close(aapl10k.largestSharePct, 50.36, 2) && aapl10k.largestName === "iPhone" && aapl10k.color === "red" && aapl10k.singleSegmentRed === true && aapl10k.dimension === "product", `${aapl10k.largestSharePct} ${aapl10k.color}`);
+  check("AAPL Tooltip nennt Dimension Produkt", fragilityTooltip(aapl10k).includes("Dimension: Produkt") && fragilityTooltip(aapl10k).includes("Treiber: Produkt · iPhone"));
+  check("AAPL fünf Regionen", aapl10k.region.segmentCount === 5);
+
+  const ninety = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Gross", revenue: 90, percentage: 90 },
+        { name: "Klein", revenue: 10, percentage: 10 },
+      ],
+    },
+    region: { source: "none", segments: [] },
+  });
+  check("90/10 hat F 82 und ist rot", close(ninety.f, 82) && ninety.color === "red", String(ninety.f));
+
+  // Microsoft 10-K, Acc. 0000950170-25-100235, Jahr bis 30.06.2025, Mio. USD. Kein Korrekturfaktor.
+  const msft10k = computeRevenueFragility({
+    product: {
+      source: "sec",
+      companyRevenue: 281724,
+      segments: [
+        { name: "Productivity and Business Processes", revenue: 120810 },
+        { name: "Intelligent Cloud", revenue: 106265 },
+        { name: "More Personal Computing", revenue: 54649 },
+      ],
+    },
+    region: {
+      source: "sec",
+      companyRevenue: 281724,
+      segments: [
+        { name: "United States", revenue: 144546 },
+        { name: "Other countries", revenue: 137178 },
+      ],
+    },
+  });
+  check("MSFT 10-K FY2025 Produkt-F 36,38 und Region-F 50,03", close(msft10k.product.f, 36.38, 2) && close(msft10k.region.f, 50.03, 2), `${msft10k.product.f} ${msft10k.region.f}`);
+  check("MSFT zwei Regionen, Anzeige Region, rot schon über F", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.color === "red" && (msft10k.f ?? 0) >= 50);
 }
 
 console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
