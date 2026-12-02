@@ -12,8 +12,8 @@ Dieses Skript ändert keinen Score und läuft nicht in CI.
 Spot: Binance BTCUSDT 1d, data.binance.vision, nur vollständig geschlossene Kerzen.
 USD-M: dieselbe Börse, futures/um, für das Tief nach dem Hoch 2025-10-07.
 
-Aufruf: python3 script/btc-hysteresis-k-comparison.py
-Kein CI-Lauf. Netz nur für den Archivabruf.
+Aufruf: python3 script/btc-hysteresis-k-comparison.py --fixtures
+Der volle Lauf lädt das Archiv und ist nicht der CI-Pflichtteil.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import io
 import json
 import math
 import random
+import sys
 import zipfile
 from datetime import datetime, timezone
 from urllib.error import HTTPError
@@ -589,7 +590,7 @@ def four_flags(
     signal: list[float | None],
     index: int,
     side: str,
-    variant: str = "signal",
+    variant: str,
 ) -> tuple[bool, bool, bool, bool]:
     price = closes[index]
     slow = ma200[index]
@@ -622,7 +623,7 @@ def four_hit(
     signal: list[float | None],
     index: int,
     side: str,
-    variant: str = "signal",
+    variant: str,
 ) -> bool:
     return all(four_flags(closes, ma50, ma200, macd, signal, index, side, variant))
 
@@ -673,7 +674,7 @@ def report_ampel(dates: list[str], closes: list[float], spreads: list[float | No
         gap = None if position + 1 == len(raw) else nxt - cross["index"]
         ever = None
         for cursor in range(cross["index"], nxt):
-            if four_hit(closes, ma50, ma200, macd, signal, cursor, cross["type"]):
+            if four_hit(closes, ma50, ma200, macd, signal, cursor, cross["type"], "signal"):
                 ever = cursor - cross["index"]
                 break
         if ever is None:
@@ -699,7 +700,7 @@ def report_ampel(dates: list[str], closes: list[float], spreads: list[float | No
         )
 
     print(
-        f"\n== 4/4 window={CONFIRM_WINDOW_BARS} n={len(raw)} within={within} later={later} never={never}"
+        f"\n== Variante A 4/4 window={CONFIRM_WINDOW_BARS} n={len(raw)} within={within} later={later} never={never}"
     )
     print(" all", qtext(waits))
     print(" golden", qtext(by_side["golden"]))
@@ -907,7 +908,7 @@ def report_wait_and_criteria(
     print(" wait", quartiles(waits))
     print(" share", quartiles(shares))
 
-    print("== criteria inside 90 for unconfirmed")
+    print("== criteria inside 90 for unconfirmed Variante A")
     for row in rows:
         if row["hit"] is not None:
             continue
@@ -916,7 +917,7 @@ def report_wait_and_criteria(
         best_at = None
         end = min(cross["index"] + CONFIRM_WINDOW_BARS, len(closes))
         for cursor in range(cross["index"], end):
-            count = sum(four_flags(closes, ma50, ma200, macd, signal, cursor, cross["type"]))
+            count = sum(four_flags(closes, ma50, ma200, macd, signal, cursor, cross["type"], "signal"))
             if count > best:
                 best = count
                 best_at = cursor - cross["index"]
@@ -1032,6 +1033,75 @@ def report_variants(
                 f"mfe90={fmt(None if path90 is None else path90['mfe'])} "
                 f"sigma90={fmt(sigma)} {label}"
             )
+
+
+def empirical_percentile(value: float, sample: list[float]) -> float | None:
+    if not sample:
+        return None
+    return sum(1 for item in sample if item <= value) / len(sample)
+
+
+def report_live_case(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
+    raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
+    if not raw:
+        print("LIVE none")
+        return
+    cross = raw[-1]
+    last = len(closes) - 1
+    bars = last - cross["index"]
+    ma50 = sma_series(closes, 50)
+    ma200 = sma_series(closes, 200)
+    macd, sig = macd_lines(closes)
+    print(f"\n== live {cross['date']} {cross['type']} asof={dates[last]} bars={bars} px={closes[last]:.2f}")
+    for variant in ("signal", "rising"):
+        flags = four_flags(closes, ma50, ma200, macd, sig, last, cross["type"], variant)
+        count = sum(flags)
+        if count == 4 and cross["type"] == "golden":
+            color = "green"
+        elif count == 4 and cross["type"] == "death":
+            color = "red"
+        else:
+            color = "yellow"
+        label = "Variante A" if variant == "signal" else "Variante B"
+        print(f"  {label} n={count} {color} flags={''.join('1' if flag else '0' for flag in flags)}")
+    path = signal_path(closes, cross["index"], cross["type"], bars) if bars >= 1 else None
+    sigma = prior_horizon_sigma(closes, cross["index"], 90)
+    ret = None if path is None else path["ret"]
+    print(f"  ret_since={ret} mae_since={None if path is None else path['mae']} sigma90={sigma} multiple={None if ret is None or not sigma else ret / sigma}")
+
+    def window_high(start: str, end: str) -> tuple[str, float, int]:
+        best = None
+        for index, day in enumerate(dates):
+            if start <= day <= end and (best is None or closes[index] > best[1]):
+                best = (day, closes[index], index)
+        assert best is not None
+        return best
+
+    high_day, high_px, high_i = window_high("2023-01-01", dates[last])
+    bear_day, bear_px, _ = window_high("2020-01-01", "2022-12-31")
+    print(f"  cycle2026 high={high_day} {high_px:.2f} dd_today={closes[last] / high_px - 1:.4f}")
+    age = last - high_i
+    bear_i = dates.index(bear_day)
+    parallel = bear_i + age
+    if parallel < len(closes):
+        print(f"  cycle2022 high={bear_day} {bear_px:.2f} parallel={dates[parallel]} px={closes[parallel]:.2f} dd={closes[parallel] / bear_px - 1:.4f} age={age}")
+    else:
+        print(f"  cycle2022 high={bear_day} {bear_px:.2f} parallel=past end age={age}")
+    groups = {"A15": [], "A3": []}
+    unconfirmed = {"2020-02-18", "2020-03-25", "2023-09-12"}
+    for item in raw:
+        if item["date"] == cross["date"]:
+            continue
+        horizon = min(bars, len(closes) - 1 - item["index"])
+        if horizon < 1:
+            continue
+        older = signal_path(closes, item["index"], item["type"], horizon)
+        if older is None:
+            continue
+        key = "A3" if item["date"] in unconfirmed else "A15"
+        groups[key].append(older["ret"])
+    for key, sample in groups.items():
+        print(f"  pct {key} n={len(sample)} ret={empirical_percentile(ret, sample) if ret is not None else None}")
 
 
 def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
@@ -1253,8 +1323,22 @@ def report_chain_and_funding() -> None:
         print(f"FUNDING rows={len(times)} delta_ms median={deltas[len(deltas)//2]} min={deltas[0]} max={deltas[-1]}")
 
 
+def pinned_fixture() -> list[dict]:
+    return [
+        {"date": "2020-02-18", "type": "golden", "index": 0},
+        {"date": "2020-03-25", "type": "death", "index": 36},
+        {"date": "2023-09-12", "type": "death", "index": 100},
+        {"date": "2023-10-30", "type": "golden", "index": 148},
+        {"date": "2025-04-07", "type": "death", "index": 200},
+        {"date": "2025-05-22", "type": "golden", "index": 245},
+    ]
+
+
 def main() -> None:
     run_fixtures()
+    if "--fixtures" in sys.argv:
+        assert_pinned_crosses(pinned_fixture())
+        return
     spot_base = "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1d/BTCUSDT-1d-{ym}.zip"
     spot = load_monthly(spot_base, (2017, 8), (2026, 11))
     load_daily_tail(
@@ -1302,6 +1386,7 @@ def main() -> None:
 
     report_freeze_and_paths(dates, closes, series)
     report_ampel(dates, closes, series)
+    report_live_case(dates, closes, series)
     raw = [cross for cross in raw_crosses(dates, series) if cross["date"] >= "2018-01-01"]
     for k in (0.0, 1.0):
         matched = match_crosses(raw, run_machine(dates, series, k)["commits"])

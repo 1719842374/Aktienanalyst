@@ -1,6 +1,6 @@
 # Offen — BTC: Hysterese, Hebel-Formeln, First-Passage
 
-Stand: 2026-12-02. Ist-SHA `origin/main` `f41dab6bffeb8a7dac8290876718e30101dd81e1`. Seit `679d0697` liegen #532, #537 und #541 auf main. Die BTC-4/4-Zeilen sind davon nicht berührt.
+Stand: 2026-12-02. Ist-SHA `origin/main` `981c9d0ad0c3475e868ba4c68e88b0c6b5bf6b0a`. Seit `679d0697` liegen #532, #537, #541 und #542 auf main. Die BTC-4/4-Zeilen sind davon nicht berührt.
 
 Diese Datei ist die einzige bindende Spec.
 
@@ -225,7 +225,7 @@ Jede Regel hat die gespiegelte Death-Fassung über `side`. Ein Test, der nur Gol
 
 Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/test-btc-chart-signals.ts`. Kein Netz, keine festen Kurse aus 2022 oder 2026, keine 0,15 und keine 0,30 im Produktionspfad. Die Fixture-Barriere im Passage-Test ist ein Testargument.
 
-`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Der ausführbare Aufruf ist `.github/workflows/btc-hysteresis-k-comparison.yml`: `python3 script/btc-hysteresis-k-comparison.py`, die Ausgabe muss `FIXTURES ok` enthalten. Geprüft wird dort: MAD = 0 ergibt `None` und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
+`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Der CI-Pflichtaufruf ist `.github/workflows/btc-hysteresis-k-comparison.yml`: `python3 script/btc-hysteresis-k-comparison.py --fixtures`. Die Ausgabe muss `FIXTURES ok` und `PINNED ok` enthalten. Der volle Lauf mit Archiv-Download ist im Workflow optional (`continue-on-error`) und kein Pflichtteil. Geprüft wird im Pflichtteil: Geprüft wird dort: MAD = 0 ergibt `None` und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
 
 `script/test-btc-hysteresis-default.ts`
 
@@ -542,6 +542,26 @@ A ist `macdAboveSignal`. B ist `macdRising`, Lookback ein Bar. Rückfall zählt 
 Zwischen A und B wechseln 2 von 18 den Status: DC 2020-03-25 und DC 2023-09-12. Unter A bleiben sie ohne 4/4, unter B erreichen sie 4/4. GC 2020-02-18 bleibt unter beiden ohne 4/4, höchstens 3 von 4, am Kreuztag.
 
 Unter A liegen die drei ohne 4/4 signalgerichtet unter einer historischen 90-Bar-Standardabweichung. 2020-02-18: Signal 30/90 −0.394/−0.042, MAE −0.528/−0.528, MFE −0.023/−0.018, σ90 0.764. 2020-03-25: −0.124/−0.441, MAE −0.124/−0.528, MFE 0.119/0.119, σ90 0.750. 2023-09-12: −0.036/−0.597, MAE −0.083/−0.709, MFE −0.015/−0.015, σ90 0.643. Einordnung jeweils „unter der Schwelle“. \(n = 3\), in-sample, keine Inferenz.
+
+## Laufender Fall 2026
+
+Letztes offenes Kreuz auf Binance-Spot BTCUSDT 1d: Golden Cross 2026-09-08. Stand der Reihe 2026-12-01, Schluss 59696.32, 54 Bars seit dem Kreuz. Keine Prognose.
+
+Am letzten Bar sind unter beiden Quartetten 1 von 4 Kriterien erfüllt (nur MA50 > MA200). Die Ampel ist gelb, nicht grün. Variante A und Variante B liegen an diesem Bar gleich.
+
+Zyklus-Hoch ist das maximale Tages-Schluss im Fenster ab 2023-01-01 bis zum letzten Bar: 2025-10-06, 124658.54. Drawdown bis 2026-12-01: −52.1 %. Philips grobe Schätzung „über 30 %“ ist nicht als Zahl übernommen. Der parallele Zyklus 2022 hat das Schluss-Maximum am 2021-11-08, 67525.83, Fenster 2020-01-01 bis 2022-12-31. Dieselbe Altersdifferenz, 391 Bars nach dem Hoch, liegt am 2022-12-04 bei 17105.70, Drawdown −74.7 %. Die grobe Schätzung „etwa 15 %“ ist nicht dieser Wert.
+
+Die Rendite seit dem Kreuz in Signalrichtung ist −0.239, MAE im selben Fenster ebenfalls −0.239. σ90 der 90-Bar-Renditen vor dem Kreuz ist 0.549, das Vielfache ist −0.44. Gegen die Rendite der übrigen 14 bestätigten Kreuze über denselben Horizont, soweit die Reihe reicht, liegt das empirische Perzentil bei 0.14 (n = 14). Gegen die 3 unbestätigten Kreuze liegt es bei 1.0 (n = 3). Das ist Beschreibung, in-sample, keine Schätzung eines künftigen Pfads.
+
+## Hebel, Vorschlag
+
+Auf `origin/main` `981c9d0a` findet `git grep` nach Open Interest, Funding und Long/Short in `*.ts`, `*.tsx` und `*.md` keine Treffer. Eine laufende OI-Quelle im App-Code gibt es nicht. Offene PRs mit BTC-Bezug: #498 ist eine Doku-Spec, #536 ist dieser Vorschlag. Keine von beiden bringt eine OI-Serie in `client/` oder `server/`.
+
+Archiv, in diesem Lauf geprüft, ohne Key. `data.binance.vision` Tagesdatei `futures/um/daily/metrics/BTCUSDT`: 2020-08-31 HTTP 404, 2020-09-01 HTTP 200, 2026-12-01 HTTP 200. Die Kopfzeile vom 2020-09-01 enthält `sum_open_interest`, `sum_open_interest_value`, `count_long_short_ratio`, Top-Trader-Ratio und Taker-Ratio, 5-Minuten-Zeilen. Monats-ZIPs derselben Metrics-Familie für 2020-08 und 2020-09: HTTP 404. Funding bleibt wie oben, 2020-01 bis 2026-11, 8h.
+
+Von den 3 unter Variante A unbestätigten Kreuzen liegt nur 2023-09-12 nach dem 2020-09-01. Die anderen zwei liegen davor. Damit ist n = 1 auf der unbestätigten Seite mit OI. Eine Trennung „bestätigt gegen unbestätigt“ wird nicht behauptet. Ein lückenfreies Crowding am Kreuztag ist in diesem Lauf nicht gerechnet: eine Tagesdatei lieferte ein leeres Feld, die Reihe wurde nicht aufgefüllt. Erfundene z-Werte stehen hier nicht.
+
+Vorschlag, nicht eingebunden. Schwellen kommen aus der eigenen Verteilung, prior-only, nicht als feste Zahl. Robustes z über ein benanntes Fenster: Median und MAD der Werte strikt vor t, Skala 1.4826. OI-Änderung und Kursänderung bleiben das Vorzeichenpaar aus dem Formelteil. Funding-Perzentil und Long/Short-Perzentil sind Ränge gegen die eigene Vorgeschichte. CrowdingHigh ist das robuste z über dem eigenen Q90. Fehlt ein Feld oder sind weniger als 250 Vorgänger da, ist der Wert null, Anzeige `kein Wert`, nicht false. Retail gegen institutionell, etwa RSL aus `shared/valuation-signal.ts:788`, ist eine spätere Erweiterung und keine BTC-Hebelquelle auf main. Ob das in Score oder Ampel kommt, entscheidet Philip.
 
 ## Funding
 

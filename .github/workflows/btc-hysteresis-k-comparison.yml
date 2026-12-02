@@ -1,7 +1,9 @@
 name: BTC hysteresis comparison
 
-# Ruft die Synthese-Fixtures in script/btc-hysteresis-k-comparison.py auf.
-# Der Lauf lädt danach das Binance-Archiv. Keine Keys.
+# Pflicht ist nur der lokale Teil: Fixtures und der PINNED-Check.
+# Der Archiv-Download von data.binance.vision kann bei Netzausfall rot werden,
+# obwohl die Fixtures grün sind. Er ist optional und bricht den Job nicht ab.
+# Keine Keys.
 
 on:
   push:
@@ -24,8 +26,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Run comparison script
-        run: python3 script/btc-hysteresis-k-comparison.py > /tmp/btc-hysteresis.txt
+      - name: Fixtures und PINNED
+        run: python3 script/btc-hysteresis-k-comparison.py --fixtures
 
-      - name: Require FIXTURES ok
-        run: grep -q "FIXTURES ok" /tmp/btc-hysteresis.txt
+      - name: Live-Archiv optional
+        continue-on-error: true
+        run: python3 script/btc-hysteresis-k-comparison.py
