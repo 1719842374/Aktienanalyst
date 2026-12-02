@@ -9,6 +9,7 @@ import {
 } from "../../lib/calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, formatLargeNumber, formatRatio, getCRVColor, formatTarget, statementCurrency, targetUpsidePct } from "../../lib/formatters";
 import { buildFazitSignal } from "../../lib/fazit-signal";
+import { useSection10Target } from "../../lib/section10TargetBus";
 import { buildBiasDecision, isNegativeCatalyst } from "../../../../shared/bias-fixes";
 import { useMemo } from "react";
 import { catalystDisplayName } from "../../../../shared/catalyst-event";
@@ -20,6 +21,7 @@ import { DividendNotableHint } from "./DividendYieldContext";
 interface Props { data: StockAnalysis; sharedMonteCarlo?: GBMMonteCarloResult | null }
 
 export function SummarySection({ data, sharedMonteCarlo }: Props) {
+  const section10Target = useSection10Target(data.ticker);
   const netDebt = data.totalDebt - data.cashEquivalents;
   const sp = data.sectorProfile;
   const haircut = data.fcfHaircut;
@@ -425,6 +427,7 @@ export function SummarySection({ data, sharedMonteCarlo }: Props) {
           totalExpDmg,
           worstCase,
           bias,
+          section10Target,
         });
 
         return (

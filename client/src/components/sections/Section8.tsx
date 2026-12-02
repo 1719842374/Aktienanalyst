@@ -2,6 +2,7 @@ import React from "react";
 import { SectionCard } from "../SectionCard";
 import { RechenWeg } from "../RechenWeg";
 import type { StockAnalysis, Risk } from "../../../../shared/schema";
+import { section10RiskAdjustedTarget } from "../../../../shared/section10-risk-target";
 import { calculateDCF, invertedDcf } from "../../lib/calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, formatTarget, statementCurrency } from "../../lib/formatters";
 import { useMemo, useState, useEffect, useRef } from "react";
@@ -11,6 +12,7 @@ import {
   Sparkles, Loader2,
 } from "lucide-react";
 import { apiRequest } from "../../lib/queryClient";
+import { publishSection10Target } from "../../lib/section10TargetBus";
 import { usePublishChatSection } from "@/lib/chatSectionData";
 import { useMarketCreditSpread } from "../../lib/useMarketCreditSpread";
 import { useCreditFundamentals } from "../../lib/useCreditFundamentals";
@@ -165,10 +167,16 @@ export function Section8({ data, useLLM = false }: Props) {
   const hasPT = analystPT > 0;
 
   // === Primärer Risiko-adjustierter Zielkurs ===
-  // Logik: Analyst PT × (1 - TotalExpectedDamage%) ist realistischer als reiner DCF
-  const riskAdjTarget = hasPT
-    ? analystPT * (1 - totalExpectedDamage / 100)
-    : invertedDCF.perShare; // Fallback auf DCF wenn kein Analyst PT
+  // Dieselbe Funktion wie die Entscheidungsbasis im Fazit (shared/section10-risk-target.ts).
+  // Ohne Analyst-PT bleibt die Karte auf dem bestehenden Inverted-DCF-Fallback;
+  // das Fazit übernimmt diesen Fallback nicht und sagt dann n/a.
+  const rat = section10RiskAdjustedTarget(analystPT, totalExpectedDamage);
+  const shownDamage = rat.status === "value" ? rat.damagePct : totalExpectedDamage;
+  const shownFactor = rat.status === "value" ? rat.factor : (1 - totalExpectedDamage / 100);
+  const riskAdjTarget = rat.status === "value"
+    ? rat.value
+    : (hasPT ? analystPT * shownFactor : invertedDCF.perShare);
+  publishSection10Target(data.ticker, rat);
   const riskAdjVsPrice = (riskAdjTarget / data.currentPrice - 1) * 100;
   const riskAdjVsPT = hasPT ? (riskAdjTarget / analystPT - 1) * 100 : 0;
   const belowReference = riskAdjTarget < data.currentPrice;
@@ -262,7 +270,7 @@ export function Section8({ data, useLLM = false }: Props) {
             </div>
             <div className="text-[11px] text-red-400 mt-0.5">
               {hasPT
-                ? `Analyst PT (${formatCurrency(analystPT, 2, data.currency)}) × (1−${totalExpectedDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget, 2, targetCcy)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
+                ? `Analyst PT (${formatCurrency(analystPT, 2, data.currency)}) × (1−${shownDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget, 2, targetCcy)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
                 : `Risikoadjustierter Fair Value (${formatCurrency(riskAdjTarget, 2, targetCcy)}) unter Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}).`
               } Anti-Bias: Erhöhte Vorsicht geboten.
             </div>
@@ -475,13 +483,13 @@ export function Section8({ data, useLLM = false }: Props) {
             </div>
             <div className="text-[10px] text-muted-foreground mt-0.5">
               {hasPT
-                ? `Analyst PT × (1 − ${totalExpectedDamage.toFixed(1)}% Risikoabschlag)`
+                ? `Analyst PT × (1 − ${shownDamage.toFixed(1)}% Risikoabschlag)`
                 : 'Basiert auf WACC_adj und Growth_adj'}
             </div>
             {hasPT && (
               <>
                 <div className="text-[10px] text-muted-foreground/60 mt-1 font-mono">
-                  = {formatCurrency(analystPT, 2, data.currency)} × {(1 - totalExpectedDamage / 100).toFixed(4)} = {formatCurrency(riskAdjTarget, 2, targetCcy)}
+                  = {formatCurrency(analystPT, 2, data.currency)} × {shownFactor.toFixed(4)} = {formatCurrency(riskAdjTarget, 2, targetCcy)}
                 </div>
                 <div className="text-[9px] text-amber-500/60 mt-0.5">
                   Hinweis: Basis ist Analysten-Konsensus (potenziell optimistisch) — nicht der unabhängige DCF Fair Value.
@@ -562,7 +570,7 @@ export function Section8({ data, useLLM = false }: Props) {
           : `WACC_adj = Base WACC + λ × D− = ${formatPercentNoSign(baseWACC)} + 0.02 × ${formatPercentNoSign(invertedDCF.Dminus * 100, 1)} = ${formatPercentNoSign(invertedDCF.waccAdj, 2)} (Growth bleibt Base — nur eine Adjustierung)`,
         `Inverted DCF (konservativ, ${invertedDCF.mode === 'growth' ? 'Growth_adj' : 'WACC_adj'} — einzige Adjustierung) → ${formatCurrency(invertedDCF.perShare, 2, dcfCcy)} per share`,
         hasPT
-          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${(1 - totalExpectedDamage / 100).toFixed(4)} = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`
+          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${shownFactor.toFixed(4)} = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`
           : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`,
         belowReference
           ? `⚠ WARNUNG: Risk-Adjusted Target (${formatCurrency(riskAdjTarget, 2, targetCcy)}) = ${riskAdjVsPrice.toFixed(1)}% vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`

@@ -26,6 +26,11 @@ import {
 } from "./calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, statementCurrency, targetUpsidePct } from "./formatters";
 import { buildBiasDecision, type BiasFixPayload } from "../../../shared/bias-fixes";
+import {
+  section10DecisionBasisSentence,
+  section10RiskAdjustedTarget,
+  type Section10RiskTarget,
+} from "../../../shared/section10-risk-target";
 
 export type FazitSignalMetrics = {
   conservativeDCF: FCFFDCFResult;
@@ -45,6 +50,11 @@ export type FazitSignalMetrics = {
 
 export type FazitSignalInput = FazitSignalMetrics & {
   data: StockAnalysis;
+  /**
+   * Risk-Adjusted Target, den Karte 10 gerade zeigt.
+   * Fehlt er (Tests, Karte noch nicht gemountet), rechnet das Fazit dieselbe Funktion aus data.
+   */
+  section10Target?: Section10RiskTarget | null;
 };
 
 export type FazitSignal = {
@@ -386,11 +396,12 @@ export function buildFazitSignal(input: FazitSignalInput): FazitSignal {
   }
   // CRV-Haerte-Guard: Divergenz-Hinweis additiv anhaengen, damit der
   // Rating-Downgrade auch textuell nachvollziehbar ist.
-  if (bias?.switched) {
-    fazitSatz += ` Entscheidungsbasis: ${bias.valuationBaseLabel} (${formatCurrency(bias.decisionPerShare, 2, dcfCcy)}). Unadjusted / Extrapolative: ${formatCurrency(bias.unadjustedPerShare, 2, dcfCcy)}. ${bias.modeLabel}.`;
-  } else if (bias?.modeLabel) {
-    fazitSatz += ` ${bias.modeLabel}. Basis: ${bias.valuationBaseLabel}.`;
-  }
+  // Entscheidungsbasis = Karte 10, nicht der gehärtete Inverse-DCF und nicht der extrapolative DCF.
+  // Max-Entry (dcfBeiCRV3, „Abwarten bis …“) bleibt die bestehende CRV-3:1-Rechnung.
+  const cardTarget = input.section10Target
+    ?? section10RiskAdjustedTarget(data.analystPT?.median, totalExpDmg);
+  fazitSatz += ` ${section10DecisionBasisSentence(cardTarget, data.currency)}`;
+  if (bias?.modeLabel) fazitSatz += ` ${bias.modeLabel}.`;
   if (bias?.politicalGovMention) {
     fazitSatz += " Political ist hoch und Government Exposure liegt bei mindestens 25%.";
   }
