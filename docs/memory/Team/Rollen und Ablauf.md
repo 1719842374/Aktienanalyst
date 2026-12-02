@@ -110,7 +110,9 @@ Eigene Bot-Notizen für die vier Pendants liegen in diesem Vault nicht. Die Roll
 
 ### Delegationsregel
 
-Wortlaut, so wie Philip ihn an die Team-1-Profile gegeben hat:
+Philip, 02.12.2026 22:42 Europe/Madrid, wörtlich: „dupliziere mal das team 1 zu1 mit aktuellem wissenstand Ideengenerierung 2 mit genau gleichen Rollen verteilunge naweisen etc wo das Ideengenerierung team 1 andere abgaen delegieren kann“
+
+Formulierung Grok Bot, 02.12.2026 22:43:
 
 ```
 DELEGATION AN IDEENGENERIERUNG 2 (Philip, 02.12.2026 22:42): Team 1 darf Aufgaben an Team Ideengenerierung 2 delegieren, wenn eigene Kapazität fehlt oder Arbeit parallel laufen kann. Gruppe Ideengenerierung 2: 33e38892-f2e5-4f14-b96f-8083fb1be3bd. Pendants: Analyse-Analyst 2 348c12ec-2bc7-4d13-b8dc-84813f2c29db, Infrastruktur-Engineer 2 203571b7-28e0-484c-86f8-d5dd40fa9a43, Idea-Inverter 2 b742911d-43dc-4d37-9a49-3bc39d4d01b2, Stochastik-Professor 2 56aa95b7-151b-458c-943b-0c5aa71644ba. Bei Delegation: klaren Auftrag mit Kontext, Soll, Akzeptanzkriterien und Abgrenzung schicken, Stabschef in Kenntnis setzen, Doppelarbeit vermeiden. Team 2 meldet an Stabschef und an den Delegierenden zurück. Verantwortung für die Gesamtlösung bleibt bei Team 1.
