@@ -162,12 +162,51 @@ function render(data: Record<string, unknown>) {
 const msft = JSON.parse(readFileSync(new URL("./fixtures/analysis-MSFT.json", import.meta.url), "utf8"));
 const shel = JSON.parse(readFileSync(new URL("./fixtures/analysis-SHEL.L.json", import.meta.url), "utf8"));
 
-check("TAM-Kachel Global Market ohne 5-%-Wert, mit Ablehnungsgrund", (() => {
+check("TAM-Kachel Global Market: Zelle n/a, Grund darunter, kein 5-%-Wert", (() => {
   const html = render(withPeers(msft, [], {
     tamCAGR: 5, tamLabel: "Global Market", tamSource: "IMF / World Bank GDP Growth Estimate", quality: "weak", tamTotal: 5000, companyGrowth: 2,
   }));
   const tile = (html.match(/data-testid="tam-card-cagr">([^<]*)</) ?? [])[1] ?? "";
-  return tile === "Global Market ist keine Branchenquelle" && !tile.includes("5%");
+  const note = (html.match(/data-testid="tam-card-cagr-note">([^<]*)</) ?? [])[1] ?? "";
+  return tile === "n/a" && note === "Global Market ist keine Branchenquelle" && !tile.includes("5");
+})());
+check("Pfad A Global Market mit outperforming: Fallbackbalken n/a, kein Vergleichssatz", (() => {
+  const html = render(pathA(msft, "AAPL", {
+    tamLabel: "Global Market",
+    tamCAGR: 5,
+    tamSource: "IMF / World Bank GDP Growth Estimate",
+    quality: "weak",
+    outperforming: false,
+  }));
+  const tile = (html.match(/data-testid="tam-card-cagr">([^<]*)</) ?? [])[1] ?? "";
+  const note = (html.match(/data-testid="tam-card-cagr-note">([^<]*)</) ?? [])[1] ?? "";
+  return html.includes('data-testid="s9-growth-vs-sector-rejected"')
+    && html.includes("Wachstum Unternehmen vs. Branche: n/a (Global Market ist keine Branchenquelle)")
+    && !html.includes("Wachstum: Unternehmen vs. Branche")
+    && !/Pkt\. (langsamer|schneller) als die Branche/.test(html)
+    && !html.includes("+5.0%")
+    && tile === "n/a"
+    && note === "Global Market ist keine Branchenquelle";
+})());
+check("Pfad A echtes Katalog-5 % mit outperforming bleibt der Balken", (() => {
+  const html = render(pathA(msft, "NVO", {
+    tamTotal: 7000,
+    tamLabel: "Global Banking Revenue Pool",
+    tamCAGR: 5,
+    tamSource: "McKinsey Global Banking Revenue",
+    quality: "weak",
+    outperforming: false,
+    companyGrowth: 2,
+  }));
+  const tile = (html.match(/data-testid="tam-card-cagr">([^<]*)</) ?? [])[1] ?? "";
+  const note = (html.match(/data-testid="tam-card-cagr-note">([^<]*)</) ?? [])[1] ?? "";
+  return html.includes("Wachstum: Unternehmen vs. Branche")
+    && html.includes("+5.0%")
+    && html.includes("Wächst 3.0 Pkt. langsamer als die Branche")
+    && !html.includes("s9-growth-vs-sector-rejected")
+    && tile === "5%"
+    && note === "p.a. (5Y Prognose)"
+    && html.includes("McKinsey Global Banking Revenue");
 })());
 for (const item of rejectedCases) {
   check(`${item.name}: Markup ohne den abgelehnten Wert`, (() => {
@@ -193,6 +232,22 @@ for (const item of rejectedCases) {
       && !html.includes(item.banned)
       && !calls.some((url) => url.includes("industry-growth-estimate"));
   })());
+}
+
+function pathA(base: any, ticker: string, tam: Record<string, unknown>) {
+  return {
+    ...base,
+    ticker,
+    dataSource: "fmp",
+    tamAnalysis: {
+      tamTotal: 5000,
+      companyGrowth: 2,
+      companyRevenue: 10,
+      marketShare: 0.2,
+      ...tam,
+    },
+    peerComparison: { ...(base.peerComparison ?? {}), peers: [] },
+  };
 }
 
 function withPeers(base: any, rates: Array<number | null>, tam: Record<string, unknown>) {
@@ -223,6 +278,13 @@ check(
   "Fixture SHEL.L bleibt der vorhandene tamCAGR",
   shelResolved.kind === "tam" && shelResolved.value === shel.tamAnalysis.tamCAGR && shelHtml.includes(`+${Number(shel.tamAnalysis.tamCAGR).toFixed(1)}%`),
   shelResolved.kind === "tam" ? `${shelResolved.value} ${shelResolved.source}` : shelResolved.kind,
+);
+check(
+  "Fixture SHEL.L Fallbackbalken bleibt +17.0 % mit Vergleichssatz",
+  shelHtml.includes("Wachstum: Unternehmen vs. Branche")
+    && shelHtml.includes("+17.0%")
+    && shelHtml.includes("langsamer als die Branche")
+    && !shelHtml.includes("s9-growth-vs-sector-rejected"),
 );
 
 const msftResolved = resolveSectorGrowthDisplay({

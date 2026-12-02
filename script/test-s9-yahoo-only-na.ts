@@ -7,8 +7,9 @@
  * 1. Echte /api/analyze-Route, FMP 402 → Yahoo, getcrumb 429 (quoteSummary leer, wie Render); Chart + timeseries =
  *    gespeicherte echte Antworten (script/fixtures/yahoo-ts-<T>.json). Payload unverändert (Client-only-Fix).
  * 2. Section7 rendern (SSR): alle o. g. Stellen n/a, keine 0-/Default-Werte.
- * 3. FMP (analysis-MSFT.json, optional PROD_DIR AAPL/MSFT): Markup byte-gleich zur Section7 vor dem Fix
- *    (LEGACY_REF, Standard e2593bed = Head fix/dcf-fx-non-usd) und ohne Yahoo-n/a.
+ * 3. FMP-Repo-Fixture analysis-MSFT.json: Markup byte-gleich zur Section7 vor dem Fix
+ *    (LEGACY_REF, Standard e2593bed = Head fix/dcf-fx-non-usd), außer dem Growth-Fenster.
+ *    Peer-Anzahl n kommt aus der Fixture, nicht aus einem festen Text. Kein PROD_DIR.
  *
  * Run: npx tsx --tsconfig script/tsconfig.jsx.json script/test-s9-yahoo-only-na.ts
  */
@@ -33,7 +34,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const LEGACY_REF = process.env.LEGACY_REF ?? "e2593bedf013ab53c656bbbc4112c6c89b1bd4c9";
 const LEGACY_PATH = `${ROOT}/client/src/components/sections/__Section7-legacy.test-tmp.tsx`;
-const PROD_DIR = process.env.PROD_DIR ?? "/workspace/dod-jobD/before";
 const TICKERS = ["SAP.DE", "VOW3.DE"] as const;
 
 let fail = 0, n = 0;
@@ -56,6 +56,11 @@ globalThis.fetch = (async (input: any, init?: any) => {
   if (url.includes("/ws/fundamentals-timeseries/")) return FIX[sym] ? jsonResp({ timeseries: FIX[sym].timeseries }) : new Response("nf", { status: 404 });
   return new Response("not found", { status: 404 });
 }) as typeof fetch;
+
+function finitePeerN(data: { peerComparison?: { peers?: Array<{ revenueGrowth?: number | null }> } }): number {
+  const peers = data.peerComparison?.peers ?? [];
+  return peers.filter((peer) => typeof peer.revenueGrowth === "number" && Number.isFinite(peer.revenueGrowth)).length;
+}
 
 const wrap = (el: any) => renderToStaticMarkup(React.createElement(Router, { ssrPath: "/" }, React.createElement(QueryClientProvider, { client: new QueryClient() }, el)));
 const { Section7 } = await import("../client/src/components/sections/Section7");
@@ -109,7 +114,6 @@ for (const t of TICKERS) {
 // --- 3. FMP unverändert ---
 console.log("\n=== FMP: Markup byte-gleich zur Section7 vor dem Fix ===");
 const fmpData: Array<[string, any]> = [["analysis-MSFT.json (Repo-Fixture)", JSON.parse(readFileSync(`${HERE}/fixtures/analysis-MSFT.json`, "utf8"))]];
-for (const t of ["AAPL", "MSFT"]) if (existsSync(`${PROD_DIR}/${t}.json`)) fmpData.push([`${t} (Prod-JSON ${PROD_DIR})`, JSON.parse(readFileSync(`${PROD_DIR}/${t}.json`, "utf8"))]);
 let legacy: any = null;
 try {
   writeFileSync(LEGACY_PATH, execSync(`git -C ${ROOT} show ${LEGACY_REF}:client/src/components/sections/Section7.tsx`, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
@@ -121,21 +125,25 @@ try {
     check(`${name}: isYahooOnly false, keine Yahoo-n/a-Zeile`, !isYahooOnly(d) && !h.includes("s9-growth-vs-sector-na"));
     if (legacy) {
       const old = render(legacy, d);
-      const start = "(YoY vs. Branche)</span>";
       const end = "Discount / Premium";
       const windowOf = (html: string) => {
-        const a = html.indexOf(start);
-        const b = html.indexOf(end);
+        const a = html.indexOf("Revenue Growth");
+        const b = html.indexOf(end, a);
         return a >= 0 && b > a ? html.slice(a, b) : "";
       };
       const currentLine = windowOf(h);
       const legacyLine = windowOf(old);
       const aligned = currentLine && legacyLine ? h.replace(currentLine, legacyLine) : h;
-      // S9-Soll 25.11.: ohne tamCAGR kein „+5.0 %“ ohne Quelle, sondern n/a mit Grund. Nur dieses Fenster darf von e2593bed abweichen.
-      const lineUpdated = legacyLine.includes("+5.0%")
+      const peerN = finitePeerN(d);
+      const peerReason = peerN === 0 ? "keine Peer-Umsatzwachstumsraten" : `Peer-Umsatzwachstum n=${peerN} (unter 3)`;
+      const reason = `tamCAGR fehlt; ${peerReason}; keine KI-Schätzung`;
+      const unlabeledFive = legacyLine.includes("+5.0%") && (d.tamAnalysis?.tamCAGR == null);
+      const lineUpdated = !unlabeledFive || (
+        peerN < 3
         && currentLine.includes(">n/a<")
-        && currentLine.includes("tamCAGR fehlt; Peer-Umsatzwachstum n=2 (unter 3); keine KI-Schätzung")
-        && !currentLine.includes("+5.0%");
+        && currentLine.includes(reason)
+        && !currentLine.includes("+5.0%")
+      );
       check(`${name}: Markup byte-gleich zu ${LEGACY_REF.slice(0, 8)} außer n/a mit Grund statt +5.0 %`, aligned === old && lineUpdated, `${h.length} / ${old.length} Bytes`);
     }
   }

@@ -75,6 +75,9 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
   ] as const;
 
   const tam = data.tamAnalysis;
+  const tamCagrRejection = tam
+    ? sectorGrowthRejection({ quality: tam.quality, tamLabel: tam.tamLabel, tamSource: tam.tamSource, tamCAGR: tam.tamCAGR })
+    : null;
   const segmentGrowth = useSegmentGrowth(data.ticker, (tam?.segments?.length ?? 0) > 0);
   const [tamAiFills, setTamAiFills] = useState<Record<string, TamNaFill> | null>(null);
   const [tamNaReasons, setTamNaReasons] = useState<TamNaReason[]>([]);
@@ -387,8 +390,8 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Branchen-CAGR</div>
-                <div className="text-sm font-bold font-mono tabular-nums mt-0.5" data-testid="tam-card-cagr">{sectorGrowthRejection({ quality: tam.quality, tamLabel: tam.tamLabel, tamSource: tam.tamSource, tamCAGR: tam.tamCAGR }) ?? (tam.tamCAGR !== null && tam.tamCAGR !== undefined ? `${tam.tamCAGR}%` : 'n/a')}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">p.a. (5Y Prognose)</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-0.5" data-testid="tam-card-cagr">{tamCagrRejection ? 'n/a' : (tam.tamCAGR !== null && tam.tamCAGR !== undefined ? `${tam.tamCAGR}%` : 'n/a')}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5" data-testid="tam-card-cagr-note">{tamCagrRejection ?? 'p.a. (5Y Prognose)'}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Unternehmens-Wachstum</div>
@@ -612,13 +615,15 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
               )}
             </div>
           ) : (
-            /* Fallback: single growth comparison bar — nur wenn tamCAGR/outperforming
-               belastbar sind (Pfad A liefert quality:'weak', aber tamCAGR ist dort
-               immer eine Zahl, nie null; Guard bleibt trotzdem defensiv).
-               Yahoo-only: kein Umsatz → kein Wachstumsvergleich (n/a statt „Wächst X Pkt. langsamer“). */
+            /* Fallback ohne Segmente. Dieselbe Ablehnung wie die Zeile darüber
+               (sectorGrowthRejection, dieselbe Entscheidung wie resolveSectorGrowthDisplay).
+               Pfad A setzt tamCAGR und outperforming immer, auch bei Global Market 5 %.
+               Abgelehnt: n/a mit Grund, kein Vergleichssatz. Echter Katalogwert bleibt. */
             companyNa ? (
               <div className="text-[10px] text-muted-foreground/70 italic" data-testid="s9-growth-vs-sector-na">Wachstum Unternehmen vs. Branche: n/a ({yahooTamNa ? 'Yahoo-Daten' : 'kein Umsatz'})</div>
-            ) : tam.tamCAGR !== null && tam.tamCAGR !== undefined && tam.outperforming !== null && tam.outperforming !== undefined ? (
+            ) : tamCagrRejection ? (
+              <div className="text-[10px] text-muted-foreground/70 italic" data-testid="s9-growth-vs-sector-rejected">Wachstum Unternehmen vs. Branche: n/a ({tamCagrRejection})</div>
+            ) : sectorDisplay.kind === "tam" && tam.tamCAGR !== null && tam.tamCAGR !== undefined && tam.outperforming !== null && tam.outperforming !== undefined ? (
             <div className="space-y-1.5">
               <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">Wachstum: Unternehmen vs. Branche</div>
               <div className="flex items-center gap-2">
