@@ -234,30 +234,24 @@ function rememberPhrase(out: string[], value: string | null | undefined): void {
   out.push(text);
 }
 
-/** Gesprochene Form von dcfConservative, Exec-Summary-DCF, WACC und g. Nicht ins Faktenblatt. */
+/** Gesprochene Dollarbeträge von dcfConservative und dem Exec-Summary-DCF. WACC und g nicht. */
 function forbiddenValuationPhrases(facts: PodcastFacts, language: PodcastLanguage): string[] {
   const values = facts.values;
   const measures = facts.measures;
   const out: string[] = [];
   const sig = measures?.sig ?? 3;
   const money = measures?.suppressedMoney ?? [];
-  if (language === "de") {
-    rememberPhrase(out, values.dcf_fair);
-    rememberPhrase(out, values.wacc);
-    rememberPhrase(out, values.g_star);
-    for (const amount of money) {
+  if (language === "de") rememberPhrase(out, values.dcf_fair);
+  else rememberPhrase(out, enMoney(measures?.fair, sig));
+  for (const amount of money) {
+    if (language === "de") {
       rememberPhrase(out, speakPriceUsd(amount, sig));
       rememberPhrase(out, speakPriceShown(amount));
+    } else {
+      rememberPhrase(out, enMoney(amount, sig));
+      rememberPhrase(out, enMoneyShown(amount));
     }
-    return out;
   }
-  rememberPhrase(out, enMoney(measures?.fair, sig));
-  for (const amount of money) {
-    rememberPhrase(out, enMoney(amount, sig));
-    rememberPhrase(out, enMoneyShown(amount));
-  }
-  rememberPhrase(out, enPercent(measures?.wacc));
-  rememberPhrase(out, enPercent(measures?.gStar));
   return out;
 }
 
@@ -571,10 +565,6 @@ function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefi
   addFact(out, "ra_pt_vs", percentWords(language, Math.abs(valuation.analystVsPricePct)), "section10.analystPt.vsPrice");
   addFact(out, "ra_target", shownMoney(language, valuation.target), "section10.riskAdjustedTarget");
   addFact(out, "ra_upside", percentWords(language, Math.abs(valuation.upsideVsPricePct)), "section10.riskAdjustedTarget.vsPrice");
-  if (valuation.invertedPerShare == null || !(valuation.invertedPerShare < valuation.priceUsd)) return;
-  addFact(out, "inv_dcf", shownMoney(language, valuation.invertedPerShare), "section10.invertedDcf");
-  if (valuation.invertedVsPtPct == null) return;
-  addFact(out, "inv_gap", percentWords(language, valuation.invertedVsPtPct), "section10.invertedDcf.vsAnalystPt");
 }
 
 function valuationCodeLines(measures: PodcastMeasures | undefined, language: PodcastLanguage): string[] {
@@ -596,14 +586,6 @@ function valuationCodeLines(measures: PodcastMeasures | undefined, language: Pod
       ? `Der Analysten-Zielkurs im Median liegt bei ${pt}, das sind ${ptVs} ${ptBelow ? "unter" : "über"} dem aktuellen Kurs.`
       : `The median analyst target stands at ${pt}, which is ${ptVs} ${ptBelow ? "below" : "above"} the current price.`,
   ];
-  if (valuation.invertedPerShare != null && valuation.invertedPerShare < valuation.priceUsd) {
-    const anchor = shownMoney(language, valuation.invertedPerShare);
-    if (anchor) {
-      lines.push(de
-        ? `Der konservative invertierte DCF liegt bei ${anchor} und bleibt der Abwärtsanker.`
-        : `The conservative inverted DCF stands at ${anchor} and stays the downside anchor.`);
-    }
-  }
   return lines;
 }
 
@@ -736,7 +718,7 @@ const CHAPTER_FACT_IDS: Record<string, string[]> = {
   umsatz: ["fy_yoy", "gj_year", "top_segment", "top_segment_share"],
   dcf: ["entry"],
   s17: ["pair_a", "pair_b", "pair_c", "china_geo"],
-  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf"],
+  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs"],
   these: ["thesis", "logic", "regions", "asia"],
   earnings: ["call_quarter", "call_date"],
   news: ["news_age"],
@@ -1577,13 +1559,38 @@ export function applyFactTokens(text: string, facts: SpeechFact[]): string {
 
 const FORBIDDEN_VALUATION_TOKEN = /\[\[(?:dcf_fair|wacc|g_star)\]\]|\{(?:dcf_fair|wacc|g_star)\}/;
 
+function boundedPhrase(spoken: string, phrase: string): boolean {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![0-9A-Za-zÄÖÜäöüß])${escaped}(?![0-9A-Za-zÄÖÜäöüß])`, "i").test(spoken);
+}
+
+const RATE_LABEL = /\b(?:WACC|Kapitalkosten|cost of capital|ewiges Wachstum|terminal growth|implied growth)\b/i;
+const ANCHOR_SENTENCE = /\bAbwärtsanker\b|invertierte[rn]?\s+DCF|\bdownside anchor\b|\binverted DCF\b/i;
+
+function tokenBesidePlaceholder(spoken: string): string | null {
+  for (const sentence of podcastSentences(spoken).length ? podcastSentences(spoken) : [spoken]) {
+    if (!/\btoken\b/i.test(sentence)) continue;
+    if (/\[\[|\{\{/.test(sentence) || /\b[A-Za-z0-9]+_[A-Za-z0-9_]+\b/.test(sentence)) return "token";
+  }
+  return null;
+}
+
+function rateLabelWithNumber(spoken: string): string | null {
+  for (const sentence of podcastSentences(spoken)) {
+    if (!RATE_LABEL.test(sentence)) continue;
+    if (/\d|\b(?:Prozent|percent|Dollar|dollars?)\b/i.test(sentence)) return RATE_LABEL.exec(sentence)?.[0] ?? "rate";
+  }
+  return null;
+}
+
 function forbiddenValuationHit(raw: string, spoken: string, sheet: SpeechSheet): string | null {
   const token = raw.match(FORBIDDEN_VALUATION_TOKEN)?.[0] ?? spoken.match(FORBIDDEN_VALUATION_TOKEN)?.[0];
   if (token) return token;
+  if (ANCHOR_SENTENCE.test(spoken)) return "anchor";
   for (const phrase of sheet.forbiddenValuation ?? []) {
-    if (phrase && spoken.includes(phrase)) return phrase;
+    if (phrase && boundedPhrase(spoken, phrase)) return phrase;
   }
-  return null;
+  return rateLabelWithNumber(spoken);
 }
 
 const DOUBLED_PREP = /\b(auf den auf den|für den für den|für den auf den|auf den für den|vom auf den|vom für den|von vor|von von|seit von|as of as of|for for|from from)\b/i;
@@ -1619,7 +1626,7 @@ const ANCHOR_FACT = /^(?:ra_|inv_|china_geo$|logic$|regions$|asia$)/;
 
 function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): string | null {
   const sequences: Record<string, string[]> = {
-    inversion: ["ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf"],
+    inversion: ["ra_target", "ra_upside", "ra_pt", "ra_pt_vs"],
     s17: ["china_geo"],
     these: ["logic", "regions", "asia"],
   };
@@ -1672,13 +1679,7 @@ function valuationPercentMismatch(chapterId: string, sheet: SpeechSheet): string
     if (ptBelow && !/\bbelow the current price\b/.test(lines)) return "pt";
     if (!ptBelow && !/\babove the current price\b/.test(lines)) return "pt";
   }
-  const downside = check.anchor != null && check.anchor < check.price;
-  const marked = sheet.language === "de" ? lines.includes("Abwärtsanker") : /\bdownside anchor\b/.test(lines);
-  if (downside !== marked) return "anchor";
-  if (downside && check.anchor != null) {
-    const anchorWords = shownFor(sheet, check.anchor);
-    if (!anchorWords || !lines.includes(anchorWords)) return "anchor";
-  }
+  if (ANCHOR_SENTENCE.test(lines)) return "anchor";
   const bare = sheet.codeLines.some(line =>
     line.chapterId === "inversion"
     && (line.spoken === "Der Markt preist sehr starkes Wachstum ein." || line.spoken === "The market prices in very strong growth."));
@@ -1690,7 +1691,7 @@ function missingAnchor(chapterId: string, spoken: string, sheet: SpeechSheet): s
   if (chapterId !== "inversion") return null;
   const extra = sheet.codeLines.filter(line => line.chapterId === "inversion").map(line => line.spoken).join(" ");
   const covered = `${spoken} ${extra}`;
-  for (const id of ["ra_upside", "inv_dcf"]) {
+  for (const id of ["ra_upside"]) {
     const fact = sheet.facts.find(item => item.id === id);
     if (!fact) continue;
     if (!covered.includes(fact.spoken)) return id;
@@ -1713,7 +1714,7 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   if (/\[\[[a-z0-9_]+\]\]s\b/i.test(raw)) note("token", "genitive");
   const placeholder = spoken.match(/\[\[[a-z0-9_]+\]\]|\{[a-z0-9_]+\}|\{\{[^}]*\}\}/)
     ?? spoken.match(/\bAlterstoken\b/)
-    ?? spoken.match(/\btoken\b/i);
+    ?? tokenBesidePlaceholder(spoken);
   if (placeholder || BARE_PLACEHOLDER.test(spoken)) {
     note("placeholder", placeholder?.[0] ?? "placeholder");
   }
@@ -1976,8 +1977,8 @@ export function fluentPrompt(
     ? redo.map(row => `${row.id}: ${(row.notes && row.notes.length ? row.notes : row.reasons).join("; ")}`).join("\n")
     : "";
   const systemPrompt = sheet.language === "en"
-    ? "You write one connected paragraph per chapter, in whole sentences, the way a host speaks. Leave every [[id]] token unchanged. Do not add an s after a token. The company is only [[company]]. A peer is only [[peer_a]], [[peer_b]] or [[peer_c]], written as of [[peer_a]] or the stock of [[peer_a]]. Do not invent a number, a name, or a date. No lists, no one-word sentence, no sentence under four words. If a fact is absent, do not mention it. Do not say that something is missing. A token belongs only to its chapter. In inversion, the risk-adjusted target comes before the downside anchor. The inverted figure is not the fair value. A name is either a catalyst or a risk. Reply as JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities lists every proper name in that paragraph. An empty list is valid only together with none true, and only when the paragraph has no proper name. titles translates each catalyst and risk title into English. Proper names stay."
-    : "Du schreibst je Kapitel einen zusammenhängenden Absatz aus ganzen Sätzen, wie ein Moderator. Du lässt jedes Token [[id]] unverändert. Du hängst kein s an ein Token. Die eigene Firma nur als [[company]]. Eine Vergleichsfirma nur als [[peer_a]], [[peer_b]] oder [[peer_c]], in der Form von [[peer_a]] oder die Aktie von [[peer_a]]. Du erfindest keine Zahl, keinen Namen und kein Datum. Keine Aufzählung, kein Ein-Wort-Satz, kein Satz unter vier Wörtern. Was nicht als Fakt dasteht, erwähnst du nicht. Du sagst nicht, dass etwas fehlt. Ein Token gehört nur zu seinem Kapitel. In der Inversion steht der risikoadjustierte Zielkurs vor dem Abwärtsanker. Der invertierte Wert ist nicht der faire Wert. Ein Name ist entweder Katalysator oder Risiko. Antworte als JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities nennt alle Eigennamen im Absatz. Eine leere Liste gilt nur zusammen mit none true, und nur wenn kein Eigenname vorkommt.";
+    ? "You write one connected paragraph per chapter, in whole sentences, the way a host speaks. Leave every [[id]] token unchanged. Do not add an s after a token. The company is only [[company]]. A peer is only [[peer_a]], [[peer_b]] or [[peer_c]], written as of [[peer_a]] or the stock of [[peer_a]]. Do not invent a number, a name, or a date. No lists, no one-word sentence, no sentence under four words. If a fact is absent, do not mention it. Do not say that something is missing. A token belongs only to its chapter. A name is either a catalyst or a risk. Reply as JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities lists every proper name in that paragraph. An empty list is valid only together with none true, and only when the paragraph has no proper name. titles translates each catalyst and risk title into English. Proper names stay."
+    : "Du schreibst je Kapitel einen zusammenhängenden Absatz aus ganzen Sätzen, wie ein Moderator. Du lässt jedes Token [[id]] unverändert. Du hängst kein s an ein Token. Die eigene Firma nur als [[company]]. Eine Vergleichsfirma nur als [[peer_a]], [[peer_b]] oder [[peer_c]], in der Form von [[peer_a]] oder die Aktie von [[peer_a]]. Du erfindest keine Zahl, keinen Namen und kein Datum. Keine Aufzählung, kein Ein-Wort-Satz, kein Satz unter vier Wörtern. Was nicht als Fakt dasteht, erwähnst du nicht. Du sagst nicht, dass etwas fehlt. Ein Token gehört nur zu seinem Kapitel. Ein Name ist entweder Katalysator oder Risiko. Antworte als JSON {\"chapters\":[{\"id\":\"...\",\"paragraph\":\"...\",\"entities\":[\"...\"],\"none\":false}]}. entities nennt alle Eigennamen im Absatz. Eine leere Liste gilt nur zusammen mit none true, und nur wenn kein Eigenname vorkommt.";
   const titleBlock = sheet.language === "en" && sheet.pendingTitles.length
     ? `TITEL\n${sheet.pendingTitles.map(item => item.raw).join("\n")}`
     : "";

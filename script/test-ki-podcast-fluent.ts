@@ -543,8 +543,11 @@ async function main() {
   const staleWord = verifyChapter("news", "Die jüngste Meldung ist das Alterstoken alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
   assert.equal(staleWord.ok, false);
   assert.ok(staleWord.reasons.includes("placeholder"), staleWord.notes.join("|"));
-  const bareToken = verifyChapter("news", "Die jüngste Meldung nennt das token und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
-  assert.ok(bareToken.reasons.includes("placeholder"), bareToken.notes.join("|"));
+  const bareToken = verifyChapter("news", "Die jüngste Meldung nennt das Token und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.equal(bareToken.reasons.includes("placeholder"), false, bareToken.notes.join("|"));
+  assert.equal(bareToken.ok, true, bareToken.notes.join("|"));
+  const markedToken = verifyChapter("news", "Die jüngste Meldung nennt das token news_age und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
+  assert.ok(markedToken.reasons.includes("placeholder"), markedToken.notes.join("|"));
   const mustache = verifyChapter("news", "Die jüngste Meldung ist {{news_age}} alt und liegt im betrachteten Fenster der Firma. Der Kurs stützt die Bewertung.", aged);
   assert.ok(mustache.reasons.includes("placeholder"), mustache.notes.join("|"));
   assert.equal(/von vor/.test(fallbackParagraph("news", aged)), false);

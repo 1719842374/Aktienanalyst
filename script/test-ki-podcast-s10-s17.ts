@@ -144,17 +144,16 @@ function main(): void {
 
   const inversion = fallbackParagraph("inversion", sheet);
   const upsideSpoken = sheet.facts.find(fact => fact.id === "ra_upside")?.spoken ?? "";
-  const invSpoken = sheet.facts.find(fact => fact.id === "inv_dcf")?.spoken ?? "";
   const shown = speakPriceShown(valuation.target) ?? "";
-  assert.ok(upsideSpoken && invSpoken && shown);
+  assert.ok(upsideSpoken && shown);
+  assert.equal(sheet.facts.some(fact => fact.id === "inv_dcf" || fact.id === "inv_gap"), false);
   assert.equal(sheet.facts.find(fact => fact.id === "ra_target")?.spoken, shown);
   assert.notEqual(shown, speakPriceUsd(valuation.target, 3));
   assert.match(shown, /Komma drei null/);
-  assert.ok(inversion.indexOf(upsideSpoken) < inversion.indexOf(invSpoken), inversion);
+  assert.ok(inversion.includes(upsideSpoken), inversion);
   assert.match(inversion, /wahrscheinlichste Wert/);
   assert.match(inversion, /über dem aktuellen Kurs/);
-  assert.equal(/unterbewertet|faire Wert/.test(inversion), false, inversion);
-  assert.match(inversion, /Abwärtsanker/);
+  assert.equal(/unterbewertet|faire Wert|Abwärtsanker|invertierte[rn]? DCF/.test(inversion), false, inversion);
   assert.equal(/starkes Wachstum/.test(inversion), false, inversion);
   assert.equal(inversion.includes(COLLISION), false, inversion);
   assert.match(inversion, /Exportregeln/);
@@ -165,13 +164,19 @@ function main(): void {
   const verdict = verifyChapter("inversion", inversion, sheet);
   assert.equal(verdict.ok, true, verdict.notes.join("|"));
 
-  const reversed = verifyChapter(
+  const anchorToken = "Der Anker [[inv_dcf]] kommt vor dem Zielkurs [[ra_target]] im neuen Jahr. Die Aktie bleibt der Maßstab für den Markt.";
+  const anchorDrafts = seedDrafts(sheet, "ki", {
+    chapters: [{ id: "inversion", paragraph: anchorToken, entities: [], none: true }],
+  }, new Map([["inversion", []]]), new Set(), new Set(["inversion"]));
+  const anchorSpoken = chaptersFromDrafts(sheet, "ki", anchorDrafts).chapters.find(chapter => chapter.id === "inversion")?.spoken ?? "";
+  assert.equal(/Abwärtsanker|invertierte[rn]? DCF|\[\[/.test(anchorSpoken), false, anchorSpoken);
+  const anchorWords = verifyChapter(
     "inversion",
-    `Der Abwärtsanker liegt bei [[inv_dcf]] und kommt vor dem Zielkurs [[ra_target]] im neuen Jahr. Die Aktie bleibt der Maßstab für den Markt.`,
+    "Der Abwärtsanker liegt bei einhundert Dollar und der invertierte DCF bleibt der Maßstab im neuen Jahr. Die Aktie stützt die Bewertung.",
     sheet,
   );
-  assert.equal(reversed.ok, false);
-  assert.ok(reversed.reasons.includes("order"), reversed.notes.join("|"));
+  assert.equal(anchorWords.ok, false);
+  assert.ok(anchorWords.reasons.includes("forbidden_valuation"), anchorWords.notes.join("|"));
 
   const s17 = fallbackParagraph("s17", sheet);
   assert.match(s17, /Blackwell-Ausbau/);
@@ -204,12 +209,10 @@ function main(): void {
   const enInv = spoken("inversion", nvdaAnalysis(), "en");
   const enSheet = sheetOf(nvdaAnalysis(), "en").sheet;
   const enUpside = enSheet.facts.find(fact => fact.id === "ra_upside")?.spoken ?? "";
-  const enInvAnchor = enSheet.facts.find(fact => fact.id === "inv_dcf")?.spoken ?? "";
-  assert.ok(enInv.indexOf(enUpside) >= 0 && enInv.indexOf(enUpside) < enInv.indexOf(enInvAnchor), enInv);
+  assert.ok(enInv.includes(enUpside), enInv);
   assert.match(enInv, /most likely value/);
   assert.match(enInv, /above the current price/);
-  assert.equal(/undervalued|fair value/.test(enInv), false, enInv);
-  assert.match(enInv, /downside anchor/);
+  assert.equal(/undervalued|fair value|downside anchor|inverted DCF/.test(enInv), false, enInv);
   assert.equal(verifyChapter("inversion", enInv, enSheet).ok, true, verifyChapter("inversion", enInv, enSheet).notes.join("|"));
   const enS17 = spoken("s17", nvdaAnalysis(), "en");
   assert.match(enS17, /China exposure/i);
@@ -387,26 +390,11 @@ function main(): void {
     risks: [{ name: "Exportregeln", category: "Binary", ew: 40, impact: 30, expectedDamage: damage }],
     catalysts: [{ name: "Blackwell-Ausbau", pos: 55, nettoUpside: 8, generic: false }],
   });
-  const screenRisks = screen.risks as Array<{ expectedDamage: number }>;
-  const screenDamage = screenRisks.reduce((sum, row) => sum + row.expectedDamage, 0);
-  const screenProfile = screen.sectorProfile as { waccScenarios: { kons: number }; growthAssumptions: { g1: number; terminal: number } };
-  const section8PerShare = invertedDcf({
-    fcfBase: screen.fcfTTM as number,
-    gBase: Math.max(screenProfile.growthAssumptions.g1, 1),
-    wacc: screenProfile.waccScenarios.kons,
-    terminalG: screenProfile.growthAssumptions.terminal,
-    sharesOutstanding: screen.sharesOutstanding as number,
-    netDebt: (screen.totalDebt as number) - (screen.cashEquivalents as number),
-    sigmaGbDown: -screenDamage / 100,
-    mode: "growth",
-    haircut: screen.fcfHaircut as number,
-  }).perShare;
   const screenSheet = sheetOf(screen, "de");
   const screenVal = screenSheet.facts.measures?.valuation;
   assert.ok(screenVal);
   assert.equal(screenSheet.facts.measures?.fair, 35.91);
-  assert.equal(screenVal.invertedPerShare, section8PerShare);
-  assert.notEqual(Math.round(section8PerShare * 100) / 100, 35.91);
+  assert.notEqual(Math.round((screenVal.invertedPerShare ?? 0) * 100) / 100, 35.91);
   assert.equal(Math.round(screenVal.target * 100) / 100, 146.79);
   assert.equal(Math.round(screenVal.analystPt * 100) / 100, 230);
   assert.equal(Math.round(screenVal.upsideVsPricePct * 10) / 10, -3.1);
@@ -416,11 +404,8 @@ function main(): void {
   const legacySpoken = assemblePodcastChapters("pdf", screenSheet.facts, null).map(chapter => chapter.spoken).join(" ");
   assert.ok(screenSpoken.includes(speakPriceShown(146.79) ?? ""), screenSpoken);
   assert.ok(screenSpoken.includes(speakPriceShown(230) ?? ""), screenSpoken);
-  if (section8PerShare < screenPrice) {
-    assert.ok(screenSpoken.includes(speakPriceShown(section8PerShare) ?? ""), screenSpoken);
-    assert.match(screenSpoken, /Abwärtsanker/);
-  }
-  assert.equal(/zweiunddreißig|fünfunddreißig|faire Wert|Kapitalkosten|implizite Wachstum/.test(screenSpoken + legacySpoken), false, screenSpoken + legacySpoken);
+  assert.equal(/Abwärtsanker|invertierte[rn]? DCF|downside anchor|inverted DCF/.test(screenSpoken), false, screenSpoken);
+  assert.equal(/faire Wert|Kapitalkosten|implizite Wachstum/.test(screenSpoken + legacySpoken), false, screenSpoken + legacySpoken);
   const screenVerdict = verifyChapter("inversion", fallbackParagraph("inversion", screenSheet.sheet), screenSheet.sheet);
   assert.equal(screenVerdict.ok, true, screenVerdict.notes.join("|"));
 
@@ -438,13 +423,10 @@ function main(): void {
   assert.ok(tokenVerdict.reasons.includes("placeholder"), tokenVerdict.notes.join("|"));
   assert.ok(tokenVerdict.reasons.includes("forbidden_valuation"), tokenVerdict.notes.join("|"));
   const enScreen = sheetOf(screen, "en");
-  const enFair = enScreen.sheet.forbiddenValuation?.find(phrase => /dollar/i.test(phrase)) ?? "";
-  const enWacc = enScreen.facts.values.wacc ? "" : (enScreen.sheet.forbiddenValuation?.find(phrase => /percent/i.test(phrase)) ?? "");
   const enFake = `The verified view names ${enScreen.sheet.forbiddenValuation?.join(" and ")} and stays the measure for the firm this year.`;
   const enVerdict = verifyChapter("inversion", enFake, enScreen.sheet);
   assert.equal(enVerdict.ok, false, enVerdict.notes.join("|"));
   assert.ok(enVerdict.reasons.includes("forbidden_valuation"), enVerdict.notes.join("|"));
-  assert.ok(enFair || enWacc || enVerdict.reasons.includes("forbidden_valuation"));
   const seeded = seedDrafts(screenSheet.sheet, "ki", {
     chapters: [{ id: "s17", paragraph: fakeDe, entities: [], none: true }],
   }, new Map([["s17", []]]), new Set(), new Set(["s17"]));
@@ -459,6 +441,59 @@ function main(): void {
   assert.equal(clearedSheet.sheet.facts.some(fact => fact.id === "dcf_fair"), false);
   const clearedSpoken = `${fallbackParagraph("inversion", clearedSheet.sheet)} ${fallbackParagraph("dcf", clearedSheet.sheet)} ${assemblePodcastChapters("pdf", clearedSheet.facts, null).map(chapter => chapter.spoken).join(" ")}`;
   assert.equal(/faire Wert/.test(clearedSpoken), false, clearedSpoken);
+  assert.equal(/\[\[|\{\{|…/.test(clearedSpoken), false, clearedSpoken);
+
+  const sameDamage = sheetOf(nvdaAnalysis({
+    waccPct: 9,
+    impliedGStar: 4,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 30, impact: 30, expectedDamage: 9 }],
+  }), "de");
+  const sameSpoken = fallbackParagraph("inversion", sameDamage.sheet);
+  assert.match(sameSpoken, /neun Prozent/);
+  const sameVerdict = verifyChapter("inversion", sameSpoken, sameDamage.sheet);
+  assert.equal(sameVerdict.ok, true, sameVerdict.notes.join("|"));
+  const sameEn = sheetOf(nvdaAnalysis({
+    waccPct: 9,
+    impliedGStar: 4,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 30, impact: 30, expectedDamage: 9 }],
+  }), "en");
+  const sameEnSpoken = fallbackParagraph("inversion", sameEn.sheet);
+  assert.match(sameEnSpoken, /nine percent/);
+  assert.equal(verifyChapter("inversion", sameEnSpoken, sameEn.sheet).ok, true);
+
+  const growthNine = sheetOf(nvdaAnalysis({
+    financialStatements: { incomeStatement: { revenueGrowth: 9 } },
+    _podcastInternals: { revenueY1: 1, fiscalYear: "2026", fxRateToUsd: 1, reportedCurrency: "USD" },
+    waccPct: 9,
+    impliedGStar: 4,
+  }), "de");
+  const growthNineSpoken = fallbackParagraph("umsatz", growthNine.sheet);
+  assert.match(growthNineSpoken, /neun Prozent/);
+  assert.equal(verifyChapter("umsatz", growthNineSpoken, growthNine.sheet).ok, true, growthNineSpoken);
+  const growthFour = sheetOf(nvdaAnalysis({
+    financialStatements: { incomeStatement: { revenueGrowth: 12.4 } },
+    _podcastInternals: { revenueY1: 1, fiscalYear: "2026", fxRateToUsd: 1, reportedCurrency: "USD" },
+    impliedGStar: 4,
+  }), "de");
+  const growthFourSpoken = fallbackParagraph("umsatz", growthFour.sheet);
+  assert.match(growthFourSpoken, /Komma vier Prozent/);
+  assert.equal(verifyChapter("umsatz", growthFourSpoken, growthFour.sheet).ok, true, growthFourSpoken);
+
+  const targetSheet = sheetOf(nvdaAnalysis({
+    currentPrice: 100,
+    analystPT: { median: 150 },
+    dcfFairValue: 35,
+    dcfConservative: 32.5,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 20, impact: 50, expectedDamage: 10 }],
+  }), "de");
+  const targetSpoken = fallbackParagraph("inversion", targetSheet.sheet);
+  const hundredThirtyFive = speakPriceShown(135) ?? "";
+  assert.ok(targetSpoken.includes(hundredThirtyFive), targetSpoken);
+  assert.equal(verifyChapter("inversion", targetSpoken, targetSheet.sheet).ok, true, targetSpoken);
+  const onlyThirtyFive = `Der alte Betrag liegt bei ${speakPriceShown(35)} und bleibt der Maßstab für die Firma im neuen Jahr.`;
+  const thirtyFiveVerdict = verifyChapter("inversion", onlyThirtyFive, targetSheet.sheet);
+  assert.equal(thirtyFiveVerdict.ok, false);
+  assert.ok(thirtyFiveVerdict.reasons.includes("forbidden_valuation"), thirtyFiveVerdict.notes.join("|"));
 
   console.log("ok ki podcast s10 s17 s3");
 }
