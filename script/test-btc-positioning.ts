@@ -2,25 +2,29 @@
  * BTC-Crowding, nur Fixtures. Kein Live-Call.
  * Ausführen: npx tsx script/test-btc-positioning.ts
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import {
   BTC_POSITIONING_PARAMS,
   BTC_POSITIONING_SOURCES,
   addDays,
   annualizedBasis,
+  COT_ADJUSTMENT,
   assembleBtcPositioning,
   basisLabelFor,
   binanceTransportForRegion,
   btcPerContractFromUnits,
+  buildCotField,
   buildCrowdingIndex,
   cmeBtcExpiry,
   cotPublicationDate,
   cotStatusPhrase,
   easterSunday,
   emptyBtcPositioning,
+  fundingAnnualFactor,
   fundingAnnualized,
   medianSorted,
+  indexSeries,
   metricsLookbackDays,
   oiImpulse,
   parseCsv,
@@ -130,18 +134,20 @@ function responseOf(body: Buffer | string, status: number): Response {
 
 console.log("\n=== Parameter, z, Quantil, nur Vorwerte ===");
 {
-  check("mindestens 8 Vorwerte, sonst kein z", robustZ(100, [1, 2, 3, 4, 5, 6, 7]) === null);
-  const priors = [1, 2, 3, 4, 5, 6, 7, 8];
+  const priors = Array.from({ length: 250 }, (_, index) => index + 1);
+  check("249 Vorwerte ergibt null", robustZ(1000, priors.slice(0, 249)) === null);
+  check("250 Vorwerte ergeben einen z", robustZ(1000, priors) != null);
   const center = medianSorted([...priors].sort((a, b) => a - b));
   const scale = medianSorted(priors.map(value => Math.abs(value - center!)).sort((a, b) => a - b));
-  const expected = (100 - center!) / (BTC_POSITIONING_PARAMS.madScale * scale!);
-  check("z nutzt nur die Vorwerte", near(robustZ(100, priors), expected));
-  const inclusive = [1, 2, 3, 4, 5, 6, 7, 8, 100];
+  const expected = (1000 - center!) / (BTC_POSITIONING_PARAMS.madScale * scale!);
+  check("z nutzt nur die Vorwerte", near(robustZ(1000, priors), expected));
+  const inclusive = [...priors, 1000];
   const inclusiveCenter = medianSorted([...inclusive].sort((a, b) => a - b))!;
   const inclusiveScale = medianSorted(inclusive.map(value => Math.abs(value - inclusiveCenter)).sort((a, b) => a - b))!;
-  const inclusiveZ = (100 - inclusiveCenter) / (BTC_POSITIONING_PARAMS.madScale * inclusiveScale);
-  check("der aktuelle Wert steckt nicht im z", !near(robustZ(100, priors), inclusiveZ));
-  check("MAD 0 ist null, nicht 0", robustZ(5, [5, 5, 5, 5, 5, 5, 5, 5]) === null);
+  const inclusiveZ = (1000 - inclusiveCenter) / (BTC_POSITIONING_PARAMS.madScale * inclusiveScale);
+  check("der aktuelle Wert steckt nicht im z", !near(robustZ(1000, priors), inclusiveZ));
+  check("MAD 0 ist null, nicht 0", robustZ(5, Array.from({ length: 250 }, () => 5)) === null);
+  check("Funding-Faktor ist 1095", fundingAnnualFactor() === 1095);
 
   const bandPriors = Array.from({ length: 250 }, (_, index) => index);
   check("Q10 der 250 Vorwerte 0..249 ist 24.9", near(priorQuantile(bandPriors, 0.1), 24.9));
@@ -187,12 +193,19 @@ console.log("\n=== COT-Kalender ===");
   check("(5 Bitcoins) wird 5", btcPerContractFromUnits("(5 Bitcoins)", 5).value === 5 && btcPerContractFromUnits("(5 Bitcoins)", 5).fromSource);
   check("unlesbare Einheit wird nicht zu 5", btcPerContractFromUnits("keine Zahl", 5).value === null);
   check("Statusphrase ist vollständig", cotStatusPhrase("pending") === "noch nicht veröffentlicht" && cotStatusPhrase("error") === "Quelle nicht erreichbar");
+  const gapped = buildCotField([
+    { reportDate: "2026-11-10", levLong: 0, levShort: 100, assetMgrLong: 1, assetMgrShort: 1, openInterest: 10, contractUnits: "(5 Bitcoins)" },
+    { reportDate: "2026-11-24", levLong: 0, levShort: 300, assetMgrLong: 1, assetMgrShort: 1, openInterest: 10, contractUnits: "(5 Bitcoins)" },
+  ], null, new Map(), new Date("2026-12-02T12:00:00Z"));
+  const jumped = gapped.values?.find(week => week.date === "2026-11-24");
+  check("COT-Δ über eine Lücke ist null, nicht 200", jumped?.value === null && gapped.gaps.includes("2026-11-24") && gapped.gaps.includes("2026-11-17"));
+  check("COT bleibt unbereinigt", gapped.adjustment === COT_ADJUSTMENT && gapped.adjustment === "unbereinigt");
 }
 
 console.log("\n=== Archivfenster ===");
 {
-  check("Puffer und Minimum ergeben 400 Tage", metricsLookbackDays() === 400 && BTC_POSITIONING_PARAMS.historyBufferDays === 150);
-  check("Funding liegt bei mindestens 365 Tagen", BTC_POSITIONING_PARAMS.fundingLookbackDays >= 365);
+  check("Backfill ist 650 Tage", metricsLookbackDays() === 650 && BTC_POSITIONING_PARAMS.archiveLookbackDays === 650 && BTC_POSITIONING_PARAMS.fundingLookbackDays === 650);
+  check("nach 250 z-Vorwerten bleiben mindestens 250 Index-Vorwerte", metricsLookbackDays() - BTC_POSITIONING_PARAMS.minPriorForZ - 1 >= BTC_POSITIONING_PARAMS.minPriorForBands);
   check("das Fenster ist länger als das fapi-Livefenster", metricsLookbackDays() > BTC_POSITIONING_PARAMS.binanceLiveBasisDays);
 }
 
@@ -224,10 +237,7 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
     cotRows: parseCftcRows([COT_NOV]),
     cotError: null,
   });
-  check("Index unter 250 hat Werte", (young.index.values?.length ?? 0) > 0);
-  check("unter 250 keine Bänder", young.index.bands === false && young.index.values!.every(point => point.q10 === null && point.q90 === null && point.extreme === null));
-  check("Grund nennt 250", (young.index.bandsReason ?? "").includes("250"));
-  check("kein Perzentil am Index", young.index.values!.every(point => point.percentilePct === null));
+  check("30 Tage ergeben keinen z-Index", young.index.values === null && (young.index.naReason ?? "").includes("robuste z"));
   check("OI trägt Basis 30 T", young.series.oiBtc.basisLabel === "Basis 30 T" && young.series.oiBtc.percentilePct === null);
   check("Long/Short trägt Basis 30 T", young.series.lsAccounts.basisLabel === "Basis 30 T");
   check("30 Tage heißen Basis 30 T und haben kein Perzentil", young.series.fundingAnn.basisLabel === "Basis 30 T" && young.series.fundingAnn.percentilePct === null && young.series.oiBtc.basisDays === 30);
@@ -237,7 +247,25 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
   check("COT steckt nicht im Index", young.index.components.join(",") === "oiImpulse,fundingAnn,lsAccounts");
   check("kein Score", young.inScore === false);
 
-  const grown = varying(270, "2025-01-01");
+  const mid = varying(400, "2025-01-01");
+  const midBody = assembleBtcPositioning({
+    now,
+    fetchedAt: now.toISOString(),
+    meta: young.meta,
+    oiBtc: input(mid.oi, null),
+    oiUsd: input(mid.oi, null),
+    lsAccounts: input(mid.ls, null),
+    lsTop: input(mid.top, null),
+    funding: input(mid.funding, null),
+    futures: mid.futures,
+    futuresError: null,
+    spot: mid.spot,
+    cotRows: parseCftcRows([COT_NOV]),
+    cotError: null,
+  });
+  check("Index unter 250 Vorwerten hat Werte ohne Bänder", (midBody.index.values?.length ?? 0) > 0 && midBody.index.bands === false && midBody.index.priorCount < 250 && (midBody.index.bandsReason ?? "").includes("250"));
+  check("unter 250 ist Extrem null", midBody.index.values!.every(point => point.extreme === null && point.q10 === null));
+  const grown = varying(560, "2024-06-01");
   const mature = buildCrowdingIndex([
     { points: grown.impulse },
     { points: grown.funding },
@@ -264,6 +292,15 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
     { points: levelsOf(20, 5) },
   ]);
   check("flache Reihe ergibt keinen Index 0", flat.length === 0);
+  const holeParams = { ...BTC_POSITIONING_PARAMS, minPriorForZ: 3, minPriorForBands: 50, maxGapRatio: 0.5 };
+  const holed = (skip: number) => Array.from({ length: 12 }, (_, index) => ({ date: addDays("2026-01-01", index), value: 10 + (index % 3) })).filter((_, index) => index !== skip);
+  const hole = indexSeries({ oiImpulse: holed(5), fundingAnn: holed(5), lsAccounts: holed(5) }, "Test", holeParams);
+  check("Tag ohne Komponente steht in index.gaps", hole.gaps.includes("2026-01-06"));
+  const thinParams = { ...BTC_POSITIONING_PARAMS, minPriorForZ: 4, minPriorForBands: 4, maxGapRatio: 0.2 };
+  const kept = Array.from({ length: 20 }, (_, index) => index).filter(index => index < 8 || index > 12);
+  const sparse = (indexes: number[]) => indexes.map(index => ({ date: addDays("2026-01-01", index), value: 10 + (index % 4) }));
+  const sparseIndex = indexSeries({ oiImpulse: sparse(kept), fundingAnn: sparse(kept), lsAccounts: sparse(kept) }, "Test", thinParams);
+  check("ab 20 % Lücken bleiben Bänder und Extrem leer", sparseIndex.bands === false && sparseIndex.values!.every(point => point.extreme === null && point.q10 === null) && (sparseIndex.bandsReason ?? "").includes("Lückenquote"));
 }
 
 console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
@@ -333,13 +370,14 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
   const beforeGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-14")?.value;
   const afterGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-16")?.value;
   check("die Lücke wird nicht interpoliert", gap?.value === null && beforeGap != null && afterGap != null && beforeGap !== afterGap);
+  check("HTTP 503 zählt als Fehler und nicht als Lücke", (normal.meta.fetchErrorCount ?? 0) >= 1 && !normal.series.oiBtc.gaps.includes("2026-11-20"));
   check("Funding-Formel im Payload", near(normal.series.fundingAnn.values?.find(point => point.date === "2026-11-30")?.value, 0.0001 * 3 * 365));
   check("COT bereit, Delta ohne die erste Woche", normal.cot.status === "ready" && normal.cot.values?.at(-1)?.value === (5700 - 4800) - (5728 - 4787));
   check("Veröffentlichung bleibt der 30.11.", normal.cot.values?.find(week => week.date === "2026-11-24")?.publishedDate === "2026-11-30");
   check("Basis ist Proxy und keine 0", normal.series.cmeBasisAnn.source === BTC_POSITIONING_SOURCES.basis && normal.series.cmeBasisAnn.values?.some(point => point.value != null && point.value !== 0));
   check("Top-Trader ändert den Index nicht", sameIndexWithoutTop(normal, now));
   check("Normalfall ohne erfundene 0", !hasInventedZero(normal));
-  await writeExample(normal);
+  checkFixture(normal);
 
   const again = liveCalls.length;
   await buildBtcPositioningResponse({ fetchImpl: liveFetch, now, region: null, regionSource: "fehlt" });
@@ -393,6 +431,12 @@ console.log("\n=== Route, Isolierung, ZIP ===");
   check("der Abruf importiert keine Score-Datei", !serverSrc.includes("analyze-route") && !serverSrc.includes("researcher") && !serverSrc.includes("btcAnalysis"));
   check("Schema exportiert die Antwort", readFileSync("shared/schema.ts", "utf8").includes("BtcPositioningResponse"));
   check("leere Hülle hat keinen Wert", emptyBtcPositioning("x").series.fundingAnn.values === null);
+  resetBtcPositioningCache();
+  const broken = await buildBtcPositioningResponse({ region: null, regionSource: "fehlt", failBackfill: true });
+  check("fehlgeschlagener Start bleibt backfilling bis der Catch greift", broken.status === "backfilling");
+  await waitForBtcPositioningBackfill();
+  const surfaced = await buildBtcPositioningResponse({ region: null, regionSource: "fehlt", failBackfill: true });
+  check("der Catch macht den Fehler sichtbar", surfaced.status === "error" && surfaced.series.oiBtc.values === null && (surfaced.series.oiBtc.naReason ?? "").includes("Backfill-Testfehler"));
 }
 
 function input(points: DatedNumber[], error: string | null): SeriesInput {
@@ -449,6 +493,7 @@ function normalSources(url: string, now: Date): Response {
   const month = url.match(/\d{4}-\d{2}(?!\-\d{2})/)?.[0];
   if (url.includes("/metrics/")) {
     if (!day || day === "2026-11-15") return responseOf("missing", 404);
+    if (day === "2026-11-20") return responseOf("down", 503);
     return responseOf(zip("m.csv", metricCsv(day), 8), 200);
   }
   if (url.includes("fundingRate")) {
@@ -534,11 +579,17 @@ function seriesBack(series: BtcPositioningResponse["series"]["oiBtc"]): SeriesIn
   };
 }
 
-async function writeExample(body: BtcPositioningResponse): Promise<void> {
+function checkFixture(body: BtcPositioningResponse): void {
+  const slim = slimExample(body);
+  const expected = JSON.parse(readFileSync("script/fixtures/btc-positioning/normal-response.json", "utf8"));
+  check("Fixture bleibt die Referenz", JSON.stringify(slim) === JSON.stringify(expected));
+}
+
+function slimExample(body: BtcPositioningResponse) {
   const slim = {
     asOf: body.asOf,
     inScore: body.inScore,
-    meta: body.meta,
+    meta: { ...body.meta, backfill: { ...body.meta.backfill, durationMs: null } },
     index: {
       asOf: body.index.asOf,
       priorCount: body.index.priorCount,
@@ -583,10 +634,10 @@ async function writeExample(body: BtcPositioningResponse): Promise<void> {
         btcPerContract: week.btcPerContract,
         cmeBasisAnn: week.cmeBasisAnn,
       })),
+      adjustment: body.cot.adjustment,
     },
   };
-  mkdirSync("script/fixtures/btc-positioning", { recursive: true });
-  writeFileSync("script/fixtures/btc-positioning/normal-response.json", `${JSON.stringify(slim, null, 2)}\n`);
+  return slim;
 }
 
 if (failed > 0) {

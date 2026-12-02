@@ -8,22 +8,23 @@
     "binanceTransport": "vision",
     "fapiHttp": null,
     "backfill": {
-      "durationMs": 43,
-      "bytes": 75086,
-      "files": 415
-    }
+      "durationMs": null,
+      "bytes": 121686,
+      "files": 673
+    },
+    "fetchErrorCount": 1
   },
   "index": {
     "asOf": "2026-12-01",
-    "priorCount": 382,
+    "priorCount": 389,
     "bands": true,
     "bandsReason": null,
     "last": {
       "date": "2026-12-01",
-      "value": 0.9268773700410657,
-      "q10": -1.9832172211121826,
-      "q90": 0.8443048923371732,
-      "percentilePct": 90.31413612565446,
+      "value": 1.0016271209777226,
+      "q10": -2.080263515579004,
+      "q90": 0.7725269313237235,
+      "percentilePct": 91.51670951156812,
       "zCount": 2,
       "extreme": true
     }
@@ -31,7 +32,7 @@
   "oiBtc": {
     "asOf": "2026-12-01",
     "source": "data.binance.vision futures/um/daily/metrics/BTCUSDT",
-    "basisLabel": "Basis 399 T",
+    "basisLabel": "Basis 648 T",
     "percentilePct": 100,
     "gaps": [
       "2026-11-15"
@@ -49,12 +50,12 @@
     "source": "data.binance.vision futures/um fundingRate/BTCUSDT",
     "last": {
       "date": "2026-11-30",
-      "value": 0.10950000000000001
+      "value": 0.1095
     },
-    "basisLabel": "Basis 400 T"
+    "basisLabel": "Basis 650 T"
   },
   "lsAccounts": {
-    "basisLabel": "Basis 399 T",
+    "basisLabel": "Basis 648 T",
     "percentilePct": 100,
     "last": {
       "date": "2026-12-01",
@@ -62,7 +63,7 @@
     }
   },
   "cmeBasisAnn": {
-    "source": "Yahoo BTC=F, Proxy",
+    "source": "Yahoo BTC=F gegen BTC-USD, Proxy",
     "last": {
       "date": "2026-12-01",
       "value": 0.304166666666667
@@ -92,6 +93,7 @@
         "btcPerContract": 5,
         "cmeBasisAnn": 0.304166666666667
       }
-    ]
+    ],
+    "adjustment": "unbereinigt"
   }
 }

@@ -15,6 +15,7 @@ import {
   BTC_POSITIONING_SOURCES,
   assembleBtcPositioning,
   backfillingBtcPositioning,
+  emptyBtcPositioning,
   binanceTransportForRegion,
   closedUtcDays,
   dailyLevelsFromSnapshots,
@@ -45,6 +46,8 @@ export interface BuildBtcPositioningOptions {
   region?: string | null;
   regionSource?: BtcPositioningMeta["renderRegionSource"];
   renderYaml?: string | null;
+  /** Nur für den Test des Backfill-catch. */
+  failBackfill?: boolean;
 }
 
 interface CacheEntry<T> {
@@ -68,9 +71,13 @@ interface Archive {
   files: number;
   durationMs: number;
   error: string | null;
+  fatal: boolean;
   fapiHttp: number | null;
   transport: "fapi" | "vision";
   finishedAt: number;
+  metricErrorDays: Set<string>;
+  fundingErrorDays: Set<string>;
+  fetchErrors: number;
 }
 
 interface CotCache {
@@ -97,6 +104,7 @@ export function resetBtcPositioningCache(): void {
   cotCache = null;
   basisCache = null;
   archiveFundingError = null;
+  loggedStatus.clear();
 }
 
 export function waitForBtcPositioningBackfill(): Promise<void> {
@@ -225,6 +233,18 @@ function currentMonthDays(now: Date): string[] {
 interface FetchStat {
   bytes: number;
   files: number;
+  errors: number;
+}
+
+const loggedStatus = new Set<string>();
+
+function logStatus(host: string, status: number, stat: FetchStat): void {
+  if (status !== 451 && status < 500 && status !== 0) return;
+  stat.errors += 1;
+  const key = `${host} ${status}`;
+  if (loggedStatus.has(key)) return;
+  loggedStatus.add(key);
+  console.error(`[btc-positioning] ${host} HTTP ${status}`);
 }
 
 async function loadFapiFunding(fetchImpl: typeof fetch, now: Date, stat: FetchStat): Promise<{ http: number; prints: FundingPrint[] } | { http: number; failed: string }> {
@@ -237,6 +257,7 @@ async function loadFapiFunding(fetchImpl: typeof fetch, now: Date, stat: FetchSt
     const response = await getBuffer(fetchImpl, url);
     stat.files += 1;
     stat.bytes += response.body.length;
+    logStatus("fapi.binance.com", response.status, stat);
     http = response.status;
     if (response.status !== 200) return { http, failed: httpReason(response.status, response.error, "fapi.binance.com") };
     let batch: FundingPrint[];
@@ -254,32 +275,32 @@ async function loadFapiFunding(fetchImpl: typeof fetch, now: Date, stat: FetchSt
   return { http, prints };
 }
 
-async function readMetricDay(fetchImpl: typeof fetch, day: string, stat: FetchStat): Promise<{ day: string; value: MetricDay | null; failure: string | null }> {
+async function readMetricDay(fetchImpl: typeof fetch, day: string, stat: FetchStat): Promise<{ day: string; value: MetricDay | null; kind: "ok" | "gap" | "error" }> {
   const url = `${VISION}/daily/metrics/BTCUSDT/BTCUSDT-metrics-${day}.zip`;
   const response = await getBuffer(fetchImpl, url);
   stat.files += 1;
   stat.bytes += response.body.length;
-  if (response.status === 404) return { day, value: null, failure: null };
-  if (response.status !== 200) {
-    return { day, value: null, failure: `${day} ${httpReason(response.status, response.error, "data.binance.vision")}` };
-  }
+  logStatus("data.binance.vision", response.status, stat);
+  if (response.status === 404) return { day, value: null, kind: "gap" };
+  if (response.status !== 200) return { day, value: null, kind: "error" };
   try {
-    return { day, value: metricDayFromCsv(unzipFirst(response.body).toString("utf8"), day), failure: null };
-  } catch (err: unknown) {
-    return { day, value: null, failure: `${day} ${err instanceof Error ? err.message : "ZIP"}` };
+    return { day, value: metricDayFromCsv(unzipFirst(response.body).toString("utf8"), day), kind: "ok" };
+  } catch {
+    return { day, value: null, kind: "gap" };
   }
 }
 
-async function readFundingDays(fetchImpl: typeof fetch, url: string, stat: FetchStat): Promise<{ values: DatedNumber[]; failure: string | null; missing: boolean }> {
+async function readFundingDays(fetchImpl: typeof fetch, url: string, stat: FetchStat): Promise<{ values: DatedNumber[]; failure: string | null; missing: boolean; kind: "ok" | "gap" | "error" }> {
   const response = await getBuffer(fetchImpl, url);
   stat.files += 1;
   stat.bytes += response.body.length;
-  if (response.status === 404) return { values: [], failure: null, missing: true };
-  if (response.status !== 200) return { values: [], failure: httpReason(response.status, response.error, "data.binance.vision"), missing: false };
+  logStatus("data.binance.vision", response.status, stat);
+  if (response.status === 404) return { values: [], failure: null, missing: true, kind: "gap" };
+  if (response.status !== 200) return { values: [], failure: httpReason(response.status, response.error, "data.binance.vision"), missing: false, kind: "error" };
   try {
-    return { values: fundingAnnualized(parseFundingCsv(unzipFirst(response.body).toString("utf8"))), failure: null, missing: false };
+    return { values: fundingAnnualized(parseFundingCsv(unzipFirst(response.body).toString("utf8"))), failure: null, missing: false, kind: "ok" };
   } catch (err: unknown) {
-    return { values: [], failure: err instanceof Error ? err.message : "ZIP", missing: false };
+    return { values: [], failure: err instanceof Error ? err.message : "ZIP", missing: false, kind: "gap" };
   }
 }
 
@@ -289,7 +310,7 @@ function storeFunding(target: Map<string, number | null>, values: readonly Dated
   }
 }
 
-function seriesFromMap(source: string, rows: ReadonlyMap<string, number | null>, error: string | null): SeriesInput {
+function seriesFromMap(source: string, rows: ReadonlyMap<string, number | null>, error: string | null, errorDates: ReadonlySet<string>): SeriesInput {
   const points: DatedNumber[] = [];
   const gaps: string[] = [];
   for (const date of Array.from(rows.keys()).sort()) {
@@ -297,7 +318,7 @@ function seriesFromMap(source: string, rows: ReadonlyMap<string, number | null>,
     if (value == null) gaps.push(date);
     else points.push({ date, value });
   }
-  return { points, gaps, source, error, basisDays: points.length > 0 ? points.length : null };
+  return { points, gaps, source, error, basisDays: points.length > 0 ? points.length : null, errorDates: Array.from(errorDates) };
 }
 
 function metricSeries(archive: Archive, pick: (day: MetricDay) => number | null, source: string): SeriesInput {
@@ -306,20 +327,24 @@ function metricSeries(archive: Archive, pick: (day: MetricDay) => number | null,
     const day = archive.metrics.get(date);
     rows.set(date, day == null ? null : pick(day));
   }
-  return seriesFromMap(source, rows, archive.error);
+  return seriesFromMap(source, rows, archive.error, archive.metricErrorDays);
 }
 
-async function fillMetrics(fetchImpl: typeof fetch, days: readonly string[], target: Map<string, MetricDay | null>, stat: FetchStat): Promise<string | null> {
-  const failures: string[] = [];
+async function fillMetrics(fetchImpl: typeof fetch, days: readonly string[], target: Map<string, MetricDay | null>, errorDays: Set<string>, stat: FetchStat): Promise<string | null> {
   const rows = await mapPool(days, BTC_POSITIONING_PARAMS.fetchConcurrency, day => readMetricDay(fetchImpl, day, stat));
   for (const row of rows) {
+    if (row.kind === "error") {
+      errorDays.add(row.day);
+      target.delete(row.day);
+      continue;
+    }
+    errorDays.delete(row.day);
     target.set(row.day, row.value);
-    if (row.failure) failures.push(row.failure);
   }
-  return failures[0] ?? null;
+  return errorDays.size > 0 ? "data.binance.vision HTTP 5xx oder 451" : null;
 }
 
-async function fillVisionFunding(fetchImpl: typeof fetch, now: Date, target: Map<string, number | null>, monthsDone: Set<string>, stat: FetchStat): Promise<string | null> {
+async function fillVisionFunding(fetchImpl: typeof fetch, now: Date, target: Map<string, number | null>, monthsDone: Set<string>, errorDays: Set<string>, stat: FetchStat): Promise<string | null> {
   const months = monthsBeforeCurrent(now, BTC_POSITIONING_PARAMS.fundingLookbackDays).filter(month => !monthsDone.has(month));
   const dailies = currentMonthDays(now).filter(day => !target.has(day));
   const failures: string[] = [];
@@ -329,6 +354,13 @@ async function fillVisionFunding(fetchImpl: typeof fetch, now: Date, target: Map
     return { month, read };
   });
   for (const row of monthRows) {
+    if (row.read.kind === "error") {
+      if (row.read.failure) failures.push(row.read.failure);
+      for (const day of closedUtcDays(now, BTC_POSITIONING_PARAMS.fundingLookbackDays)) {
+        if (day.startsWith(row.month)) errorDays.add(day);
+      }
+      continue;
+    }
     monthsDone.add(row.month);
     if (row.read.failure) failures.push(row.read.failure);
     storeFunding(target, row.read.values);
@@ -344,7 +376,13 @@ async function fillVisionFunding(fetchImpl: typeof fetch, now: Date, target: Map
     return { day, read };
   });
   for (const row of dayRows) {
-    if (row.read.failure) failures.push(row.read.failure);
+    if (row.read.kind === "error") {
+      if (row.read.failure) failures.push(row.read.failure);
+      errorDays.add(row.day);
+      target.delete(row.day);
+      continue;
+    }
+    errorDays.delete(row.day);
     if (row.read.values.length > 0) storeFunding(target, row.read.values);
     else target.set(row.day, null);
   }
@@ -365,14 +403,37 @@ function hasFunding(archive: Archive): boolean {
   return false;
 }
 
-async function runBackfill(fetchImpl: typeof fetch, now: Date, transport: "fapi" | "vision", gen: number): Promise<void> {
+function fatalArchive(message: string, now: Date): Archive {
+  return {
+    metrics: new Map(),
+    funding: new Map(),
+    fundingMonths: new Set(),
+    fundingVia: "vision",
+    bytes: 0,
+    files: 0,
+    durationMs: 0,
+    error: message,
+    fatal: true,
+    fapiHttp: null,
+    transport: "vision",
+    finishedAt: now.getTime(),
+    metricErrorDays: new Set(),
+    fundingErrorDays: new Set(),
+    fetchErrors: 0,
+  };
+}
+
+async function runBackfill(fetchImpl: typeof fetch, now: Date, transport: "fapi" | "vision", gen: number, fail: boolean): Promise<void> {
+  if (fail) throw new Error("Backfill-Testfehler");
   const started = Date.now();
-  const stat: FetchStat = { bytes: 0, files: 0 };
+  const stat: FetchStat = { bytes: 0, files: 0, errors: 0 };
   const metrics = new Map<string, MetricDay | null>();
   const funding = new Map<string, number | null>();
   const fundingMonths = new Set<string>();
+  const metricErrorDays = new Set<string>();
+  const fundingErrorDays = new Set<string>();
   const days = closedUtcDays(now, metricsLookbackDays());
-  const metricFailure = await fillMetrics(fetchImpl, days, metrics, stat);
+  const metricFailure = await fillMetrics(fetchImpl, days, metrics, metricErrorDays, stat);
   let fapiHttp: number | null = null;
   let fapiFailed: string | null = null;
   let fundingVia: "fapi" | "vision" = "vision";
@@ -388,7 +449,7 @@ async function runBackfill(fetchImpl: typeof fetch, now: Date, transport: "fapi"
   }
   let fundingFailure: string | null = null;
   if (fundingVia === "vision") {
-    fundingFailure = await fillVisionFunding(fetchImpl, now, funding, fundingMonths, stat);
+    fundingFailure = await fillVisionFunding(fetchImpl, now, funding, fundingMonths, fundingErrorDays, stat);
   }
   if (gen !== generation) return;
   const metricError = hasMetric({ metrics } as Archive) ? null : (metricFailure ?? "data.binance.vision lieferte keine Metrics");
@@ -404,9 +465,13 @@ async function runBackfill(fetchImpl: typeof fetch, now: Date, transport: "fapi"
     files: stat.files,
     durationMs: Date.now() - started,
     error: metricError,
+    fatal: false,
     fapiHttp,
     transport: fundingVia === "fapi" ? "fapi" : "vision",
     finishedAt: now.getTime(),
+    metricErrorDays,
+    fundingErrorDays,
+    fetchErrors: stat.errors,
   };
   archiveFundingError = fundingError;
 }
@@ -415,17 +480,18 @@ let archiveFundingError: string | null = null;
 
 async function extendArchive(fetchImpl: typeof fetch, now: Date): Promise<void> {
   if (!archive || archive.error) return;
-  const stat: FetchStat = { bytes: 0, files: 0 };
+  const stat: FetchStat = { bytes: 0, files: 0, errors: 0 };
   const wanted = closedUtcDays(now, metricsLookbackDays());
-  const missing = wanted.filter(day => !archive!.metrics.has(day));
+  const missing = wanted.filter(day => !archive!.metrics.has(day) && !archive!.metricErrorDays.has(day));
   if (missing.length > 0 && missing.length <= BTC_POSITIONING_PARAMS.incrementalAwaitDays) {
-    await fillMetrics(fetchImpl, missing, archive.metrics, stat);
+    await fillMetrics(fetchImpl, missing, archive.metrics, archive.metricErrorDays, stat);
   } else if (missing.length > BTC_POSITIONING_PARAMS.incrementalAwaitDays && !job) {
     const gen = generation;
-    const pending = fillMetrics(fetchImpl, missing, archive.metrics, stat).then(() => {
+    const pending = fillMetrics(fetchImpl, missing, archive.metrics, archive.metricErrorDays, stat).then(() => {
       if (gen === generation && archive) {
         archive.bytes += stat.bytes;
         archive.files += stat.files;
+        archive.fetchErrors += stat.errors;
       }
     });
     job = pending.finally(() => {
@@ -437,7 +503,7 @@ async function extendArchive(fetchImpl: typeof fetch, now: Date): Promise<void> 
     if (!wanted.includes(day)) archive.metrics.delete(day);
   }
   if (archive.fundingVia === "vision") {
-    await fillVisionFunding(fetchImpl, now, archive.funding, archive.fundingMonths, stat);
+    await fillVisionFunding(fetchImpl, now, archive.funding, archive.fundingMonths, archive.fundingErrorDays, stat);
     const fundingWindow = new Set(closedUtcDays(now, BTC_POSITIONING_PARAMS.fundingLookbackDays));
     for (const day of Array.from(archive.funding.keys())) {
       if (!fundingWindow.has(day)) archive.funding.delete(day);
@@ -445,17 +511,20 @@ async function extendArchive(fetchImpl: typeof fetch, now: Date): Promise<void> 
   }
   archive.bytes += stat.bytes;
   archive.files += stat.files;
+  archive.fetchErrors += stat.errors;
 }
 
-function archiveResponse(now: Date, metaBase: Omit<BtcPositioningMeta, "backfill" | "fapiHttp" | "binanceTransport">, cot: CotCache, basis: BasisCache): BtcPositioningResponse {
-  if (!archive) return backfillingBtcPositioning({ ...metaBase, fapiHttp: null, binanceTransport: "vision", backfill: { durationMs: null, bytes: null, files: null } }, now.toISOString());
+function archiveResponse(now: Date, metaBase: Omit<BtcPositioningMeta, "backfill" | "fapiHttp" | "binanceTransport" | "fetchErrorCount">, cot: CotCache, basis: BasisCache): BtcPositioningResponse {
+  if (!archive) return backfillingBtcPositioning({ ...metaBase, fapiHttp: null, binanceTransport: "vision", backfill: { durationMs: null, bytes: null, files: null }, fetchErrorCount: 0 }, now.toISOString());
   const backfill = { durationMs: archive.durationMs, bytes: archive.bytes, files: archive.files };
   const meta: BtcPositioningMeta = {
     ...metaBase,
     binanceTransport: archive.transport,
     fapiHttp: archive.fapiHttp,
     backfill,
+    fetchErrorCount: archive.fetchErrors,
   };
+  if (archive.fatal) return emptyBtcPositioning(archive.error ?? "Backfill fehlgeschlagen", meta, now.toISOString());
   const fundingError = hasFunding(archive) ? null : archiveFundingError;
   return assembleBtcPositioning({
     now,
@@ -469,6 +538,7 @@ function archiveResponse(now: Date, metaBase: Omit<BtcPositioningMeta, "backfill
       archive.fundingVia === "fapi" ? BTC_POSITIONING_SOURCES.fapiFunding : BTC_POSITIONING_SOURCES.visionFunding,
       archive.funding,
       fundingError,
+      archive.fundingErrorDays,
     ),
     futures: basis.futures,
     futuresError: basis.error,
@@ -543,7 +613,12 @@ export async function buildBtcPositioningResponse(options: BuildBtcPositioningOp
   if (!archive) {
     if (!job) {
       const gen = generation;
-      const pending = runBackfill(fetchImpl, now, decision.transport, gen).finally(() => {
+      const pending = runBackfill(fetchImpl, now, decision.transport, gen, options.failBackfill === true).catch((err: unknown) => {
+        if (gen !== generation) return;
+        const message = err instanceof Error ? err.message : "Backfill fehlgeschlagen";
+        console.error("[btc-positioning] Backfill", message.slice(0, 200));
+        archive = fatalArchive(message, now);
+      }).finally(() => {
         if (job === pending) job = null;
       });
       job = pending;
@@ -553,6 +628,7 @@ export async function buildBtcPositioningResponse(options: BuildBtcPositioningOp
       binanceTransport: decision.transport,
       fapiHttp: null,
       backfill: { durationMs: null, bytes: null, files: null },
+      fetchErrorCount: 0,
     }, now.toISOString());
   }
   if (archive.error && now.getTime() - archive.finishedAt >= BTC_POSITIONING_CACHE_MS.perp) {

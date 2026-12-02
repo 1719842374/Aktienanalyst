@@ -4,9 +4,9 @@
  *
  * Jede Reihe: { asOf, source, values | null, gaps, naReason? }.
  * z, Q10 und Q90 sehen nur strikt frühere Werte. Bänder und Perzentil erst ab 250 Vorwerten.
- * OI und Long/Short kommen aus den Vision-Tagesdateien über minPriorForBands plus Puffer.
- * Das Label nennt die tatsächliche Anzahl, zum Beispiel „Basis 400 T“.
- * COT ist ein eigenes Wochenfeld und geht nicht in den Index.
+ * OI und Long/Short kommen aus den Vision-Tagesdateien, Fenster archiveLookbackDays.
+ * Das Label nennt die tatsächliche Anzahl, zum Beispiel „Basis 650 T“.
+ * COT ist ein eigenes Wochenfeld, unbereinigt, und geht nicht in den Index.
  */
 
 export const BTC_POSITIONING_PARAMS = {
@@ -19,7 +19,7 @@ export const BTC_POSITIONING_PARAMS = {
   /** Darunter ist der robuste z nicht definiert. Kein Ersatz durch 0. */
   minMad: 1e-12,
   /** So viele frühere Komponentenwerte braucht ein robuster z. */
-  minPriorForZ: 8,
+  minPriorForZ: 250,
   /** OI-Impuls: Median der früheren Tage in diesem Fenster, ohne den Tag selbst. */
   oiMedianDays: 30,
   /** Weniger frühere OI-Tage: Impuls bleibt null. */
@@ -27,11 +27,13 @@ export const BTC_POSITIONING_PARAMS = {
   /** fapi-Livefenster. Die Archivroute nutzt es nicht als Perzentil-Basis. */
   binanceLiveBasisDays: 30,
   /**
-   * Zusätzliche Tage über minPriorForBands. 250 + 150 = 400 geschlossene UTC-Tage.
-   * So bleiben nach Lücken noch genug echte Vorwerte für die Bänder.
+   * Geschlossene UTC-Tage im Vision-Backfill.
+   * Nach 250 z-Vorwerten bleiben damit mindestens 250 Index-Vorwerte für die Bänder.
    */
-  historyBufferDays: 150,
-  /** Funding: 8-Stunden-Sätze pro Tag, mal 365. Ergebnis ist ein Bruch pro Jahr. */
+  archiveLookbackDays: 650,
+  /** Ab dieser Lückenquote im Indexfenster bleiben Bänder und Extrem leer. */
+  maxGapRatio: 0.2,
+  /** Funding: Tagesmittel der 8h-Sätze × 3 × 365 = 1095. Ergebnis ist ein Bruch pro Jahr. */
   fundingPeriodsPerDay: 3,
   fundingDaysPerYear: 365,
   /** Ein Tag ohne Satz ist eine Lücke, kein 0. */
@@ -55,8 +57,8 @@ export const BTC_POSITIONING_PARAMS = {
   minDaysToExpiry: 1,
   /** Offener UTC-Tag bleibt draußen (Stand T−1). */
   dropOpenUtcDay: true,
-  /** Funding-Archiv, mindestens 365 Tage. Liegt über dem Band-Minimum. */
-  fundingLookbackDays: 400,
+  /** Funding-Archiv, gleiche Tiefe wie OI und Long/Short, mindestens 365 Tage. */
+  fundingLookbackDays: 650,
   /** Nach dem Backfill wartet ein Request höchstens auf so viele neue Tagesdateien. */
   incrementalAwaitDays: 3,
   fetchTimeoutMs: 20_000,
@@ -65,9 +67,14 @@ export const BTC_POSITIONING_PARAMS = {
   indexComponents: ["oiImpulse", "fundingAnn", "lsAccounts"] as const,
 } as const;
 
-/** minPriorForBands + historyBufferDays. Das ist das Vision-Fenster für OI und Long/Short. */
+/** Vision-Fenster für OI und Long/Short. */
 export function metricsLookbackDays(params = BTC_POSITIONING_PARAMS): number {
-  return params.minPriorForBands + params.historyBufferDays;
+  return params.archiveLookbackDays;
+}
+
+/** 3 × 365. Tagesmittel der Funding-Sätze mal diesen Faktor. */
+export function fundingAnnualFactor(params = BTC_POSITIONING_PARAMS): number {
+  return params.fundingPeriodsPerDay * params.fundingDaysPerYear;
 }
 
 export function basisLabelFor(days: number): string {
@@ -91,7 +98,7 @@ export const BTC_POSITIONING_SOURCES = {
   fapiTop: "fapi.binance.com/futures/data/topLongShortPositionRatio BTCUSDT 1d",
   fapiFunding: "fapi.binance.com/fapi/v1/fundingRate BTCUSDT",
   cftc: "CFTC Socrata gpe5-46if Code 133741 BITCOIN-CME",
-  basis: "Yahoo BTC=F, Proxy",
+  basis: "Yahoo BTC=F gegen BTC-USD, Proxy",
 } as const;
 
 const DAY_MS = 86_400_000;
@@ -152,6 +159,9 @@ export interface CotWeek {
   cmeBasisAsOf: string | null;
 }
 
+/** Keine Formel für „bereinigt um die CME-Basis“. Der Wert ist das rohe Δ. */
+export const COT_ADJUSTMENT = "unbereinigt" as const;
+
 export type CotStatus = "ready" | "pending" | "na" | "error";
 
 export interface CotField {
@@ -168,6 +178,7 @@ export interface CotField {
   lastReportDate: string | null;
   overdue: boolean;
   btcPerContract: number | null;
+  adjustment: typeof COT_ADJUSTMENT;
 }
 
 export type PositioningLoadStatus = "ready" | "backfilling" | "error";
@@ -185,6 +196,8 @@ export interface BtcPositioningMeta {
   binanceReason: string;
   fapiHttp: number | null;
   backfill: BtcPositioningBackfill;
+  /** Antworten 5xx oder 451. Keine stillen Lücken. */
+  fetchErrorCount: number;
 }
 
 export interface BtcPositioningResponse {
@@ -446,7 +459,7 @@ export function fundingAnnualized(prints: readonly FundingPrint[], params = BTC_
     const rates = grouped.get(date) ?? [];
     if (rates.length < params.fundingMinPrints) continue;
     const daily = rates.reduce((sum, rate) => sum + rate, 0) / rates.length;
-    const value = daily * params.fundingPeriodsPerDay * params.fundingDaysPerYear;
+    const value = daily * fundingAnnualFactor(params);
     if (Number.isFinite(value)) out.push({ date, value });
   }
   return out;
@@ -540,11 +553,14 @@ export interface SeriesInput {
   source: string;
   error: string | null;
   basisDays?: number | null;
+  /** Tage mit HTTP 5xx oder 451. Zählen nicht als Lücke. */
+  errorDates?: readonly string[];
 }
 
 export function toPositioningSeries(input: SeriesInput, params = BTC_POSITIONING_PARAMS): PositioningSeries {
   const points = [...input.points].filter(point => Number.isFinite(point.value)).sort((a, b) => a.date.localeCompare(b.date));
-  const gaps = uniqueSorted([...input.gaps.filter(date => ISO.test(date)), ...interiorGaps(points)]);
+  const errorDates = new Set(input.errorDates ?? []);
+  const gaps = uniqueSorted([...input.gaps.filter(date => ISO.test(date)), ...interiorGaps(points)].filter(date => !errorDates.has(date)));
   const basisDays = input.basisDays ?? (points.length > 0 ? points.length : null);
   if (input.error || points.length === 0) {
     return {
@@ -644,22 +660,48 @@ export function indexSeries(
       components: params.indexComponents,
     };
   }
-  const lastFinite = [...points].reverse().find(point => point.value != null) ?? null;
+  const filled = withEmptyComponentDays(points);
+  const lastFinite = [...filled.points].reverse().find(point => point.value != null) ?? null;
   const priorsBeforeLast = lastFinite
-    ? points.filter(point => point.date < lastFinite.date && point.value != null).length
+    ? filled.points.filter(point => point.date < lastFinite.date && point.value != null).length
     : 0;
-  const gaps = points.filter(point => point.value == null).map(point => point.date);
-  const reason = bandsReason(priorsBeforeLast, true, params);
+  const gapRatio = filled.points.length === 0 ? 0 : filled.gaps.length / filled.points.length;
+  const suspended = gapRatio >= params.maxGapRatio;
+  const values = suspended ? filled.points.map(point => ({ ...point, q10: null, q90: null, percentilePct: null, extreme: null })) : filled.points;
+  const reason = suspended
+    ? `Lückenquote ${(gapRatio * 100).toFixed(1)} % im Fenster. Bänder und Extrem bleiben leer ab ${params.maxGapRatio * 100} %.`
+    : bandsReason(priorsBeforeLast, true, params);
+  const last = [...values].reverse().find(point => point.value != null) ?? null;
   return {
-    asOf: lastFinite?.date ?? null,
+    asOf: last?.date ?? null,
     source,
-    values: points,
-    gaps,
+    values,
+    gaps: filled.gaps,
     priorCount: priorsBeforeLast,
-    bands: lastFinite?.q10 != null && lastFinite?.q90 != null,
+    bands: !suspended && last?.q10 != null && last?.q90 != null,
     bandsReason: reason,
     components: params.indexComponents,
   };
+}
+
+function withEmptyComponentDays(points: readonly CrowdingIndexPoint[]): { points: CrowdingIndexPoint[]; gaps: string[] } {
+  const first = points[0]?.date;
+  const last = points[points.length - 1]?.date;
+  if (!first || !last) return { points: [...points], gaps: [] };
+  const byDate = new Map(points.map(point => [point.date, point]));
+  const filled: CrowdingIndexPoint[] = [];
+  const gaps: string[] = [];
+  for (let date = first; date <= last; date = addDays(date, 1)) {
+    const existing = byDate.get(date);
+    if (!existing) {
+      gaps.push(date);
+      filled.push({ date, value: null, q10: null, q90: null, percentilePct: null, zCount: 0, extreme: null });
+      continue;
+    }
+    filled.push(existing);
+    if (existing.value == null) gaps.push(date);
+  }
+  return { points: filled, gaps };
 }
 
 const WEEKDAY_DE = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"] as const;
@@ -895,15 +937,18 @@ export function buildCotField(
   const visible = rows.filter(row => row.reportDate <= today);
   if (visible.length === 0) return emptyCot("na", "CFTC lieferte keine Zeile bis zum Stichtag", source);
   const weeks: CotWeek[] = [];
+  const brokenWeeks: string[] = [];
   for (let i = 0; i < visible.length; i++) {
     const row = visible[i]!;
     const previous = i > 0 ? visible[i - 1] : null;
     const net = row.levShort - row.levLong;
     const prevNet = previous ? previous.levShort - previous.levLong : null;
+    const weekApart = previous != null && daysBetweenUtc(previous.reportDate, row.reportDate) === 7;
     const basis = lookupBasis(row.reportDate, basisByDate, params.basisMaxLookbackDays);
+    if (previous && !weekApart) brokenWeeks.push(row.reportDate);
     weeks.push({
       date: row.reportDate,
-      value: prevNet == null ? null : net - prevNet,
+      value: weekApart && prevNet != null ? net - prevNet : null,
       publishedDate: cotPublicationDate(row.reportDate),
       publishedAtEt: params.cotPublishedAtEt,
       levLong: row.levLong,
@@ -921,7 +966,7 @@ export function buildCotField(
   const first = shown[0]?.date ?? visible[0]!.reportDate;
   const last = shown[shown.length - 1]!.date;
   const present = new Set(shown.map(week => week.date));
-  const gaps = tuesdaysFrom(first, last).filter(date => !present.has(date));
+  const gaps = uniqueSorted([...tuesdaysFrom(first, last).filter(date => !present.has(date)), ...brokenWeeks]);
   const openTuesday = latestTuesdayOnOrBefore(today);
   const pending = !present.has(openTuesday) && openTuesday > last;
   const expectedPublished = pending ? cotPublicationDate(openTuesday) : null;
@@ -945,6 +990,7 @@ export function buildCotField(
     lastReportDate: last,
     overdue,
     btcPerContract: contract.value,
+    adjustment: COT_ADJUSTMENT,
     ...(contract.reason ? { naReason: contract.reason } : {}),
   };
 }
@@ -984,6 +1030,7 @@ function emptyCot(status: "na" | "error", naReason: string, source: string): Cot
     lastReportDate: null,
     overdue: false,
     btcPerContract: null,
+    adjustment: COT_ADJUSTMENT,
   };
 }
 
@@ -1148,6 +1195,7 @@ export function assembleBtcPositioning(parts: PositioningParts, params = BTC_POS
     meta: {
       ...parts.meta,
       backfill: parts.meta.backfill ?? { durationMs: null, bytes: null, files: null },
+      fetchErrorCount: parts.meta.fetchErrorCount ?? 0,
     },
   };
 }
@@ -1198,6 +1246,7 @@ export function emptyBtcPositioning(reason: string, meta?: Partial<BtcPositionin
       binanceReason: meta?.binanceReason ?? transport.reason,
       fapiHttp: meta?.fapiHttp ?? null,
       backfill: meta?.backfill ?? { durationMs: null, bytes: null, files: null },
+      fetchErrorCount: meta?.fetchErrorCount ?? 0,
     },
   };
 }

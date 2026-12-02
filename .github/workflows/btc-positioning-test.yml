@@ -1,5 +1,8 @@
 name: BTC Positioning Tests
 
+permissions:
+  contents: read
+
 # GET /api/analyze-btc/positioning. Fixtures für HTTP 451, leere Quellen,
 # n < 250, COT noch nicht veröffentlicht und den Normalfall.
 # Keine API-Keys, keine Live-Calls.
