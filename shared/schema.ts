@@ -83,8 +83,9 @@ export interface TAMAnalysis {
    *  marketShare, outperforming sind dann null (n/a), nie 0/Sektor-Default. */
   companyDataMissing?: 'no-revenue';
   /**
-   * Formel aus FMP, nur wenn tamCAGR fehlt. Fact-Felder und der DCF lesen das nicht.
+   * Formel aus FMP. Fact-Felder und der DCF lesen das nicht.
    * label ist „KI-Schätzung“. Quelle und Formel stehen am Wert.
+   * deviationPp ist Schätzung minus Katalog, nur für die API. Die Anzeige bleibt beim Katalogwert.
    */
   kiEstimate?: {
     label: 'KI-Schätzung';
@@ -96,6 +97,8 @@ export interface TAMAnalysis {
     naReason: string | null;
     peerCount: number;
     cagrCount: number;
+    deviationPp?: number | null;
+    sampleNote?: string | null;
   };
 }
 

@@ -11,6 +11,9 @@ export const TAM_KI_LABEL = "KI-Schätzung";
 /** Abstand zwischen Endjahr und Startjahr der Peer-Umsatz-CAGR. */
 export const TAM_ESTIMATE_CAGR_YEARS = 3;
 
+/** Unter dieser Peer-Zahl bleibt der Wert stehen und trägt den Hinweis n=k. Bei 0 bleibt n/a. */
+export const TAM_ESTIMATE_MIN_PEERS = 5;
+
 export const TAM_FMP_CAGR_FORMULA = "medianPeerRevenueCagr";
 export const TAM_FMP_POOL_FORMULA = "sumFmpRevenueUsd";
 export const TAM_FMP_SHARE_FORMULA = "companyRevenueUsd / sumFmpRevenueUsd";
@@ -50,6 +53,10 @@ export interface TamFmpEstimate {
   peerCount: number;
   /** Peers mit gültiger Umsatz-CAGR über TAM_ESTIMATE_CAGR_YEARS. */
   cagrCount: number;
+  /** Schätzung minus Katalog-CAGR in Prozentpunkten. null, wenn eine der beiden Zahlen fehlt. */
+  deviationPp: number | null;
+  /** Gesetzt, wenn 0 < cagrCount < TAM_ESTIMATE_MIN_PEERS. Sonst null. */
+  sampleNote: string | null;
 }
 
 function finite(v: unknown): number | null {
@@ -133,11 +140,13 @@ export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstim
   const reasons: string[] = [];
 
   let tamCagrPct: number | null = null;
+  let sampleNote: string | null = null;
   let cagrFormula = `${TAM_FMP_CAGR_FORMULA}: keine Peer-Umsatz-CAGR über ${TAM_ESTIMATE_CAGR_YEARS} Jahre`;
   if (cagrs.length > 0) {
     tamCagrPct = percentileOf(cagrs, 50);
     const p25 = percentileOf(cagrs, 25);
     const p75 = percentileOf(cagrs, 75);
+    if (cagrs.length < TAM_ESTIMATE_MIN_PEERS) sampleNote = `n=${cagrs.length}`;
     cagrFormula = `${TAM_FMP_CAGR_FORMULA} = Perzentil(50) der Peer-CAGR aus income-statement revenue über ${TAM_ESTIMATE_CAGR_YEARS} Jahre = ${tamCagrPct} (n=${cagrs.length}, P25=${p25}, P75=${p75})`;
   } else {
     reasons.push(`keine FMP-Peer-Umsatz-CAGR über ${TAM_ESTIMATE_CAGR_YEARS} Jahre`);
@@ -169,5 +178,7 @@ export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstim
     naReason: reasons.length > 0 ? reasons.join("; ") : null,
     peerCount: input.peers.length,
     cagrCount: cagrs.length,
+    deviationPp: null,
+    sampleNote,
   };
 }

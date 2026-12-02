@@ -51,6 +51,8 @@ const ki = {
   naReason: null,
   peerCount: 3,
   cagrCount: 3,
+  deviationPp: null,
+  sampleNote: "n=3",
 };
 
 console.log("\nOhne Sektor-Treffer, Schätzung vorhanden");
@@ -60,9 +62,9 @@ console.log("\nOhne Sektor-Treffer, Schätzung vorhanden");
   check("Fact-CAGR bleibt null", tam.tamCAGR == null);
   const html = render(tam);
   const cells = growthCells(html);
-  check("Branchenzelle zeigt 4,2 % und das Label", cells[2] === "+4.2%KI-Schätzung", JSON.stringify(cells));
-  check("Tooltip nennt Quelle und Formel", html.includes("title=\"KI-Schätzung. Quelle: FMP income-statement revenue nach convertFmpRowsToUsd. Formel: medianPeerRevenueCagr = Perzentil(50) der Peer-CAGR über 3 Jahre = 4.2\""));
-  check("Kachel Branchen-CAGR zeigt die Schätzung", /Branchen-CAGR<\/div><div class="[^"]*" title="KI-Schätzung\. Quelle: [^"]*">4\.2%<\/div>/.test(html));
+  check("Branchenzelle zeigt 4,2 % , Label und n=3", cells[2] === "+4.2%KI-Schätzung n=3", JSON.stringify(cells));
+  check("Tooltip nennt Quelle, Formel und n=3", html.includes("title=\"KI-Schätzung n=3. Quelle: FMP income-statement revenue nach convertFmpRowsToUsd. Formel: medianPeerRevenueCagr = Perzentil(50) der Peer-CAGR über 3 Jahre = 4.2\""));
+  check("Kachel Branchen-CAGR zeigt die Schätzung", /Branchen-CAGR<\/div><div class="[^"]*" title="KI-Schätzung n=3\. Quelle: [^"]*">4\.2%<\/div>/.test(html));
   check("kein unbeschriftetes +5,0 %", !html.includes("+5.0%"));
   check("tamCAGR nach dem Rendern weiter null", tam.tamCAGR == null);
 }
@@ -82,11 +84,12 @@ console.log("\nAAPL, Katalog-CAGR hat Vorrang");
 {
   const tam: any = generateTAMAnalysis("Technology", "Consumer Electronics", "designs smartphones and computers", 400e9, 6, undefined);
   check("Katalog ist 8", tam.tamCAGR === 8, String(tam.tamCAGR));
-  tam.kiEstimate = { ...ki, tamCagrPct: 3.9 };
+  tam.kiEstimate = { ...ki, tamCagrPct: 3.9, deviationPp: -4.1, sampleNote: "n=3" };
   const html = render(tam);
   const cells = growthCells(html);
   check("Branchenzelle zeigt den Katalog, nicht die Schätzung", cells[2] === "+8.0%" && !cells[2].includes("KI"), JSON.stringify(cells));
   check("kein KI-Tooltip auf der Katalogzahl", !html.includes("title=\"KI-Schätzung"));
+  check("Katalog blendet die Schätzung aus", !html.includes("data-testid=\"tam-ki-estimate\"") && !html.includes("deviationPp") && !html.includes("-4.1"));
   check("Fact-CAGR bleibt 8", tam.tamCAGR === 8);
 }
 

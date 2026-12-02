@@ -8,12 +8,13 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateTAMAnalysis } from "../server/sector-data";
+import { generateTAMAnalysis, section9TamAnalysis } from "../server/sector-data";
 import { loadPeerAnnualRevenueUsd, withIndustryKiEstimate } from "../server/tam-fmp-estimate";
 import {
   estimateIndustryFromFmp,
   revenueCagrPct,
   TAM_ESTIMATE_CAGR_YEARS,
+  TAM_ESTIMATE_MIN_PEERS,
   TAM_FMP_CAGR_FORMULA,
   TAM_FMP_POOL_FORMULA,
   TAM_KI_LABEL,
@@ -99,6 +100,23 @@ console.log("\nFehlende Eingaben");
   });
   check("zwei Jahre sind keine 3-Jahres-CAGR", shortWindow.tamCagrPct == null && shortWindow.tamTotalBn === 15, JSON.stringify(shortWindow));
   check("kurzes Fenster nennt den Grund", (shortWindow.naReason ?? "").includes(`${TAM_ESTIMATE_CAGR_YEARS} Jahre`));
+
+  const belowMin = estimateIndustryFromFmp({
+    companyRevenueUsd: 10e9,
+    peers: [{ annualRevenueUsd: series(10e9, 7) }],
+  });
+  check("unter dem Mindest-n bleibt die Zahl", belowMin.tamCagrPct === 7 && belowMin.cagrCount === 1, String(belowMin.tamCagrPct));
+  check("Hinweis n=1 statt n/a", belowMin.sampleNote === "n=1" && belowMin.naReason == null, String(belowMin.sampleNote));
+  const enough = [4, 6, 8, 10, 12].map((cagr) => ({ annualRevenueUsd: series(10e9, cagr) }));
+  const atMin = estimateIndustryFromFmp({ companyRevenueUsd: 10e9, peers: enough });
+  check(`ab ${TAM_ESTIMATE_MIN_PEERS} Peers kein n-Hinweis`, atMin.tamCagrPct === 8 && atMin.sampleNote == null && atMin.cagrCount === 5, `${atMin.tamCagrPct} ${atMin.sampleNote}`);
+}
+
+console.log("\nAAPL-Fixture mit iCloud, Katalog unverändert");
+{
+  const description = "Apple designs consumer electronics and services, including iCloud.";
+  const tam = section9TamAnalysis("Technology", "Consumer Electronics", description, 400e9, 6, undefined);
+  check("iCloud trifft weiter den Cloud-Zweig", tam.tamCAGR === 16 && String(tam.tamLabel).includes("Cloud"), `${tam.tamCAGR} ${tam.tamLabel}`);
 }
 
 console.log("\nBelegte Katalogzahl bleibt");
@@ -109,10 +127,13 @@ console.log("\nBelegte Katalogzahl bleibt");
     companyRevenueUsd: 30e9,
     peers: [{ ticker: "PEER" }],
   }, {
-    income: async () => { throw new Error("darf nicht laden"); },
+    income: async () => statementRows(10e9, 9),
     convert: async (rows) => rows,
   });
-  check("belegte CAGR hängt keine Schätzung an", kept.tamCAGR === 12 && kept.kiEstimate == null);
+  check("Fact-CAGR bleibt 12", kept.tamCAGR === 12);
+  check("Schätzung hängt auch bei Katalog an", kept.kiEstimate?.tamCagrPct === 9, String(kept.kiEstimate?.tamCagrPct));
+  check("deviationPp ist Schätzung minus Katalog", kept.kiEstimate?.deviationPp === -3, String(kept.kiEstimate?.deviationPp));
+  check("ein Peer bleibt eine Zahl mit n=1", kept.kiEstimate?.sampleNote === "n=1" && kept.kiEstimate?.naReason == null);
 
   const open = generateTAMAnalysis("Consumer Goods", "Packaged", "household", 40e9, 9, undefined) as { tamCAGR: number | null; tamSource: string };
   check("Platzhalter bleibt null", open.tamCAGR == null && open.tamSource === TAM_UNSOURCED_REASON);

@@ -41,7 +41,7 @@ import {
   generateRisks,
   estimateGovExposure,
   matchSegmentTAM,
-  generateTAMAnalysis,
+  section9TamAnalysis,
   dcfGrowthCapFromTam,
 } from "./sector-data";
 import { withIndustryKiEstimate } from "./tam-fmp-estimate";
@@ -1351,7 +1351,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       revenueSegments = dedupeSegmentsByName(revenueSegments);
 
       // ── 8. TAM analysis ──
-      const tamAnalysis = generateTAMAnalysis(effectiveSector, industry, description, revenue, revenueGrowth, revenueSegments);
+      const tamAnalysis = section9TamAnalysis(sector, industry, description, revenue, revenueGrowth, revenueSegments);
 
       // ── 9. Peers ──
       // Offen_WORK_PEER_ADAPTIVE.md: Seeds = fmpPeers aus dem Analyze-Bundle.
@@ -2049,8 +2049,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // schema fields. shared/schema.ts:StockAnalysis is the source of truth
       // for what the frontend actually reads.
       const betaLive = await liveBetaForCloses(historicalPrices);
-      // Nach DCF und Scoring. tamCAGR bleibt die Katalogzahl. Die Formel hängt nur an,
-      // wenn diese Zahl fehlt, und ändert revenue, Peers und den Fair Value nicht.
+      // Nach DCF und Scoring. tamCAGR bleibt die Katalogzahl. Die Formel hängt immer an.
+      // Sie überschreibt revenue, Peers, tamCAGR und den Fair Value nicht.
       const peerRows = Array.isArray(peerComparison?.peers) ? peerComparison.peers as Array<{ ticker?: string }> : [];
       const segmentRevenueUsd = Array.isArray(revenueSegments)
         ? revenueSegments.map((seg) => Number(seg?.revenue)).filter((n) => Number.isFinite(n) && n > 0)

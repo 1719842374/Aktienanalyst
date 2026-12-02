@@ -45,10 +45,11 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
     : null;
   const sectorGrowth = factSectorGrowth ?? kiSectorGrowth;
   const sectorGrowthIsKi = factSectorGrowth == null && kiSectorGrowth != null;
+  const kiSampleNote = sectorGrowthIsKi ? (data.tamAnalysis?.kiEstimate?.sampleNote ?? null) : null;
   const kiCagrTooltip = factSectorGrowth != null || data.tamAnalysis?.kiEstimate == null
     ? undefined
     : sectorGrowthIsKi
-      ? `KI-Schätzung. Quelle: ${data.tamAnalysis.kiEstimate.source}. Formel: ${data.tamAnalysis.kiEstimate.formula}`
+      ? `KI-Schätzung${kiSampleNote ? ` ${kiSampleNote}` : ""}. Quelle: ${data.tamAnalysis.kiEstimate.source}. Formel: ${data.tamAnalysis.kiEstimate.formula}`
       : data.tamAnalysis.kiEstimate.naReason
         ? `n/a: ${data.tamAnalysis.kiEstimate.naReason}`
         : undefined;
@@ -281,7 +282,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
                     {stockInvalid ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.stock >= 0 ? '+' : '') : ''}{formatNumber(m.stock, 1)}{isGrowthRow ? '%' : ''}</>}
                   </td>
                   <td className="py-2 px-2 text-right font-mono tabular-nums text-muted-foreground" title={isGrowthRow ? kiCagrTooltip : undefined}>
-                    {growthSectorNa || typeof m.sector !== "number" ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}{isGrowthRow && sectorGrowthIsKi ? <span className="ml-1 text-[8px]">KI-Schätzung</span> : null}</>}
+                    {growthSectorNa || typeof m.sector !== "number" ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}{isGrowthRow && sectorGrowthIsKi ? <span className="ml-1 text-[8px]">KI-Schätzung{kiSampleNote ? ` ${kiSampleNote}` : ""}</span> : null}</>}
                   </td>
                   <td className={`py-2 px-2 text-right font-mono tabular-nums font-medium ${stockInvalid || growthSectorNa ? 'text-muted-foreground' : premiumColor}`}>
                     {stockInvalid || growthSectorNa ? '—' : <>{m.premium >= 0 ? '+' : ''}{formatNumber(m.premium, 1)}{isGrowthRow ? ' Pkt.' : '%'}</>}
@@ -338,7 +339,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Branchen-CAGR</div>
                 <div className="text-sm font-bold font-mono tabular-nums mt-0.5" title={tamCagrIsKi || (shownTamCagr == null && kiEstimate?.naReason) ? kiCagrTooltip : undefined}>{shownTamCagr != null ? `${shownTamCagr}%` : 'n/a'}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">{tamCagrIsKi ? "KI-Schätzung" : "p.a. (5Y Prognose)"}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5">{tamCagrIsKi ? `KI-Schätzung${kiEstimate?.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}` : "p.a. (5Y Prognose)"}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Unternehmens-Wachstum</div>
@@ -610,9 +611,9 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
             )
           )}
 
-          {kiEstimate && (
+          {kiEstimate && tam.tamCAGR == null && (
             <div className="text-[10px] text-muted-foreground mt-2" data-testid="tam-ki-estimate">
-              KI-Schätzung. Quelle: {kiEstimate.source}. Formel: {kiEstimate.formula}
+              KI-Schätzung{kiEstimate.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}. Quelle: {kiEstimate.source}. Formel: {kiEstimate.formula}
               {kiEstimate.naReason ? ` n/a: ${kiEstimate.naReason}.` : ""}
             </div>
           )}

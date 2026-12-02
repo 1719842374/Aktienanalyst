@@ -1,14 +1,19 @@
 /**
- * Kalibrierung: Peer-Umsatz-CAGR aus FMP gegen die Katalog-CAGR.
+ * Kalibrierung auf demselben TAM-Pfad wie Sektion 9.
  * FMP_API_KEY kommt aus der Umgebung und wird nicht ausgegeben.
  * Ohne Key bricht das Script ab und druckt keine Fixture-Zahlen.
  *
  * Ausführen: npx tsx script/calibrate-tam-fmp-estimate.ts
  */
-import { fmpPeers, fmpProfile } from "../server/fmp";
+import { getFmpFallbackData } from "../server/analyze-helpers";
+import { curatedRevenueSegments } from "../server/curated-product-segments";
+import { dedupeSegmentsByName, fmpPeers, promoteNonGeoRowsToBusiness, statementFxMissingMark } from "../server/fmp";
+import { fetchPeerComparisonFromTickers } from "../server/news-peers";
+import { loadFmpPeerProfile, resolveAdaptivePeerTickers } from "../server/peer-adaptive";
+import { fetchSecBusinessSegments } from "../server/sec-segments";
+import { section9TamAnalysis } from "../server/sector-data";
 import { withIndustryKiEstimate } from "../server/tam-fmp-estimate";
-import { generateTAMAnalysis } from "../server/sector-data";
-import { relativeDeviationPct, TAM_ESTIMATE_CAGR_YEARS } from "../shared/tam-fmp-estimate";
+import { TAM_ESTIMATE_CAGR_YEARS } from "../shared/tam-fmp-estimate";
 import { percentile } from "../shared/segment-growth-calc";
 
 const TICKERS = ["AAPL", "NVO", "ASML", "TM", "MSFT", "JPM", "XOM", "JNJ"];
@@ -26,65 +31,136 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+function prettifyProduct(raw: string): string {
+  return raw
+    .replace(/^Microsoft Three Six Five/, "Microsoft 365")
+    .replace(/\s+And\s+/g, " & ")
+    .replace(/\s+Products?\s+&\s+Cloud\s+Services$/i, "")
+    .replace(/\s+Products?\s+And\s+Cloud\s+Services$/i, "")
+    .replace(/\s+Products?\s+&\s+Services$/i, "")
+    .replace(/\s+Products?\s+And\s+Services$/i, "")
+    .replace(/\s+Corporation$/, "")
+    .replace(/\s+Inc\.?$/, "")
+    .trim();
+}
+
+interface RevenueRow {
+  name: string;
+  revenue: number;
+  percentage?: number;
+  growth?: number | null;
+}
+
+async function segmentsFromBundle(
+  ticker: string,
+  companyName: string,
+  revenue: number,
+  rawSegments: unknown[],
+  geoSegments: unknown[],
+): Promise<RevenueRow[]> {
+  let rows: RevenueRow[] = Array.isArray(rawSegments)
+    ? rawSegments
+      .filter((row): row is { name: string; revenue: number; percentage?: number; growth?: number } => {
+        return !!row && typeof row === "object" && typeof (row as { name?: unknown }).name === "string" && Number((row as { revenue?: unknown }).revenue) > 0;
+      })
+      .map((row) => ({
+        name: prettifyProduct(String(row.name)),
+        revenue: Number(row.revenue),
+        percentage: typeof row.percentage === "number" ? row.percentage : 0,
+        growth: typeof row.growth === "number" && Number.isFinite(row.growth) ? row.growth : null,
+      }))
+      .slice(0, 8)
+    : [];
+  if (rows.length === 0 && revenue > 0) {
+    const curated = curatedRevenueSegments(ticker, revenue);
+    if (curated) rows = curated;
+  }
+  if (rows.length === 0) {
+    const sec = await fetchSecBusinessSegments(ticker, companyName);
+    if (sec && sec.segments.length > 0) {
+      const total = sec.segments.reduce((sum, segment) => sum + segment.revenue, 0);
+      rows = sec.segments.map((segment) => ({
+        name: segment.name,
+        revenue: segment.revenue,
+        percentage: total > 0 ? Math.round((segment.revenue / total) * 1000) / 10 : segment.percentage,
+        growth: typeof segment.prevRevenue === "number" && segment.prevRevenue > 0 && !segment.noPriorYearMatch
+          ? ((segment.revenue / segment.prevRevenue) - 1) * 100
+          : null,
+      }));
+    }
+  }
+  const geo = Array.isArray(geoSegments) ? geoSegments as RevenueRow[] : [];
+  const promoted = promoteNonGeoRowsToBusiness(rows, geo);
+  const merged = promoted.length > rows.length ? promoted : rows;
+  return dedupeSegmentsByName(merged);
+}
+
 interface Row {
   ticker: string;
   catalog: number | null;
-  source: string;
   estimate: number | null;
   peersWithCagr: number;
   pp: number | null;
-  relativePct: number | null;
   note: string;
 }
 
 async function oneTicker(ticker: string): Promise<Row> {
-  const profile = await fmpProfile(ticker);
-  const sector = String(profile?.sector ?? "");
-  const industry = String(profile?.industry ?? "");
-  const description = String(profile?.description ?? "");
-  const catalog = generateTAMAnalysis(sector, industry, description, 1e9, 0, undefined);
-  if (typeof catalog.tamCAGR !== "number" || !Number.isFinite(catalog.tamCAGR)) {
-    return {
-      ticker,
-      catalog: null,
-      source: catalog.tamSource,
-      estimate: null,
-      peersWithCagr: 0,
-      pp: null,
-      relativePct: null,
-      note: "keine Katalog-CAGR",
-    };
+  const bundle = await getFmpFallbackData(ticker);
+  if ("failure" in bundle) {
+    return { ticker, catalog: null, estimate: null, peersWithCagr: 0, pp: null, note: redact(bundle.failure.message) };
   }
-  const symbols = (await fmpPeers(ticker))
-    .map((symbol) => symbol.toUpperCase())
-    .filter((symbol) => symbol && symbol !== ticker.toUpperCase());
-  const estimated = await withIndustryKiEstimate(
-    { tamCAGR: null },
-    { companyRevenueUsd: null, peers: symbols.map((symbol) => ({ ticker: symbol })) },
-  );
+  const sector = String(bundle.profile?.sector ?? "");
+  const industry = String(bundle.profile?.industry ?? "");
+  const description = String(bundle.profile?.description ?? "");
+  const companyName = String(bundle.profile?.companyName ?? bundle.profile?.name ?? ticker);
+  const latest = bundle.financials.income?.[0];
+  const prior = bundle.financials.income?.[1];
+  const statementFxMissing = statementFxMissingMark(bundle.financials, bundle.analyst?.estimates) != null;
+  const revenue = !statementFxMissing && typeof latest?.revenue === "number" && Number.isFinite(latest.revenue) ? latest.revenue : 0;
+  const priorRevenue = !statementFxMissing && typeof prior?.revenue === "number" && Number.isFinite(prior.revenue) ? prior.revenue : 0;
+  const revenueGrowth = revenue > 0 && priorRevenue > 0 ? ((revenue - priorRevenue) / priorRevenue) * 100 : 0;
+  const revenueSegments = await segmentsFromBundle(ticker, companyName, revenue, bundle.segments, bundle.geoSegments);
+  const tam = section9TamAnalysis(sector, industry, description, revenue, revenueGrowth, revenueSegments);
+  const seeds = Array.isArray(bundle.peers) ? bundle.peers.map((peer) => String((peer as { symbol?: string })?.symbol ?? peer ?? "")).filter(Boolean) : [];
+  const marketCap = Number(bundle.quote?.marketCap ?? bundle.quote?.[0]?.marketCap ?? 0);
+  const subjectMarketCap = Number.isFinite(marketCap) ? marketCap : 0;
+  let peerTickers: string[] = [];
+  try {
+    const resolved = await resolveAdaptivePeerTickers({
+      subject: ticker,
+      subjectSector: sector,
+      subjectIndustry: industry,
+      subjectMarketCap,
+      subjectDescription: description,
+      subjectSegmentNames: revenueSegments.map((segment) => segment.name).filter(Boolean),
+      seeds,
+      fmpPeers,
+      loadProfile: loadFmpPeerProfile,
+    });
+    const comparison = resolved.tickers.length > 0
+      ? await fetchPeerComparisonFromTickers(ticker, resolved.tickers, 0, 0, revenue, subjectMarketCap, revenueGrowth, 0, undefined, resolved.profiles)
+      : null;
+    peerTickers = Array.isArray(comparison?.peers)
+      ? comparison.peers.map((peer: { ticker?: string }) => peer?.ticker).filter((symbol: unknown): symbol is string => typeof symbol === "string" && symbol.length > 0)
+      : [];
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Peer-Set fehlgeschlagen";
+    return { ticker, catalog: typeof tam.tamCAGR === "number" ? tam.tamCAGR : null, estimate: null, peersWithCagr: 0, pp: null, note: redact(message) };
+  }
+  const estimated = await withIndustryKiEstimate(tam, {
+    companyRevenueUsd: statementFxMissing || !(revenue > 0) ? null : revenue,
+    segmentRevenueUsd: revenueSegments.map((segment) => segment.revenue).filter((value) => value > 0),
+    peers: peerTickers.map((symbol) => ({ ticker: symbol })),
+  });
+  const catalog = typeof tam.tamCAGR === "number" && Number.isFinite(tam.tamCAGR) ? tam.tamCAGR : null;
   const estimate = estimated.kiEstimate?.tamCagrPct ?? null;
-  const peersWithCagr = estimated.kiEstimate?.cagrCount ?? 0;
-  if (estimate == null) {
-    return {
-      ticker,
-      catalog: catalog.tamCAGR,
-      source: catalog.tamSource,
-      estimate: null,
-      peersWithCagr: 0,
-      pp: null,
-      relativePct: null,
-      note: estimated.kiEstimate?.naReason ?? "keine Schätzung",
-    };
-  }
   return {
     ticker,
-    catalog: catalog.tamCAGR,
-    source: catalog.tamSource,
+    catalog,
     estimate,
-    peersWithCagr,
-    pp: round1(estimate - catalog.tamCAGR),
-    relativePct: relativeDeviationPct(estimate, catalog.tamCAGR),
-    note: "",
+    peersWithCagr: estimated.kiEstimate?.cagrCount ?? 0,
+    pp: estimated.kiEstimate?.deviationPp ?? null,
+    note: estimated.kiEstimate?.sampleNote ?? estimated.kiEstimate?.naReason ?? "",
   };
 }
 
@@ -93,41 +169,30 @@ async function main(): Promise<void> {
     console.error("FMP_API_KEY fehlt. Kalibrierung abgebrochen. Keine Fixture-Zahlen.");
     process.exit(1);
   }
-  console.log(`Fenster TAM_ESTIMATE_CAGR_YEARS=${TAM_ESTIMATE_CAGR_YEARS}. CAGR aus income-statement revenue in USD. Key wird nicht ausgegeben.`);
+  console.log(`Fenster TAM_ESTIMATE_CAGR_YEARS=${TAM_ESTIMATE_CAGR_YEARS}. Pfad section9TamAnalysis, Peer-Set der Analyse. Key wird nicht ausgegeben.`);
   const rows: Row[] = [];
   for (const ticker of TICKERS) {
     try {
       rows.push(await oneTicker(ticker));
     } catch (err) {
       const message = err instanceof Error ? err.message : "FMP-Abruf fehlgeschlagen";
-      rows.push({
-        ticker,
-        catalog: null,
-        source: "",
-        estimate: null,
-        peersWithCagr: 0,
-        pp: null,
-        relativePct: null,
-        note: redact(message),
-      });
+      rows.push({ ticker, catalog: null, estimate: null, peersWithCagr: 0, pp: null, note: redact(message) });
     }
   }
-  console.log("Ticker\tKatalog\tSchätzung\tAbweichung_Pp\tAbweichung_%\tPeers_mit_CAGR\tQuelle\tHinweis");
+  console.log("Ticker\tKatalog\tSchätzung\tn_Peers\tAbweichung_Pp\tHinweis");
   for (const row of rows) {
     console.log([
       row.ticker,
-      row.catalog ?? "n/a",
-      row.estimate ?? "n/a",
-      row.pp ?? "n/a",
-      row.relativePct ?? "n/a",
+      row.catalog ?? "null",
+      row.estimate ?? "null",
       row.peersWithCagr,
-      row.source,
+      row.pp ?? "null",
       row.note,
     ].join("\t"));
   }
   const pp = rows.map((row) => row.pp).filter((n): n is number => n != null);
   if (pp.length === 0) {
-    console.error("Keine vergleichbare Zeile. Median und MAE nicht berechnet.");
+    console.error("Keine Zeile mit Katalog und Schätzung. Median und MAE nicht berechnet.");
     process.exit(1);
   }
   const sorted = [...pp].sort((a, b) => a - b);

@@ -81,22 +81,26 @@ export interface IndustryKiArgs {
   peers: Array<{ ticker?: string | null }>;
 }
 
-/** Belegte CAGR bleibt das Objekt. Ohne Zahl kommt die Formel dazu, die Fact-Felder bleiben null. */
+/** Fact-Felder bleiben. Die Formel hängt immer an, auch wenn der Katalog eine Zahl hat. */
 export async function withIndustryKiEstimate<T extends IndustryKiTam>(
   tam: T,
   args: IndustryKiArgs,
   deps?: PeerRevenueDeps,
 ): Promise<T> {
-  if (typeof tam.tamCAGR === "number" && Number.isFinite(tam.tamCAGR)) return tam;
   const tickers = args.peers.map((peer) => (typeof peer.ticker === "string" ? peer.ticker : ""));
   const series = await loadPeerAnnualRevenueUsd(tickers, deps);
   const peers: TamFmpPeerInput[] = series.map((annualRevenueUsd) => ({ annualRevenueUsd }));
+  const kiEstimate = estimateIndustryFromFmp({
+    companyRevenueUsd: args.companyRevenueUsd,
+    segmentRevenueUsd: args.segmentRevenueUsd,
+    peers,
+  });
+  const catalog = typeof tam.tamCAGR === "number" && Number.isFinite(tam.tamCAGR) ? tam.tamCAGR : null;
+  const deviationPp = catalog != null && kiEstimate.tamCagrPct != null
+    ? Math.round((kiEstimate.tamCagrPct - catalog) * 10) / 10
+    : null;
   return {
     ...tam,
-    kiEstimate: estimateIndustryFromFmp({
-      companyRevenueUsd: args.companyRevenueUsd,
-      segmentRevenueUsd: args.segmentRevenueUsd,
-      peers,
-    }),
+    kiEstimate: { ...kiEstimate, deviationPp },
   };
 }

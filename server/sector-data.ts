@@ -459,6 +459,19 @@ export function dcfGrowthCapFromTam(tam: {
   return { useSegmentCagr: true, note: 'g1 ≤ max(companyGrowth, tamCAGR + share-shift Begründung)' };
 }
 
+/** Dieselbe TAM-Zeile wie Sektion 9: effektiver Sektor, gemeldete Branche, Segmente der Analyse. */
+export function section9TamAnalysis(
+  sector: string,
+  industry: string,
+  description: string,
+  revenue: number,
+  revenueGrowth: number,
+  revenueSegments?: any[],
+) {
+  const eff = getEffectiveSector(sector, industry, description);
+  return generateTAMAnalysis(eff.sector, industry, description, revenue, revenueGrowth, revenueSegments);
+}
+
 export function generateTAMAnalysis(
   sector: string, industry: string, description: string,
   revenue: number, revenueGrowth: number,
