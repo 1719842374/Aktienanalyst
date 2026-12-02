@@ -35,10 +35,11 @@ export type ExecSummaryView = {
   redFlags?: string[];
 };
 
-export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null }: {
+export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, cardRefreshPending = false }: {
   /** Derselbe Monte-Carlo-Lauf wie S18/S20 – sonst eigener Zufallslauf, der an Schwellen kippen kann. */
   sharedMonteCarlo?: GBMMonteCarloResult | null;
   podcastCard?: PodcastCardValuation | null;
+  cardRefreshPending?: boolean;
   data: StockAnalysis & {
     execSummary?: ExecSummaryView | null;
     growthThesis?: string | null;
@@ -122,6 +123,7 @@ export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null }: 
               asOfLabel={formatPodcastAsOf(data.dataTimestamp ?? "", "")}
               priceLabel={Number.isFinite(data.currentPrice) ? formatPodcastPrice(data.currentPrice) : ""}
               podcastCard={podcastCard}
+              cardRefreshPending={cardRefreshPending}
             />
           </div>
         )}

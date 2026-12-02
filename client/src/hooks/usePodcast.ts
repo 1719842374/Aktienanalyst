@@ -217,13 +217,32 @@ export function languagesMarkedByLimit(scope: PodcastLimitScope, language: Podca
   return scope === "ticker" ? ["de", "en"] : [language];
 }
 
+export function podcastCardCacheToken(card: { analystPt: number; price: number; totalDamagePct: number; currency: string } | null | undefined): string {
+  if (!card) return "none";
+  return `${card.analystPt}|${card.price}|${card.totalDamagePct}|${card.currency}`;
+}
+
 export function podcastScriptCacheKey(
   ticker: string,
   source: PodcastSource,
   language: PodcastLanguage,
   voice: string,
+  card?: { analystPt: number; price: number; totalDamagePct: number; currency: string } | null,
 ): string {
-  return `${ticker}|${source}|${language}|${voice}`;
+  return `${ticker}|${source}|${language}|${voice}|${podcastCardCacheToken(card)}`;
+}
+
+/**
+ * Der Request wartet das Risiko-Refresh ab und liest danach die Karte.
+ * Ein Aufruf vor dem Auflösen von refresh sendet nichts.
+ */
+export async function resolvePodcastCardForRequest<T>(opts: {
+  gate: Promise<void>;
+  readCard: () => T;
+  send: (card: T) => void;
+}): Promise<void> {
+  await opts.gate;
+  opts.send(opts.readCard());
 }
 
 export function podcastLimitKey(ticker: string, language: PodcastLanguage): string {
@@ -666,6 +685,8 @@ export interface UsePodcastOptions {
   priceLabel: string;
   audioRef: RefObject<HTMLAudioElement>;
   podcastCard?: PodcastCardValuation | null;
+  /** true, solange refresh-risks für diesen Ticker noch läuft. */
+  cardRefreshPending?: boolean;
 }
 
 export interface UsePodcastResult {
@@ -696,7 +717,7 @@ export interface UsePodcastResult {
   changeVoice: (voiceId: string) => void;
 }
 
-export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard = null }: UsePodcastOptions): UsePodcastResult {
+export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard = null, cardRefreshPending = false }: UsePodcastOptions): UsePodcastResult {
   const [source, setSource] = useState<PodcastSource>("ki");
   const [language, setLanguage] = useState<PodcastLanguage>(() => readPodcastLanguage(browserStorage()));
   const [voiceId, setVoiceId] = useState(() => defaultVoiceForLanguage(readPodcastLanguage(browserStorage())));
@@ -732,7 +753,10 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   const asOfFallback = useRef(asOfLabel);
   const priceFallback = useRef(priceLabel);
   const cardRef = useRef(podcastCard);
+  const cardPendingRef = useRef(cardRefreshPending);
+  const cardWaitersRef = useRef<Array<() => void>>([]);
   cardRef.current = podcastCard;
+  cardPendingRef.current = cardRefreshPending;
 
   sourceRef.current = source;
   languageRef.current = language;
@@ -743,6 +767,15 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   speedRef.current = speed;
   asOfFallback.current = asOfLabel;
   priceFallback.current = priceLabel;
+
+  const scriptKey = (nextSource: PodcastSource, nextLanguage: PodcastLanguage, voice: string) =>
+    podcastScriptCacheKey(ticker, nextSource, nextLanguage, voice, cardRef.current);
+
+  useEffect(() => {
+    if (cardRefreshPending) return;
+    const waiters = cardWaitersRef.current.splice(0);
+    waiters.forEach((resume) => resume());
+  }, [cardRefreshPending, podcastCard]);
 
   const clearSpeechTimer = useCallback(() => {
     if (speechTimer.current) window.clearInterval(speechTimer.current);
@@ -803,9 +836,21 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     setStandPrice(cleared.standPrice);
   }, [releaseActiveAudio, revokeBlobs, stopOutput]);
 
+  const seenCardToken = useRef(podcastCardCacheToken(podcastCard));
+  useEffect(() => {
+    const token = podcastCardCacheToken(podcastCard);
+    if (token === seenCardToken.current) return;
+    const hadScript = chaptersRef.current.length > 0;
+    seenCardToken.current = token;
+    if (!hadScript) return;
+    resetForTicker();
+  }, [podcastCard, resetForTicker]);
+
   useEffect(() => {
     return () => {
       reqRef.current += 1;
+      const waiters = cardWaitersRef.current.splice(0);
+      waiters.forEach((resume) => resume());
       stopOutput();
       revokeBlobs();
     };
@@ -955,7 +1000,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     for (const marked of languagesMarkedByLimit(PODCAST_LIMIT_SCOPE, languageRef.current)) {
       limitRef.current.set(podcastLimitKey(ticker, marked), true);
     }
-    const key = podcastScriptCacheKey(ticker, source, languageRef.current, voiceRef.current);
+    const key = scriptKey(source, languageRef.current, voiceRef.current);
     const remembered = scriptCacheRef.current.get(key);
     scriptCacheRef.current.set(key, {
       chapters: remembered?.chapters ?? chaptersRef.current,
@@ -1026,7 +1071,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
 
   useEffect(() => {
     releaseActiveAudio();
-    const slot = scriptCacheRef.current.get(podcastScriptCacheKey(ticker, sourceRef.current, languageRef.current, voiceRef.current));
+    const slot = scriptCacheRef.current.get(scriptKey(sourceRef.current, languageRef.current, voiceRef.current));
     const limited = limitRef.current.get(podcastLimitKey(ticker, languageRef.current)) === true;
     if (slot && slot.chapters.length > 0) {
       const chapters = slot.chapters.map((chapter) => ({ ...chapter, src: null }));
@@ -1076,6 +1121,16 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     stateRef.current = "loading";
     setStage("analyze");
     stopOutput();
+    const gate = cardPendingRef.current
+      ? new Promise<void>((resolve) => { cardWaitersRef.current.push(resolve); })
+      : Promise.resolve();
+    let cardForRequest = cardRef.current;
+    await resolvePodcastCardForRequest({
+      gate,
+      readCard: () => cardRef.current,
+      send: (card) => { cardForRequest = card; },
+    });
+    if (requestId !== reqRef.current) return;
     const started = Date.now();
     const timer = window.setInterval(() => {
       if (requestId !== reqRef.current) return;
@@ -1091,7 +1146,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
           voice: voiceRef.current,
           regenerate,
           language: languageRef.current,
-          card: cardRef.current,
+          card: cardForRequest,
         }),
         PODCAST_SCRIPT_TIMEOUT_MS,
       );
@@ -1105,8 +1160,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
           limitRef.current.set(podcastLimitKey(ticker, marked), true);
         }
         const limitVoice = voiceRef.current;
-        const remembered = scriptCacheRef.current.get(podcastScriptCacheKey(ticker, nextSource, languageRef.current, limitVoice));
-        scriptCacheRef.current.set(podcastScriptCacheKey(ticker, nextSource, languageRef.current, limitVoice), {
+        const remembered = scriptCacheRef.current.get(scriptKey(nextSource, languageRef.current, limitVoice));
+        scriptCacheRef.current.set(scriptKey(nextSource, languageRef.current, limitVoice), {
           chapters: parsed?.chapters ?? remembered?.chapters ?? chaptersRef.current,
           cacheKey: parsed?.cacheKey ?? remembered?.cacheKey ?? cacheKeyRef.current,
           asOf: parsed?.asOf ?? remembered?.asOf ?? "",
@@ -1128,7 +1183,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
       }
       adoptScript(parsed);
       const storedVoice = voiceRef.current;
-      const slotKey = podcastScriptCacheKey(ticker, nextSource, parsed.language ?? languageRef.current, storedVoice);
+      const slotKey = scriptKey(nextSource, parsed.language ?? languageRef.current, storedVoice);
       scriptCacheRef.current.set(slotKey, {
         chapters: parsed.chapters,
         cacheKey: parsed.cacheKey,
@@ -1248,7 +1303,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
     if (stateRef.current === "loading" || next === sourceRef.current) return;
     sourceRef.current = next;
     setSource(next);
-    const key = podcastScriptCacheKey(ticker, next, languageRef.current, voiceRef.current);
+    const key = scriptKey(next, languageRef.current, voiceRef.current);
     const slot = scriptCacheRef.current.get(key);
     const hasCache = (slot?.chapters.length ?? 0) > 0;
     stopOutput();
@@ -1280,7 +1335,7 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   const selectLanguage = useCallback((next: PodcastLanguage) => {
     if (stateRef.current === "loading" || next === languageRef.current) return;
     const nextVoice = mapVoiceAcrossLanguage(voiceRef.current, next);
-    const key = podcastScriptCacheKey(ticker, sourceRef.current, next, nextVoice);
+    const key = scriptKey(sourceRef.current, next, nextVoice);
     const slot = scriptCacheRef.current.get(key);
     const hasCache = (slot?.chapters.length ?? 0) > 0;
     const limited = limitRef.current.get(podcastLimitKey(ticker, next)) === true;
@@ -1344,8 +1399,8 @@ export function usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCar
   const activeChapterId = spanAt(spans, currentSec)?.id ?? null;
   const voiceFor = (target: PodcastLanguage) => target === language ? voiceId : mapVoiceAcrossLanguage(voiceId, target);
   const cachedLanguages: Record<PodcastLanguage, boolean> = {
-    de: (scriptCacheRef.current.get(podcastScriptCacheKey(ticker, source, "de", voiceFor("de")))?.chapters.length ?? 0) > 0,
-    en: (scriptCacheRef.current.get(podcastScriptCacheKey(ticker, source, "en", voiceFor("en")))?.chapters.length ?? 0) > 0,
+    de: (scriptCacheRef.current.get(scriptKey(source, "de", voiceFor("de")))?.chapters.length ?? 0) > 0,
+    en: (scriptCacheRef.current.get(scriptKey(source, "en", voiceFor("en")))?.chapters.length ?? 0) > 0,
   };
   const limitedLanguages: Record<PodcastLanguage, boolean> = {
     de: limitRef.current.get(podcastLimitKey(ticker, "de")) === true,

@@ -117,9 +117,9 @@ export default function Dashboard() {
   }, [data]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [useLLM, setUseLLM] = useState(false);
-  const [podcastCard, setPodcastCard] = useState<{ ticker: string; card: PodcastCardValuation | null } | null>(null);
-  const publishPodcastCard = useCallback((ticker: string, card: PodcastCardValuation | null) => {
-    setPodcastCard({ ticker, card });
+  const [podcastCard, setPodcastCard] = useState<{ ticker: string; card: PodcastCardValuation | null; refreshPending: boolean } | null>(null);
+  const publishPodcastCard = useCallback((ticker: string, card: PodcastCardValuation | null, refreshPending = false) => {
+    setPodcastCard({ ticker, card, refreshPending });
   }, []);
   const [currentTicker, setCurrentTicker] = useState('');
   const [, navigate] = useLocation();
@@ -696,7 +696,7 @@ export default function Dashboard() {
                   single component crash (e.g. .slice on undefined) can no longer
                   unmount the entire dashboard and leave the user with a black
                   screen. Without this, one bad field → whole app unmounts. */}
-              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} podcastCard={podcastCard?.ticker === data.ticker ? podcastCard.card : null} />}</div>
+              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} podcastCard={podcastCard?.ticker === data.ticker ? podcastCard.card : null} cardRefreshPending={podcastCard?.ticker === data.ticker ? podcastCard.refreshPending : false} />}</div>
               <div ref={setSectionRef(2)}><SectionErrorBoundary sectionId={2} sectionLabel="Datenaktualität"><Section1 data={data} onRefresh={() => { void invalidateCrossModuleQueries(queryClient); }} onThesisScore={(score) => {
                 setData(prev => prev && prev.thesisStrengthScore !== score ? { ...prev, thesisStrengthScore: score } : prev);
               }} /></SectionErrorBoundary></div>

@@ -28,6 +28,8 @@ import {
   PODCAST_LIMIT_SCOPE,
   languagesMarkedByLimit,
   podcastScriptCacheKey,
+  podcastCardCacheToken,
+  resolvePodcastCardForRequest,
   languageSegmentDisabled,
   readPodcastLanguage,
   voicesForLanguage,
@@ -49,6 +51,7 @@ import {
   podcastLimitTooltip,
   stageWhileScriptPending,
 } from "../client/src/hooks/usePodcast";
+import { parsePodcastCard, riskAdjustedTarget } from "../shared/risk-adjusted-target";
 import { PodcastPlayer, PodcastPlayerView, PodcastVoiceMenu } from "../client/src/components/PodcastPlayer";
 import type { PodcastChapterView } from "../client/src/hooks/usePodcast";
 
@@ -204,6 +207,10 @@ check("429 markiert bei ticker beide Sprachen, bei ticker-language nur eine",
 check("Slot-Key trägt die Stimme",
   podcastScriptCacheKey("NVDA", "ki", "en", "en-US-Harper:MAI-Voice-2.1")
     !== podcastScriptCacheKey("NVDA", "ki", "en", "en-US-Grant:MAI-Voice-2.1"));
+check("Slot-Key trägt den Schaden der Karte",
+  podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 36.11, currency: "USD" })
+    !== podcastScriptCacheKey("AMZN", "ki", "de", "mia", { analystPt: 329, price: 324.2, totalDamagePct: 20.9, currency: "USD" })
+  && podcastCardCacheToken(null) === "none");
 check("Stufe analyze, danach script", stageWhileScriptPending(1_000) === "analyze" && stageWhileScriptPending(45_000) === "script");
 check("Default-Stimme ist Mia, Reihenfolge OpenRouter dann xAI dann Browser",
   PODCAST_DEFAULT_VOICE === "de-DE-Mia:MAI-Voice-2.1"
@@ -705,5 +712,47 @@ check("EN-Kurzliste ergänzt Olivia und Ethan, Default bleibt Harper",
     && resetBody.indexOf("releaseActiveAudio()") > discardAt
     && hookSrc.includes("if (requestId !== reqRef.current) return"));
 }
-assert.equal(failed, 0, `${failed} Prüfungen fehlgeschlagen`);
-console.log(`\n${failed === 0 ? "Alle Prüfungen grün." : failed + " fehlgeschlagen."}`);
+check("Lauf wartet resolvePodcastCardForRequest ab", hookSrc.includes("await resolvePodcastCardForRequest"));
+{
+  const section8 = readFileSync("client/src/components/sections/Section8.tsx", "utf8");
+  check("Section8 reicht das laufende Risiko-Refresh an die Karte",
+    section8.includes("refreshPendingRef")
+    && section8.includes("onCardValuation?.(data.ticker, card, refreshPendingRef.current || refreshingRisks)"));
+}
+
+async function cardRefreshOrder() {
+  let sent = false;
+  let sentDamage = 0;
+  let damage = 36.11;
+  let release: () => void = () => {};
+  const refresh = new Promise<void>((resolve) => { release = resolve; });
+  const analystPt = 329;
+  const price = 324.2;
+  const task = resolvePodcastCardForRequest({
+    gate: refresh.then(() => { damage = 20.9; }),
+    readCard: () => parsePodcastCard({ analystPt, price, totalDamagePct: damage, currency: "USD" }),
+    send: (card) => {
+      sent = true;
+      sentDamage = card?.totalDamagePct ?? 0;
+    },
+  });
+  await Promise.resolve();
+  check("Request vor Refresh-Ende wartet", sent === false);
+  release();
+  await task;
+  const card = parsePodcastCard({ analystPt, price, totalDamagePct: sentDamage, currency: "USD" });
+  check("Nach Refresh entspricht der Request dem Kartenwert",
+    sent
+    && sentDamage === 20.9
+    && card != null
+    && riskAdjustedTarget(card.analystPt, card.totalDamagePct, card.price).target
+      === riskAdjustedTarget(analystPt, 20.9, price).target);
+}
+
+void cardRefreshOrder().then(() => {
+  assert.equal(failed, 0, `${failed} Prüfungen fehlgeschlagen`);
+  console.log(`\n${failed === 0 ? "Alle Prüfungen grün." : failed + " fehlgeschlagen."}`);
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

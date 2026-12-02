@@ -26,7 +26,7 @@ import { cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, 
 interface Props {
   data: StockAnalysis;
   useLLM?: boolean; // Globaler KI-Toggle aus Dashboard
-  onCardValuation?: (ticker: string, card: PodcastCardValuation | null) => void;
+  onCardValuation?: (ticker: string, card: PodcastCardValuation | null, refreshPending?: boolean) => void;
 }
 
 export function Section8({ data, useLLM = false, onCardValuation }: Props) {
@@ -50,15 +50,24 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
   const prevLLMRef = useRef(useLLM);
   const autoTriggeredRef = useRef(false);
   const riskRefreshTriggeredRef = useRef<string | null>(null);
+  const refreshPendingRef = useRef(false);
 
   // Auto-refresh generic template risks with company-specific LLM risks
   useEffect(() => {
     const allGeneric = data.risks.length > 0 && data.risks.every(r => GENERIC_RISK_NAMES.has(r.name));
     const alreadyTriggered = riskRefreshTriggeredRef.current === data.ticker;
-    if (!allGeneric || alreadyTriggered || refreshingRisks) return;
-    if (!data.description || !data.catalysts?.length) return;
+    if (!allGeneric || alreadyTriggered || refreshingRisks || !data.description || !data.catalysts?.length) {
+      if (!alreadyTriggered) {
+        riskRefreshTriggeredRef.current = data.ticker;
+        refreshPendingRef.current = false;
+        if (refreshingRisks) setRefreshingRisks(false);
+      }
+      return;
+    }
 
-    riskRefreshTriggeredRef.current = data.ticker;
+    const ticker = data.ticker;
+    riskRefreshTriggeredRef.current = ticker;
+    refreshPendingRef.current = true;
     setRefreshingRisks(true);
 
     fetch("/api/refresh-risks", {
@@ -82,13 +91,18 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
     })
       .then(r => r.json())
       .then(json => {
+        if (riskRefreshTriggeredRef.current !== ticker) return;
         if (json.risks && Array.isArray(json.risks) && json.risks.length >= 3) {
           setRisks(json.risks);
-          console.log(`[Section8] Refreshed risks for ${data.ticker}:`, json.risks.map((r: Risk) => r.name));
+          console.log(`[Section8] Refreshed risks for ${ticker}:`, json.risks.map((r: Risk) => r.name));
         }
       })
       .catch(() => {})
-      .finally(() => setRefreshingRisks(false));
+      .finally(() => {
+        if (riskRefreshTriggeredRef.current !== ticker) return;
+        refreshPendingRef.current = false;
+        setRefreshingRisks(false);
+      });
   }, [data.ticker]);
 
   // Wenn KI beim ersten Mount aktiv ist und noch keine Erklärungen vorhanden
@@ -181,9 +195,9 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
         currency: data.currency,
       })
       : null;
-    onCardValuation?.(data.ticker, card);
-    return () => onCardValuation?.(data.ticker, null);
-  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation]);
+    onCardValuation?.(data.ticker, card, refreshPendingRef.current || refreshingRisks);
+    return () => onCardValuation?.(data.ticker, null, false);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, refreshingRisks]);
   const belowReference = riskAdjTarget < data.currentPrice;
   // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
   const dcfCcy = statementCurrency(data);

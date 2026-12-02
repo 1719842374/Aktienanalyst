@@ -621,14 +621,16 @@ export function PodcastPlayer({
   asOfLabel,
   priceLabel,
   podcastCard = null,
+  cardRefreshPending = false,
 }: {
   ticker: string;
   asOfLabel: string;
   priceLabel: string;
   podcastCard?: PodcastCardValuation | null;
+  cardRefreshPending?: boolean;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
-  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard });
+  const model = usePodcast({ ticker, asOfLabel, priceLabel, audioRef, podcastCard, cardRefreshPending });
   return (
     <PodcastPlayerView
       ticker={ticker}
