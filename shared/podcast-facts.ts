@@ -244,6 +244,10 @@ function isoDay(raw: string | null, fallback: Date): { iso: string; label: strin
   return { iso: key, label: `${day}.${month}.${year}` };
 }
 
+function withoutXbrlSuffix(name: string): string {
+  return name.replace(/\s*\[member\]/gi, " ").replace(/([a-zäöü])Member\b/g, "$1").replace(/\s+/g, " ").trim();
+}
+
 function topSegment(analysis: any): { name: string; share: number | null; fiscalYear: string | null } | null {
   const rows = Array.isArray(analysis?.revenueSegments) ? analysis.revenueSegments : [];
   let best: any = null;
@@ -254,7 +258,7 @@ function topSegment(analysis: any): { name: string; share: number | null; fiscal
     if (revenue > bestRevenue) best = row;
   }
   if (!best) return null;
-  const name = text(best.name);
+  const name = withoutXbrlSuffix(text(best.name) ?? "");
   if (!name) return null;
   return {
     name,
@@ -396,7 +400,8 @@ function readRegions(analysis: any): { regions: PodcastRegionShare[] | null; asi
   if (!rows.length) return { regions: [], asia: null };
   const parsed: PodcastRegionShare[] = [];
   for (const row of rows) {
-    const name = text(row?.name) ?? text(row?.countryOrRegion) ?? text(row?.region);
+    const rawName = text(row?.name) ?? text(row?.countryOrRegion) ?? text(row?.region);
+    const name = rawName ? withoutXbrlSuffix(rawName) : "";
     if (!name || !finite(row?.percentage)) return { regions: null, asia: null };
     parsed.push({ name, percentage: row.percentage, source: text(row?.source) });
   }

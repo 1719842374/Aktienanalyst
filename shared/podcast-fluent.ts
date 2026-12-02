@@ -1660,6 +1660,20 @@ function forbiddenValuationHit(raw: string, spoken: string, sheet: SpeechSheet):
   return rateLabelWithNumber(spoken);
 }
 
+function mislabeledAnalystTarget(spoken: string, sheet: SpeechSheet): string | null {
+  const check = sheet.valuationCheck;
+  if (!check) return null;
+  const target = shownFor(sheet, check.target);
+  const pt = shownFor(sheet, check.analystPt);
+  if (!target || !pt || target === pt) return null;
+  const wanted = target.toLowerCase().replace(/\s+/g, " ").trim();
+  for (const sentence of podcastSentences(spoken)) {
+    if (!/\banalyst price target\b|\bAnalystenziel\b/i.test(sentence)) continue;
+    if (numberPhrases(sentence).some(item => item === wanted)) return "label";
+  }
+  return null;
+}
+
 const DOUBLED_PREP = /\b(auf den auf den|für den für den|für den auf den|auf den für den|vom auf den|vom für den|von vor|von von|seit von|as of as of|for for|from from)\b/i;
 
 const SLOT_UNIT = /\[\[(price|dcf_fair|entry|fy_yoy|wacc|g_star|top_segment_share|fcf_margin|pair_[abc])\]\]\s+(Dollar|Prozent|Euro|dollars|percent|dollar)\b/i;
@@ -1787,6 +1801,8 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   }
   const forbidden = forbiddenValuationHit(raw, spoken, sheet);
   if (forbidden) note("forbidden_valuation", forbidden);
+  const label = mislabeledAnalystTarget(spoken, sheet);
+  if (label) note("label", label);
   if (/\bn\/a\b|\bn\.a\.\b/i.test(spoken)) note("na", "n/a");
   if (/\blieg(?:t|en)\s+nicht\s+vor\b/i.test(spoken)) note("absent", "liegt nicht vor");
   if (/\bYTD\b|seit Jahresbeginn/i.test(spoken)) note("ytd", "YTD");

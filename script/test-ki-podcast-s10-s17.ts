@@ -546,6 +546,49 @@ function main(): void {
   assert.equal(rateVerdict.ok, false);
   assert.ok(rateVerdict.reasons.includes("forbidden_valuation"), rateVerdict.notes.join("|"));
 
+  const cardInputs = nvdaAnalysis({
+    currentPrice: 150,
+    currency: "USD",
+    analystPT: { median: 200 },
+    risks: [
+      { name: "Exportregeln", category: "Binary", ew: 40, impact: 30, expectedDamage: 12 },
+      { name: "Lieferengpass", category: "Gradual", ew: 25, impact: 40, expectedDamage: 10 },
+    ],
+  });
+  const cardDamage = (cardInputs.risks as Array<{ expectedDamage: number }>).reduce((sum, row) => sum + row.expectedDamage, 0);
+  const cardTarget = 200 * (1 - cardDamage / 100);
+  const cardBuilt = sheetOf(cardInputs, "de");
+  assert.equal(cardBuilt.facts.measures?.valuation?.analystPt, 200);
+  assert.equal(cardBuilt.facts.measures?.valuation?.totalDamagePct, cardDamage);
+  assert.equal(cardBuilt.facts.measures?.valuation?.target, cardTarget);
+
+  const labelPt = enHundred.sheet.facts.find(fact => fact.id === "ra_pt")?.spoken ?? "";
+  const labelRa = enHundred.sheet.facts.find(fact => fact.id === "ra_target")?.spoken ?? "";
+  const mislabeled = `The analyst price target stands at ${labelRa} and remains the verified view for the firm this year.`;
+  const mislabeledVerdict = verifyChapter("inversion", mislabeled, enHundred.sheet);
+  assert.equal(mislabeledVerdict.ok, false);
+  assert.ok(mislabeledVerdict.reasons.includes("label"), mislabeledVerdict.notes.join("|"));
+  const labeled = `The risk-adjusted target stands at ${labelRa} and stays the verified figure for the firm this year. The analyst price target stands at ${labelPt} and remains the verified view.`;
+  const labeledVerdict = verifyChapter("inversion", labeled, enHundred.sheet);
+  assert.equal(labeledVerdict.ok, true, labeledVerdict.notes.join("|"));
+  const deRa = targetSheet.sheet.facts.find(fact => fact.id === "ra_target")?.spoken ?? "";
+  const deLabel = `Das Analystenziel liegt bei ${deRa} und bleibt der Maßstab für die Firma im neuen Jahr. Die Aktie stützt die Bewertung.`;
+  const deLabelVerdict = verifyChapter("inversion", deLabel, targetSheet.sheet);
+  assert.equal(deLabelVerdict.ok, false);
+  assert.ok(deLabelVerdict.reasons.includes("label"), deLabelVerdict.notes.join("|"));
+
+  const xbrl = sheetOf(nvdaAnalysis({
+    geoSegments: [
+      { name: "United States [member]", percentage: 70, source: "fmp" },
+      { name: "Europe Middle East and Africa [member]", percentage: 30, source: "fmp" },
+    ],
+    revenueSegments: [{ name: "Data Center [member]", percentage: 80, fiscalYear: "2026" }],
+  }), "en");
+  const xbrlSpoken = `${fallbackParagraph("these", xbrl.sheet)} ${fallbackParagraph("umsatz", xbrl.sheet)}`;
+  assert.equal(/\[member\]/i.test(xbrlSpoken), false, xbrlSpoken);
+  assert.match(xbrlSpoken, /Europe Middle East and Africa/);
+  assert.match(xbrlSpoken, /Data Center/);
+
   console.log("ok ki podcast s10 s17 s3");
 }
 
