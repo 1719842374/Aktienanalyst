@@ -266,6 +266,59 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
   check("Region 50 % löst die Einzelregel nicht aus, Produkt 55 % schon", both.region.largestSharePct === 50 && both.singleSegmentTriggers?.length === 1 && both.singleSegmentTriggers[0]?.segmentName === "Alpha");
   check("Tooltip nennt Produkt Alpha", fragilityTooltip(both).includes("Dimension: Region") && fragilityTooltip(both).includes("Treiber: Produkt · Alpha 55 %"));
 
+  const regionTrigger = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "A", revenue: 50, percentage: 50 },
+        { name: "B", revenue: regionHigh, percentage: regionHigh },
+        { name: "C", revenue: regionLow, percentage: regionLow },
+      ],
+    },
+    region: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 51, percentage: 51 },
+        { name: "B", revenue: 7, percentage: 7 },
+        { name: "C", revenue: 7, percentage: 7 },
+        { name: "D", revenue: 7, percentage: 7 },
+        { name: "E", revenue: 7, percentage: 7 },
+        { name: "F", revenue: 7, percentage: 7 },
+        { name: "G", revenue: 7, percentage: 7 },
+        { name: "H", revenue: 7, percentage: 7 },
+      ],
+    },
+  });
+  check("Region Nord 51 % bei Produkt-F 40 bleibt rot, Treiber Region", regionTrigger.color === "red" && regionTrigger.dimension === "product" && close(regionTrigger.product.f, 40, 4) && (regionTrigger.region.f ?? 100) < 40, `${regionTrigger.dimension} ${regionTrigger.product.f} ${regionTrigger.region.f} ${regionTrigger.color}`);
+  check("Tooltip nennt Treiber Region Nord", fragilityTooltip(regionTrigger).includes("Dimension: Produkt") && fragilityTooltip(regionTrigger).includes("Treiber: Region · Nord 51 %"));
+
+  const regionBoth = computeRevenueFragility({
+    product: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 50, percentage: 50 },
+        { name: "Mitte", revenue: 30, percentage: 30 },
+        { name: "Süd", revenue: 20, percentage: 20 },
+      ],
+    },
+    region: {
+      ...filing,
+      companyRevenue: 100,
+      segments: [
+        { name: "Nord", revenue: 55, percentage: 55 },
+        { name: "B", revenue: 15, percentage: 15 },
+        { name: "C", revenue: 15, percentage: 15 },
+        { name: "D", revenue: 15, percentage: 15 },
+      ],
+    },
+  });
+  check("Region 55/15/15/15 gegen Produkt 50/30/20 ist rot, Treiber Region", regionBoth.color === "red" && regionBoth.dimension === "product" && close(regionBoth.region.f, 37, 4) && close(regionBoth.product.f, 38, 4), `${regionBoth.dimension} ${regionBoth.region.f} ${regionBoth.product.f}`);
+  check("Produkt 50 % löst die Einzelregel nicht aus, Region 55 % schon", regionBoth.product.largestSharePct === 50 && regionBoth.singleSegmentTriggers?.length === 1 && regionBoth.singleSegmentTriggers[0]?.dimension === "region" && regionBoth.singleSegmentTriggers[0]?.segmentName === "Nord");
+  check("Tooltip nennt Treiber Region Nord 55 %", fragilityTooltip(regionBoth).includes("Dimension: Produkt") && fragilityTooltip(regionBoth).includes("Treiber: Region · Nord 55 %"));
+
   // 10-K FY2025, Acc. 0000320193-25-000079, Jahr bis 27.09.2025, Mio. USD.
   // Fünf Produktkategorien und fünf berichtspflichtige Segmente, Summe je 416161. Kein Korrekturfaktor.
   const aapl10k = computeRevenueFragility({
