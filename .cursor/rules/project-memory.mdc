@@ -23,6 +23,8 @@ Git-Historie zuerst. Soll-Ist gegen main. Revert-PR statt Force-Push.
 - Design-Fragen immer erst an Philip
 - Keine `.DE`-Tests/Specs. Quelle: Philip 18.11.2026 21:59
 - AAPL statt SAP.DE. Quelle: Philip 02.12.2026 20:36 Europe/Madrid, Begründung: .DE sind weiterhin Yahoo-Ticker.
+- Keine zweite `.L`-Datenquelle. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
+- ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 
 Neue Verbote entstehen nur durch Philip. Über das Streichen eines Verbots entscheidet nur Philip.
 
