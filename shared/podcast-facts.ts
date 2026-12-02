@@ -126,8 +126,14 @@ export interface PodcastValuationAnchor {
   totalDamagePct: number;
   target: number;
   upsideVsPricePct: number;
+  /** Analyst-PT-Median gegen denselben Kurs, wie Section8. */
+  analystVsPricePct: number;
+  /** Kurs in USD, mit dem der Zielkurs verglichen wird. Listing-Währung. */
+  priceUsd: number;
   invertedPerShare: number | null;
   invertedVsPtPct: number | null;
+  /** Abstand zum Analysten-Zielkurs ist negativ. Unabhängig vom Betrag. */
+  gapNegative: boolean;
   wideDivergence: boolean;
 }
 
@@ -153,6 +159,7 @@ export interface PodcastAsiaShare {
 export interface PodcastChinaGeo {
   label: string;
   source: string;
+  kind: "china" | "taiwan" | "geo";
 }
 
 /** Zahlen, die buildPodcastFacts schon geprüft hat. Die Sprechform entsteht daraus, nichts wird geschätzt. */
@@ -174,7 +181,7 @@ export interface PodcastMeasures {
   ampel: string | null;
   callDateIso: string | null;
   callQuarterRaw: string | null;
-  upsides: Array<{ name: string; upside: number; pos: number | null }>;
+  upsides: Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }>;
   catalystNames: string[];
   riskNames: string[];
   /** Risk-Adjusted Target und Inverted DCF aus denselben Eingaben wie Sektion 10. */
@@ -185,6 +192,8 @@ export interface PodcastMeasures {
   asiaShare: PodcastAsiaShare | null;
   chinaGeo: PodcastChinaGeo | null;
   catalystLogic: string | null;
+  /** Englische These, wenn die Analyse eine eigene EN-Quelle mitliefert. */
+  thesisEn: string | null;
 }
 
 function finite(v: unknown): v is number {
@@ -385,39 +394,65 @@ function readRegions(analysis: any): { regions: PodcastRegionShare[] | null; asi
   };
 }
 
-function mentionsChinaGeo(value: string): boolean {
-  return /china|geopolit|taiwan/i.test(value);
+function geoMention(value: string): "china" | "taiwan" | "geo" | null {
+  if (/china/i.test(value)) return "china";
+  if (/taiwan/i.test(value)) return "taiwan";
+  if (/geopolit/i.test(value)) return "geo";
+  return null;
 }
 
 function readChinaGeo(analysis: any): PodcastChinaGeo | null {
+  const found: PodcastChinaGeo[] = [];
+  const push = (blob: string, source: string) => {
+    if (/\d/.test(blob)) return;
+    const kind = geoMention(blob);
+    if (!kind) return;
+    found.push({ label: blob, source, kind });
+  };
   const catalysts = Array.isArray(analysis?.catalysts) ? analysis.catalysts : [];
   for (const row of catalysts) {
     const blob = [text(row?.deepDive?.risiken), text(row?.deepDive?.marktumfeld)].filter((item): item is string => !!item).join(" ");
-    if (blob && mentionsChinaGeo(blob) && !/\d/.test(blob)) {
-      return { label: "Geopolitik- und China-Exposure-Risiko", source: "analysis.catalysts.deepDive.risiken" };
-    }
+    if (blob) push(blob, "analysis.catalysts.deepDive.risiken");
   }
   const geoRisks = Array.isArray(analysis?.sectorProfile?.geopoliticalRisks) ? analysis.sectorProfile.geopoliticalRisks : [];
   for (const row of geoRisks) {
     const event = text(row?.event);
-    if (event && mentionsChinaGeo(event)) return { label: event, source: "analysis.sectorProfile.geopoliticalRisks" };
+    if (event) push(event, "analysis.sectorProfile.geopoliticalRisks");
   }
   const correlations = Array.isArray(analysis?.macroCorrelations?.correlations) ? analysis.macroCorrelations.correlations : [];
   for (const row of correlations) {
     const blob = [text(row?.mechanism), text(row?.name)].filter((item): item is string => !!item).join(" ");
-    if (/china-exposure|china exposure|geopolit/i.test(blob)) {
-      return { label: "Geopolitik- und China-Exposure-Risiko", source: "analysis.macroCorrelations" };
-    }
+    if (blob) push(blob, "analysis.macroCorrelations");
   }
+  return found.find(item => item.kind === "china")
+    ?? found.find(item => item.kind === "taiwan")
+    ?? found.find(item => item.kind === "geo")
+    ?? null;
+}
+
+function rateFor(currency: string, reported: string, reportedFx: number | null, info: any): number | null {
+  const cur = currency.toUpperCase();
+  if (cur === "USD") return 1;
+  if (cur === reported.toUpperCase()) return reportedFx;
+  const infoCur = text(info?.reportedCurrency)?.toUpperCase() ?? "";
+  const trading = text(info?.tradingCurrency)?.toUpperCase() ?? "";
+  if (infoCur === cur && trading === "USD" && finite(info?.fxRate) && info.fxRate > 0) return info.fxRate;
   return null;
 }
 
-function readValuation(analysis: any, priceUsd: number | null, reported: string, fx: number | null): PodcastValuationAnchor | null {
+function readValuation(
+  analysis: any,
+  priceUsd: number | null,
+  listing: string,
+  listingFx: number | null,
+  reported: string,
+  reportedFx: number | null,
+): PodcastValuationAnchor | null {
   const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
   if (!risks.length || !risks.every((row: any) => finite(row?.expectedDamage))) return null;
   const totalDamagePct = risks.reduce((sum: number, row: any) => sum + row.expectedDamage, 0);
   const ptRaw = finite(analysis?.analystPT?.median) && analysis.analystPT.median > 0 ? analysis.analystPT.median : null;
-  const analystPt = ptRaw == null ? null : usd(ptRaw, reported, fx);
+  const analystPt = ptRaw == null ? null : usd(ptRaw, listing, listingFx);
   if (analystPt == null || priceUsd == null || !(priceUsd > 0) || !Number.isFinite(totalDamagePct)) return null;
   const target = analystPt * (1 - totalDamagePct / 100);
   if (!Number.isFinite(target)) return null;
@@ -443,17 +478,19 @@ function readValuation(analysis: any, priceUsd: number | null, reported: string,
       mode: "growth",
       haircut,
     });
-    const converted = usd(finite(inverted.perShare) && inverted.perShare > 0 ? inverted.perShare : null, reported, fx);
-    invertedPerShare = converted;
+    invertedPerShare = usd(finite(inverted.perShare) && inverted.perShare > 0 ? inverted.perShare : null, reported, reportedFx);
   }
-  const invertedVsPtPct = invertedPerShare == null ? null : (invertedPerShare / analystPt - 1) * 100;
+  const invertedVsPtPct = invertedPerShare == null || !(analystPt > 0) ? null : (invertedPerShare / analystPt - 1) * 100;
   return {
     analystPt,
     totalDamagePct,
     target,
     upsideVsPricePct: (target / priceUsd - 1) * 100,
+    analystVsPricePct: (analystPt / priceUsd - 1) * 100,
+    priceUsd,
     invertedPerShare,
     invertedVsPtPct,
+    gapNegative: invertedVsPtPct != null && invertedVsPtPct < 0,
     wideDivergence: invertedVsPtPct != null && Math.abs(invertedVsPtPct) > 50,
   };
 }
@@ -489,11 +526,16 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
   const analysis = pack.analysis ?? {};
   const input = buildExecSummaryInputFromAnalysis(analysis);
   const internals = analysis._podcastInternals ?? {};
-  const reported = text(internals.reportedCurrency) ?? text(analysis.currency) ?? "USD";
-  const fx = reported === "USD" ? 1 : (finite(internals.fxRateToUsd) && internals.fxRateToUsd > 0 ? internals.fxRateToUsd : null);
+  const listing = (text(analysis.currency) ?? "USD").toUpperCase();
+  const reported = (text(internals.reportedCurrency) ?? listing).toUpperCase();
+  const reportedFx = reported === "USD" ? 1 : (finite(internals.fxRateToUsd) && internals.fxRateToUsd > 0 ? internals.fxRateToUsd : null);
+  const listingFx = rateFor(listing, reported, reportedFx, analysis.currencyInfo);
+  const fx = reportedFx;
   const stamp = text(analysis.dataTimestamp) ?? text(analysis._cachedAt) ?? pack.generatedAt;
   const asOf = isoDay(stamp, now);
-  const priceN = usd(finite(input.price) && input.price > 0 ? input.price : null, reported, fx);
+  const priceRaw = finite(input.price) && input.price > 0 ? input.price : null;
+  const priceN = usd(priceRaw, reported, fx);
+  const priceForValuation = usd(priceRaw, listing, listingFx);
   const fairN = usd(finite(input.dcfConservative) && input.dcfConservative > 0 ? input.dcfConservative : null, reported, fx);
   const entryN = usd(finite(input.maxEntryCrv3) && input.maxEntryCrv3 > 0 ? input.maxEntryCrv3 : null, reported, fx);
   const rank = rankAfterRounding({ price: priceN, entry: entryN, fair: fairN, low: null, high: null });
@@ -539,11 +581,12 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
   const mode = spokenCatalystMode(analysis);
   const riskRows = readRiskRows(analysis);
   const riskNames = riskRows.map(row => row.name);
-  const upsides = catalystUpsides(analysis, riskNames);
+  const upsides = catalystUpsides(analysis, riskRows);
   const regionPack = readRegions(analysis);
   const chinaGeo = readChinaGeo(analysis);
-  const valuation = readValuation(analysis, priceN, reported, fx);
+  const valuation = readValuation(analysis, priceForValuation, listing, listingFx, reported, reportedFx);
   const catalystLogic = proseWithoutDigits(analysis?.catalystReasoning?.whyInteresting);
+  const thesisEn = proseWithoutDigits(analysis?.growthThesisEn) ?? proseWithoutDigits(analysis?.thesisEn);
   const fcfMargin = finite(analysis.fcfMargin) && analysis.fcfMargin !== 0 ? analysis.fcfMargin : null;
   const catalysts = Array.isArray(analysis.catalysts) ? analysis.catalysts : [];
   const rawTicker = text(analysis.ticker) ?? pack.ticker;
@@ -687,6 +730,7 @@ export function buildPodcastFacts(pack: FullAiPack, now = new Date()): PodcastFa
       asiaShare: regionPack.asia,
       chinaGeo,
       catalystLogic,
+      thesisEn,
     },
   };
 }
@@ -717,15 +761,15 @@ function companyFromAnalysis(analysis: any, ticker: string): string | null {
   return null;
 }
 
-function catalystUpsides(analysis: any, riskNames: readonly string[]): Array<{ name: string; upside: number; pos: number | null }> {
+function catalystUpsides(analysis: any, riskRows: readonly PodcastRiskFigure[]): Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }> {
   const rows = Array.isArray(analysis?.catalysts) ? analysis.catalysts : [];
-  const out: Array<{ name: string; upside: number; pos: number | null }> = [];
+  const out: Array<{ name: string; upside: number; pos: number | null; riskDamage: number | null }> = [];
   for (const row of rows) {
     const name = text(row?.name);
     const upside = finite(row?.nettoUpside) ? row.nettoUpside : null;
     if (!name || upside == null || upside === 0) continue;
-    if (riskNames.some(risk => namesCollide(name, risk))) continue;
-    out.push({ name, upside, pos: finite(row?.pos) ? row.pos : null });
+    const risk = riskRows.find(item => namesCollide(name, item.name) && item.expectedDamage != null);
+    out.push({ name, upside, pos: finite(row?.pos) ? row.pos : null, riskDamage: risk?.expectedDamage ?? null });
     if (out.length === 3) break;
   }
   return out;

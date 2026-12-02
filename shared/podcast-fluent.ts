@@ -12,7 +12,7 @@ import { DE_NOUN_LEMMAS } from "./de-nouns";
 import { EN_COMMON_WORDS } from "./en-common";
 import { countryPhrases, PODCAST_PLACEHOLDERS, type PodcastFacts, type PodcastMeasures } from "./podcast-facts";
 import { chaptersForSource } from "./podcast-script";
-import { roundedParts, speakPercent, speakPriceUsd } from "./podcast-speak";
+import { roundedParts, speakPercent, speakPriceShown } from "./podcast-speak";
 
 export interface SpeechFact {
   id: string;
@@ -44,6 +44,16 @@ export interface SpeechSheet {
   nearTitleNames: string[];
   /** Länder und Wirtschaftsräume, als ganze Wendung. Die geschlossene Tabelle plus Pack-Orte. */
   placeNames: string[];
+  /** Rohwerte für die Prozentprüfung der Code-Sätze. Der Hold-out setzt das nicht. */
+  valuationCheck?: {
+    upsidePct: number;
+    analystVsPct: number;
+    target: number;
+    analystPt: number;
+    anchor: number | null;
+    price: number;
+    gapPct: number | null;
+  } | null;
 }
 
 export interface CodeLine {
@@ -241,10 +251,12 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "gj_year", values.gj_year, "analysis.fiscalYear");
     addFact(out, "top_segment", values.top_segment, "analysis.revenueSegments");
     addFact(out, "top_segment_share", values.top_segment_share, "analysis.revenueSegments");
-    addFact(out, "dcf_fair", values.dcf_fair, "analysis.dcfConservative");
     addFact(out, "entry", values.entry, "analysis.maxEntryCrv3");
+    addFact(out, "dcf_fair", values.dcf_fair, "analysis.dcfConservative");
     addFact(out, "wacc", values.wacc, "analysis.wacc");
     addFact(out, "g_star", values.g_star, "analysis.gStar");
+    addFact(out, "wacc", null, "analysis.wacc");
+    addFact(out, "g_star", null, "analysis.gStar");
     addFact(out, "news_age", nakedAge(values.news_age, "de"), "analysis.newsItems");
     addFact(out, "call_date", values.call_date, "analysis.nextEarningsDate");
     addFact(out, "call_quarter", values.call_quarter, "analysis.lastReportedQuarter");
@@ -257,8 +269,8 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     addFact(out, "gj_year", measures?.fiscalYear != null ? speakEnYear(measures.fiscalYear) : null, "analysis.fiscalYear");
     addFact(out, "top_segment", measures?.segmentName ?? null, "analysis.revenueSegments");
     addFact(out, "top_segment_share", enPercent(measures?.segmentShare), "analysis.revenueSegments");
-    addFact(out, "dcf_fair", enMoney(measures?.fair, sig), "analysis.dcfConservative");
     addFact(out, "entry", enMoney(measures?.entry, sig), "analysis.maxEntryCrv3");
+    addFact(out, "dcf_fair", enMoney(measures?.fair, sig), "analysis.dcfConservative");
     addFact(out, "wacc", enPercent(measures?.wacc), "analysis.wacc");
     addFact(out, "g_star", enPercent(measures?.gStar), "analysis.gStar");
     addFact(out, "news_age", measures?.newsAgeDays != null ? nakedAge(speakEnAge(measures.newsAgeDays), "en") : null, "analysis.newsItems");
@@ -274,6 +286,19 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     const pct = language === "de" ? speakPercent(row.upside) : enPercent(row.upside);
     const pos = row.pos == null ? null : (language === "de" ? speakPercent(row.pos) : enPercent(row.pos));
     if (!pct) return;
+    if (row.riskDamage != null) {
+      const damage = language === "de" ? speakPercent(row.riskDamage) : enPercent(row.riskDamage);
+      if (!damage) return;
+      addFact(
+        out,
+        `pair_${key}`,
+        language === "de"
+          ? `${row.name} ist Katalysator mit einem Netto-Upside von ${pct} und zugleich Top-Risiko mit erwartetem Schaden von ${damage}`
+          : `${row.name} is a catalyst with net upside of ${pct} and at the same time a top risk with expected damage of ${damage}`,
+        "analysis.catalysts+analysis.risks",
+      );
+      return;
+    }
     const prefix = pairPrefix(language, index === 0);
     const title = speakableTitle(row.name, language, pendingTitles, `pair_${key}`, prefix);
     const tail = pairTail(language, pct, pos);
@@ -288,9 +313,11 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
       addFact(out, `pair_${key}`, title ?? prefix, "analysis.catalysts");
     });
   }
-  const riskRows = measures?.riskRows?.length
+  const collided = (measures?.upsides ?? []).filter(row => row.riskDamage != null);
+  const riskRows = (measures?.riskRows?.length
     ? measures.riskRows
-    : (measures?.riskNames ?? facts.riskNames).slice(0, 3).map(name => ({ name, ew: null, impact: null, expectedDamage: null }));
+    : (measures?.riskNames ?? facts.riskNames).slice(0, 3).map(name => ({ name, ew: null, impact: null, expectedDamage: null })))
+    .filter(row => !collided.some(item => sameFoldedName(item.name, row.name)));
   riskRows.slice(0, 3).forEach((row, index) => {
     const key = slot[index];
     if (!key) return;
@@ -320,11 +347,18 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
   if (crv) codeLines.push({ chapterId: "dcf", spoken: crv });
   const thesis = thesisFact(facts, language);
   if (thesis) codeLines.push({ chapterId: "these", spoken: thesis.spoken });
+  else if (language === "en" && facts.thesisText && DE_LEAK.test(facts.thesisText)) {
+    pendingTitles.push({ factId: "thesis_en", raw: facts.thesisText, prefix: "the verified thesis" });
+  }
   if (logic) codeLines.push({ chapterId: "these", spoken: logic.spoken });
   for (const id of ["regions", "asia"]) {
     const line = out.find(fact => fact.id === id);
     if (line) codeLines.push({ chapterId: "these", spoken: line.spoken });
   }
+  for (const line of valuationCodeLines(measures, language)) {
+    codeLines.push({ chapterId: "inversion", spoken: line });
+  }
+  const valuation = measures?.valuation;
   return {
     language,
     facts: out,
@@ -333,6 +367,17 @@ export function buildSpeechSheet(facts: PodcastFacts, language: PodcastLanguage)
     codeLines,
     ...collectPackNames(facts),
     placeNames: mergePlaceNames(facts.placeNames),
+    valuationCheck: valuation
+      ? {
+        upsidePct: valuation.upsideVsPricePct,
+        analystVsPct: valuation.analystVsPricePct,
+        target: valuation.target,
+        analystPt: valuation.analystPt,
+        anchor: valuation.invertedPerShare,
+        price: valuation.priceUsd,
+        gapPct: valuation.invertedVsPtPct,
+      }
+      : null,
   };
 }
 
@@ -463,25 +508,46 @@ function riskMetricTail(language: PodcastLanguage, row: { ew: number | null; imp
   return bits.join(", ");
 }
 
-function moneyWords(language: PodcastLanguage, value: number | null, sig: 3 | 4): string | null {
+function shownMoney(language: PodcastLanguage, value: number | null): string | null {
   if (value == null) return null;
-  return language === "de" ? speakPriceUsd(value, sig) : enMoney(value, sig);
+  return language === "de" ? speakPriceShown(value) : enMoneyShown(value);
+}
+
+function enMoneyShown(n: number): string | null {
+  if (!Number.isFinite(n)) return null;
+  const neg = n < 0;
+  const rounded = Math.round(Math.abs(n) * 100) / 100;
+  const int = Math.trunc(rounded);
+  const cents = Math.round((rounded - int) * 100);
+  const head = speakEnInt(int);
+  if (!head) return null;
+  const body = `${head} point ${ONES[Math.floor(cents / 10)]} ${ONES[cents % 10]}`;
+  const words = neg ? `negative ${body}` : body;
+  return int === 1 && cents === 0 ? `${words} dollar` : `${words} dollars`;
+}
+
+function sameFoldedName(left: string, right: string): boolean {
+  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9äöüß]+/gi, " ").replace(/\s+/g, " ").trim();
+  const a = fold(left);
+  const b = fold(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.length >= 12 && b.length >= 12 && (a.includes(b) || b.includes(a));
 }
 
 function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefined, language: PodcastLanguage): void {
   const valuation = measures?.valuation;
   if (!valuation) return;
-  const sig = measures?.sig ?? 3;
   const source = "analysis.analystPT+analysis.risks";
-  addFact(out, "ra_pt", moneyWords(language, valuation.analystPt, sig), `${source}.median`);
-  addFact(out, "ra_damage", percentWords(language, valuation.totalDamagePct), "analysis.risks.expectedDamage");
-  addFact(out, "ra_target", moneyWords(language, valuation.target, sig), "section10.riskAdjustedTarget");
-  addFact(out, "ra_upside", percentWords(language, valuation.upsideVsPricePct), "section10.riskAdjustedTarget.vsPrice");
-  if (valuation.invertedPerShare == null) return;
-  addFact(out, "inv_dcf", moneyWords(language, valuation.invertedPerShare, sig), "section10.invertedDcf");
+  addFact(out, "ra_pt", shownMoney(language, valuation.analystPt), `${source}.median`);
+  addFact(out, "ra_pt_vs", percentWords(language, Math.abs(valuation.analystVsPricePct)), "section10.analystPt.vsPrice");
+  addFact(out, "ra_target", shownMoney(language, valuation.target), "section10.riskAdjustedTarget");
+  addFact(out, "ra_upside", percentWords(language, Math.abs(valuation.upsideVsPricePct)), "section10.riskAdjustedTarget.vsPrice");
+  if (valuation.invertedPerShare == null || !(valuation.invertedPerShare < valuation.priceUsd)) return;
+  addFact(out, "inv_dcf", shownMoney(language, valuation.invertedPerShare), "section10.invertedDcf");
   if (valuation.invertedVsPtPct == null) return;
   addFact(out, "inv_gap", percentWords(language, valuation.invertedVsPtPct), "section10.invertedDcf.vsAnalystPt");
-  if (!valuation.wideDivergence) return;
+  if (!valuation.gapNegative) return;
   addFact(
     out,
     "inv_note",
@@ -490,6 +556,39 @@ function addValuationFacts(out: SpeechFact[], measures: PodcastMeasures | undefi
       : "The market prices in very strong growth",
     "section10.divergenceNote",
   );
+}
+
+function valuationCodeLines(measures: PodcastMeasures | undefined, language: PodcastLanguage): string[] {
+  const valuation = measures?.valuation;
+  if (!valuation) return [];
+  const target = shownMoney(language, valuation.target);
+  const pt = shownMoney(language, valuation.analystPt);
+  const up = percentWords(language, Math.abs(valuation.upsideVsPricePct));
+  const ptVs = percentWords(language, Math.abs(valuation.analystVsPricePct));
+  if (!target || !pt || !up || !ptVs) return [];
+  const de = language === "de";
+  const targetBelow = valuation.upsideVsPricePct < 0;
+  const ptBelow = valuation.analystVsPricePct < 0;
+  const lines = [
+    de
+      ? `Der risikoadjustierte Zielkurs ist der wahrscheinlichste Wert und liegt bei ${target}, das sind ${up} ${targetBelow ? "unter" : "über"} dem aktuellen Kurs.`
+      : `The risk-adjusted target is the most likely value and stands at ${target}, which is ${up} ${targetBelow ? "below" : "above"} the current price.`,
+    de
+      ? `Der Analysten-Zielkurs im Median liegt bei ${pt}, das sind ${ptVs} ${ptBelow ? "unter" : "über"} dem aktuellen Kurs.`
+      : `The median analyst target stands at ${pt}, which is ${ptVs} ${ptBelow ? "below" : "above"} the current price.`,
+  ];
+  if (valuation.invertedPerShare != null && valuation.invertedPerShare < valuation.priceUsd) {
+    const anchor = shownMoney(language, valuation.invertedPerShare);
+    if (anchor) {
+      lines.push(de
+        ? `Der konservative invertierte DCF liegt bei ${anchor} und bleibt der Abwärtsanker.`
+        : `The conservative inverted DCF stands at ${anchor} and stays the downside anchor.`);
+    }
+  }
+  if (valuation.gapNegative) {
+    lines.push(de ? "Der Markt preist sehr starkes Wachstum ein." : "The market prices in very strong growth.");
+  }
+  return lines;
 }
 
 function listSpoken(language: PodcastLanguage, items: string[]): string {
@@ -536,15 +635,13 @@ function addRegionFacts(out: SpeechFact[], measures: PodcastMeasures | undefined
 function addChinaFact(out: SpeechFact[], measures: PodcastMeasures | undefined, language: PodcastLanguage): void {
   const china = measures?.chinaGeo;
   if (!china) return;
-  const fromCatalyst = /deepDive/.test(china.source);
-  addFact(
-    out,
-    "china_geo",
-    language === "de"
-      ? `Das Geopolitik- und China-Exposure-Risiko aus ${fromCatalyst ? "den Katalysatoren" : "dem Makro-Block"} bleibt der genannte Gegenwind`
-      : `The geopolitics and China exposure risk from the ${fromCatalyst ? "catalysts" : "macro block"} stays the verified headwind`,
-    china.source,
-  );
+  const de = language === "de";
+  const spoken = china.kind === "china"
+    ? (de ? "Das China-Exposure-Risiko bleibt der genannte Gegenwind" : "The China exposure risk stays the verified headwind")
+    : china.kind === "taiwan"
+      ? (de ? "Das Taiwan-Risiko bleibt der genannte Gegenwind" : "The Taiwan risk stays the verified headwind")
+      : (de ? "Das Geopolitik-Risiko bleibt der genannte Gegenwind" : "The geopolitics risk stays the verified headwind");
+  addFact(out, "china_geo", spoken, china.source);
 }
 
 function logicFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact | null {
@@ -604,7 +701,9 @@ function looksGermanTitle(title: string): boolean {
 }
 
 function thesisFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact | null {
-  const text = facts.thesisText?.trim() ?? "";
+  const english = facts.measures?.thesisEn?.trim() ?? "";
+  const german = facts.thesisText?.trim() ?? "";
+  const text = language === "en" && english ? english : german;
   if (!text || /\d/.test(text)) return null;
   const spoken = /[.!?]$/.test(text) ? text : `${text}.`;
   const words = spoken.split(/\s+/).filter(Boolean);
@@ -612,16 +711,16 @@ function thesisFact(facts: PodcastFacts, language: PodcastLanguage): SpeechFact 
   if (!verbsOk(spoken, language)) return null;
   if (language === "de" && !DE_MARKER.test(spoken)) return null;
   if (language === "en" && DE_LEAK.test(spoken)) return null;
-  return { id: "thesis", spoken, source: "analysis.growthThesis" };
+  return { id: "thesis", spoken, source: language === "en" && english ? "analysis.growthThesisEn" : "analysis.growthThesis" };
 }
 
 const CHAPTER_FACT_IDS: Record<string, string[]> = {
   einstieg: ["company", "price", "as_of"],
   zusammenfassung: ["company", "ampel"],
   umsatz: ["fy_yoy", "gj_year", "top_segment", "top_segment_share"],
-  dcf: ["dcf_fair", "entry", "wacc", "g_star"],
+  dcf: ["entry"],
   s17: ["pair_a", "pair_b", "pair_c", "china_geo"],
-  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_pt", "ra_damage", "ra_target", "ra_upside", "inv_dcf", "inv_gap", "inv_note"],
+  inversion: ["entry", "risk_a", "risk_b", "risk_c", "ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf", "inv_note"],
   these: ["thesis", "logic", "regions", "asia"],
   earnings: ["call_quarter", "call_date"],
   news: ["news_age"],
@@ -1466,7 +1565,7 @@ const SLOT_UNIT = /\[\[(price|dcf_fair|entry|fy_yoy|wacc|g_star|top_segment_shar
 const ARTICLE_SLOT = /\b(ein|eine|einem|einen|one|a|an)\s+\[\[(fy_yoy|wacc|g_star|top_segment_share|fcf_margin|pair_[abc])\]\]/i;
 const DOUBLED_UNIT = /\b(Dollar|Prozent|Euro|dollars|percent)\s+\1\b/i;
 const DATE_ARTICLE = /\b(?:Der|Die|Das|Den|The)\s+\[\[(?:as_of|call_date)\]\]/;
-const LOCKED_FACT = /^(?:ra_|inv_|dcf_fair$|china_geo$|regions$|asia$|logic$)/;
+const LOCKED_FACT = /^(?:ra_|inv_|china_geo$|regions$|asia$|logic$)/;
 
 function foreignChapterToken(chapterId: string, raw: string, sheet: SpeechSheet): string | null {
   const allowed = new Set(CHAPTER_FACT_IDS[chapterId] ?? []);
@@ -1493,7 +1592,7 @@ const ANCHOR_FACT = /^(?:ra_|inv_|china_geo$|logic$|regions$|asia$)/;
 
 function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): string | null {
   const sequences: Record<string, string[]> = {
-    inversion: ["ra_pt", "ra_damage", "ra_target", "ra_upside", "inv_dcf", "inv_gap", "inv_note"],
+    inversion: ["ra_target", "ra_upside", "ra_pt", "ra_pt_vs", "inv_dcf"],
     s17: ["china_geo"],
     these: ["logic", "regions", "asia"],
   };
@@ -1508,6 +1607,54 @@ function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): st
     if (at < last) return id;
     last = at;
   }
+  return null;
+}
+
+function shownFor(sheet: SpeechSheet, value: number): string | null {
+  return sheet.language === "de" ? speakPriceShown(value) : enMoneyShown(value);
+}
+
+function percentFor(sheet: SpeechSheet, value: number): string | null {
+  const abs = Math.abs(value);
+  return sheet.language === "de" ? speakPercent(abs) : enPercent(abs);
+}
+
+function valuationPercentMismatch(chapterId: string, sheet: SpeechSheet): string | null {
+  if (chapterId !== "inversion" || !sheet.valuationCheck) return null;
+  const check = sheet.valuationCheck;
+  const lines = sheet.codeLines.filter(line => line.chapterId === "inversion").map(line => line.spoken).join(" ");
+  if (!lines) return "upside";
+  const target = shownFor(sheet, check.target);
+  const pt = shownFor(sheet, check.analystPt);
+  const up = percentFor(sheet, check.upsidePct);
+  const ptVs = percentFor(sheet, check.analystVsPct);
+  if (!target || !pt || !up || !ptVs) return "upside";
+  if (!lines.includes(target) || !lines.includes(up)) return "upside";
+  if (!lines.includes(pt) || !lines.includes(ptVs)) return "pt";
+  if (lines.indexOf(target) > lines.indexOf(pt)) return "upside";
+  const below = check.upsidePct < 0;
+  const ptBelow = check.analystVsPct < 0;
+  if (sheet.language === "de") {
+    if (below && !lines.includes("unter dem aktuellen Kurs")) return "upside";
+    if (!below && !lines.includes("über dem aktuellen Kurs")) return "upside";
+    if (ptBelow && !lines.includes("unter dem aktuellen Kurs")) return "pt";
+    if (!ptBelow && !lines.includes("über dem aktuellen Kurs")) return "pt";
+  } else {
+    if (below && !/\bbelow the current price\b/.test(lines)) return "upside";
+    if (!below && !/\babove the current price\b/.test(lines)) return "upside";
+    if (ptBelow && !/\bbelow the current price\b/.test(lines)) return "pt";
+    if (!ptBelow && !/\babove the current price\b/.test(lines)) return "pt";
+  }
+  const downside = check.anchor != null && check.anchor < check.price;
+  const marked = sheet.language === "de" ? lines.includes("Abwärtsanker") : /\bdownside anchor\b/.test(lines);
+  if (downside !== marked) return "anchor";
+  if (downside && check.anchor != null) {
+    const anchorWords = shownFor(sheet, check.anchor);
+    if (!anchorWords || !lines.includes(anchorWords)) return "anchor";
+  }
+  const growth = sheet.language === "de" ? "sehr starkes Wachstum" : "very strong growth";
+  const saysGrowth = lines.includes(growth);
+  if ((check.gapPct != null && check.gapPct < 0) !== saysGrowth) return "gap";
   return null;
 }
 
@@ -1554,6 +1701,8 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   if (order) note("order", order);
   const absentAnchor = missingAnchor(chapterId, spoken, sheet);
   if (absentAnchor) note("missing_anchor", absentAnchor);
+  const percent = valuationPercentMismatch(chapterId, sheet);
+  if (percent) note("number", percent);
   const prep = spoken.match(DOUBLED_PREP);
   if (prep?.[0]) note("prep", prep[0].toLowerCase());
   const company = spoken ? companyLexiconHit(spoken, sheet) : null;
@@ -1610,6 +1759,7 @@ function newsAgeSentenceEn(age: string): string {
 
 function hostedName(spoken: string, de: boolean): string {
   if (/^(der|die|das|ein|eine|the|a|an|another)\b/i.test(spoken)) return spoken;
+  if (/\bist Katalysator\b/i.test(spoken) || /\bis a catalyst\b/i.test(spoken)) return spoken;
   if (/\b(Katalysator|catalyst)\b/i.test(spoken)) return spoken;
   return de ? `der Katalysator ${spoken}` : `the catalyst ${spoken}`;
 }
@@ -1649,42 +1799,17 @@ export function fallbackParagraph(chapterId: string, sheet: SpeechSheet): string
         : `${named ? `The largest segment ${segment}` : "The largest segment"} accounts for ${share}`);
     }
   } else if (chapterId === "dcf") {
-    const fair = take("dcf_fair");
     const entry = take("entry");
-    if (fair) parts.push(de ? `Der faire Wert liegt bei ${fair} und stammt aus der belegten Bewertung` : `The fair value stands at ${fair} and comes from the verified valuation`);
-    if (entry) parts.push(de ? `Der rechnerische Einstieg liegt bei ${entry}` : `The calculated entry stands at ${entry}`);
+    if (entry) parts.push(de ? `Der rechnerische Einstieg liegt bei ${entry} und bleibt die vorsichtige Gegenseite der Aktie` : `The calculated entry stands at ${entry} and stays the cautious side of the stock`);
   } else if (chapterId === "s17") {
     const first = take("pair_a");
     const second = take("pair_b");
-    if (first) parts.push(de ? `An der Spitze steht ${hostedName(first, true)}` : `At the top stands ${hostedName(first, false)}`);
-    if (second) parts.push(de ? `Danach folgt ${hostedName(second, true)}` : `After that comes ${hostedName(second, false)}`);
+    const combined = (line: string) => /\bist Katalysator\b/i.test(line) || /\bis a catalyst\b/i.test(line);
+    if (first) parts.push(combined(first) ? first : (de ? `An der Spitze steht ${hostedName(first, true)}` : `At the top stands ${hostedName(first, false)}`));
+    if (second) parts.push(combined(second) ? second : (de ? `Danach folgt ${hostedName(second, true)}` : `After that comes ${hostedName(second, false)}`));
     const china = take("china_geo");
     if (china) parts.push(china);
   } else if (chapterId === "inversion") {
-    const pt = take("ra_pt");
-    const damage = take("ra_damage");
-    const target = take("ra_target");
-    const upside = take("ra_upside");
-    if (pt && damage && target && upside) {
-      parts.push(de
-        ? `Der risikoadjustierte Zielkurs setzt den Analysten-Zielkurs von ${pt} nach dem erwarteten Schaden von ${damage} an und liegt bei ${target}, das sind ${upside} gegen den Kurs`
-        : `The risk-adjusted target applies the analyst target of ${pt} after expected damage of ${damage} and stands at ${target}, which is ${upside} against the price`);
-      const below = /^(?:minus|negative)\b/i.test(upside);
-      const flat = /^(?:null|zero)\b/i.test(upside);
-      parts.push(de
-        ? (below ? "Der Zielkurs liegt damit unter dem Kurs" : flat ? "Der Zielkurs liegt damit auf dem Kurs" : "Die Aktie ist damit fundamental unterbewertet")
-        : (below ? "The target stands below the price" : flat ? "The target stands at the price" : "The stock is fundamentally undervalued"));
-    }
-    const inverted = take("inv_dcf");
-    const gap = take("inv_gap");
-    const note = take("inv_note");
-    if (inverted) {
-      parts.push(de
-        ? `Der konservative invertierte Bewertungsanker liegt bei ${inverted} und bleibt der Abwärtsanker, nicht der faire Wert`
-        : `The conservative inverted anchor stands at ${inverted} and stays the downside anchor, not the fair value`);
-      if (gap) parts.push(de ? `Der Abstand zum Analysten-Zielkurs liegt bei ${gap}` : `The gap versus the analyst target stands at ${gap}`);
-      if (note) parts.push(note);
-    }
     const risks = ["risk_a", "risk_b", "risk_c"].map(take).filter((name): name is string => !!name);
     const entry = take("entry");
     const placeholder = de ? /^das genannte Risiko$|^ein weiteres Risiko$|^ein drittes Risiko$/ : /^a (?:second |third )?verified risk$/;
@@ -1716,10 +1841,11 @@ export function fallbackParagraph(chapterId: string, sheet: SpeechSheet): string
 
 function appendCodeLines(text: string, sheet: SpeechSheet, chapterId: string): string {
   let out = text.trim();
-  for (const line of sheet.codeLines) {
-    if (line.chapterId !== chapterId || out.includes(line.spoken)) continue;
-    out = `${out} ${line.spoken}`.trim();
+  const lines = sheet.codeLines.filter(line => line.chapterId === chapterId && !out.includes(line.spoken));
+  if (chapterId === "inversion") {
+    return `${lines.map(line => line.spoken).join(" ")} ${out}`.replace(/\s+/g, " ").trim();
   }
+  for (const line of lines) out = `${out} ${line.spoken}`.trim();
   return out.replace(/\s+/g, " ").trim();
 }
 
@@ -1772,6 +1898,14 @@ export function titleTranslationOk(raw: string, translated: string, language: Po
 export function applyTitleMap(sheet: SpeechSheet, rows: Array<{ raw: string; text: string }>): void {
   for (const pending of sheet.pendingTitles) {
     const row = rows.find(item => item.raw === pending.raw);
+    if (pending.factId === "thesis_en" && row) {
+      const spoken = /[.!?]$/.test(row.text.trim()) ? row.text.trim() : `${row.text.trim()}.`;
+      if (/\d/.test(spoken) || DE_LEAK.test(spoken) || !verbsOk(spoken, "en")) continue;
+      const existing = sheet.codeLines.find(line => line.chapterId === "these" && line.spoken.startsWith(pending.prefix));
+      if (existing) existing.spoken = spoken;
+      else sheet.codeLines.push({ chapterId: "these", spoken });
+      continue;
+    }
     if (!row || !titleTranslationOk(pending.raw, row.text, sheet.language)) continue;
     const fact = sheet.facts.find(item => item.id === pending.factId);
     if (!fact || !fact.spoken.startsWith(pending.prefix)) continue;
@@ -1801,7 +1935,8 @@ export function fluentPrompt(
 ): { prompt: string; systemPrompt: string } {
   const chapters = chaptersForSource(source).filter(def => def.id !== "schluss" && factsForChapter(sheet, def.id).length > 0);
   const wanted = redo?.length ? chapters.filter(def => redo.some(row => row.id === def.id)) : chapters;
-  const lines = sheet.facts.map(fact => {
+  const silent = new Set(["dcf_fair", "wacc", "g_star"]);
+  const lines = sheet.facts.filter(fact => !silent.has(fact.id)).map(fact => {
     const label = (sheet.language === "en" ? HUMAN_EN : HUMAN_DE)[fact.id] ?? "Angabe";
     return `[[${fact.id}]] = ${fact.spoken} (${label})`;
   });

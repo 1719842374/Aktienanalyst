@@ -6,12 +6,14 @@
  */
 import assert from "node:assert/strict";
 import { buildPodcastFacts } from "../shared/podcast-facts";
-import { speakPercent, speakPriceUsd } from "../shared/podcast-speak";
+import { speakPercent, speakPriceShown, speakPriceUsd } from "../shared/podcast-speak";
 import { invertedDcf } from "../shared/valuation-signal";
 import {
+  applyTitleMap,
   buildSpeechSheet,
   chaptersFromDrafts,
   fallbackParagraph,
+  judgeHoldoutName,
   verifyChapter,
 } from "../shared/podcast-fluent";
 import { chaptersForSource } from "../shared/podcast-script";
@@ -66,7 +68,7 @@ function nvdaAnalysis(extra: Record<string, unknown> = {}): Record<string, unkno
       { name: COLLISION, category: "Gradual", ew: 25, impact: 40, expectedDamage: 10 },
     ],
     catalysts: [
-      { name: COLLISION, pos: 48, nettoUpside: 6, generic: false },
+      { name: COLLISION, pos: 48, nettoUpside: 14, generic: false },
       {
         name: "Blackwell-Ausbau",
         pos: 55,
@@ -135,25 +137,26 @@ function main(): void {
   assert.equal(valuation.totalDamagePct, 22);
   assert.equal(valuation.target, 235 * (1 - 22 / 100));
   assert.equal(valuation.invertedPerShare, expectedInv.perShare);
-  assert.equal(valuation.wideDivergence, true);
+  assert.equal(valuation.gapNegative, true);
   assert.equal(valuation.upsideVsPricePct >= 0, true);
+  assert.equal(valuation.invertedPerShare != null && valuation.invertedPerShare < valuation.priceUsd, true);
 
   const inversion = fallbackParagraph("inversion", sheet);
-  const targetSpoken = sheet.facts.find(fact => fact.id === "ra_target")?.spoken ?? "";
   const upsideSpoken = sheet.facts.find(fact => fact.id === "ra_upside")?.spoken ?? "";
   const invSpoken = sheet.facts.find(fact => fact.id === "inv_dcf")?.spoken ?? "";
-  const damageSpoken = speakPercent(22) ?? "";
-  assert.ok(targetSpoken && upsideSpoken && invSpoken);
-  assert.ok(inversion.indexOf(upsideSpoken) >= 0, inversion);
+  const shown = speakPriceShown(valuation.target) ?? "";
+  assert.ok(upsideSpoken && invSpoken && shown);
+  assert.equal(sheet.facts.find(fact => fact.id === "ra_target")?.spoken, shown);
+  assert.notEqual(shown, speakPriceUsd(valuation.target, 3));
+  assert.match(shown, /Komma drei null/);
   assert.ok(inversion.indexOf(upsideSpoken) < inversion.indexOf(invSpoken), inversion);
-  assert.ok(inversion.indexOf(targetSpoken) < inversion.indexOf(invSpoken), inversion);
-  assert.match(inversion, /unterbewertet/);
-  assert.match(inversion, /nicht der faire Wert/);
-  assert.match(inversion, /Abwärts/);
+  assert.match(inversion, /wahrscheinlichste Wert/);
+  assert.match(inversion, /über dem aktuellen Kurs/);
+  assert.equal(/unterbewertet|faire Wert/.test(inversion), false, inversion);
+  assert.match(inversion, /Abwärtsanker/);
   assert.match(inversion, /starkes Wachstum/);
-  assert.ok(inversion.includes(damageSpoken), inversion);
+  assert.equal(inversion.includes(COLLISION), false, inversion);
   assert.match(inversion, /Exportregeln/);
-  assert.ok(inversion.includes(COLLISION), inversion);
   const ew = speakPercent(40);
   const impact = speakPercent(30);
   const harm = speakPercent(12);
@@ -171,11 +174,15 @@ function main(): void {
 
   const s17 = fallbackParagraph("s17", sheet);
   assert.match(s17, /Blackwell-Ausbau/);
-  assert.equal(s17.includes(COLLISION), false, s17);
+  assert.equal(s17.split(COLLISION).length - 1, 1, s17);
+  assert.match(s17, /ist Katalysator mit einem Netto-Upside/);
+  assert.match(s17, /zugleich Top-Risiko/);
+  assert.ok(s17.includes(speakPercent(14) ?? "fehlt"), s17);
+  assert.ok(s17.includes(speakPercent(10) ?? "fehlt"), s17);
   assert.ok(s17.includes(speakPercent(55) ?? "fehlt"), s17);
   assert.ok(s17.includes(speakPercent(8) ?? "fehlt"), s17);
-  assert.match(s17, /Geopolitik/);
   assert.match(s17, /China-Exposure/);
+  assert.equal(s17.indexOf(COLLISION) < s17.indexOf("Blackwell-Ausbau"), true, s17);
   const china = sheet.facts.find(fact => fact.id === "china_geo");
   assert.ok(china);
   assert.match(china.source, /catalysts\.deepDive|macroCorrelations/);
@@ -195,27 +202,36 @@ function main(): void {
 
   const enInv = spoken("inversion", nvdaAnalysis(), "en");
   const enSheet = sheetOf(nvdaAnalysis(), "en").sheet;
-  const enTarget = enSheet.facts.find(fact => fact.id === "ra_target")?.spoken ?? "";
+  const enUpside = enSheet.facts.find(fact => fact.id === "ra_upside")?.spoken ?? "";
   const enInvAnchor = enSheet.facts.find(fact => fact.id === "inv_dcf")?.spoken ?? "";
-  assert.ok(enInv.indexOf(enTarget) >= 0 && enInv.indexOf(enTarget) < enInv.indexOf(enInvAnchor), enInv);
-  assert.match(enInv, /undervalued/);
-  assert.match(enInv, /not the fair value/);
-  assert.match(enInv, /downside/);
+  assert.ok(enInv.indexOf(enUpside) >= 0 && enInv.indexOf(enUpside) < enInv.indexOf(enInvAnchor), enInv);
+  assert.match(enInv, /most likely value/);
+  assert.match(enInv, /above the current price/);
+  assert.equal(/undervalued|fair value/.test(enInv), false, enInv);
+  assert.match(enInv, /downside anchor/);
   assert.equal(verifyChapter("inversion", enInv, enSheet).ok, true, verifyChapter("inversion", enInv, enSheet).notes.join("|"));
   const enS17 = spoken("s17", nvdaAnalysis(), "en");
   assert.match(enS17, /China exposure/i);
-  assert.match(enS17, /geopolit/i);
-  assert.equal(enS17.includes(COLLISION), false, enS17);
+  assert.match(enS17, /is a catalyst with net upside/);
+  assert.equal(enS17.split(COLLISION).length - 1, 1, enS17);
+  assert.match(enS17, /at the same time a top risk/);
   const enThese = spoken("these", nvdaAnalysis(), "en");
   assert.match(enThese, /percent/);
   assert.match(enThese, /United States|USA/);
   assert.match(enThese, /Taiwan/);
   assert.match(enThese, /China/);
   assert.match(enThese, /Asia/);
-  assert.equal(/\b(der|die|das|Prozent)\b/.test(enThese), false, enThese);
+  assert.equal(/\b(der|die|das|Prozent|Spezialist)\b/.test(enThese), false, enThese);
+  const enThesis = sheetOf(nvdaAnalysis({
+    growthThesisEn: "NVIDIA remains the specialist for accelerators and demand carries the story of the firm.",
+  }), "en").sheet;
+  const enTheseTranslated = fallbackParagraph("these", enThesis);
+  assert.match(enTheseTranslated, /remains the specialist/);
+  assert.equal(/Spezialist/.test(enTheseTranslated), false, enTheseTranslated);
+  applyTitleMap(enSheet, [{ raw: thesis, text: "NVIDIA remains the specialist for accelerators and demand carries the verified story" }]);
+  assert.match(enSheet.codeLines.filter(line => line.chapterId === "these").map(line => line.spoken).join(" "), /remains the specialist/);
 
-  const priceSpoken = speakPriceUsd(valuation.target, facts.measures?.sig ?? 3);
-  assert.ok(priceSpoken && targetSpoken === priceSpoken, `${targetSpoken} vs ${priceSpoken}`);
+  assert.equal(sheet.facts.find(fact => fact.id === "ra_target")?.spoken, speakPriceShown(valuation.target));
 
   const incomplete = spoken("these", nvdaAnalysis({
     geoSegments: [
@@ -276,6 +292,114 @@ function main(): void {
   assert.ok(kiThese);
   assert.match(kiThese.spoken, /Umsatzregionen/);
   assert.match(kiThese.spoken, /Spezialist/);
+
+  const above = spoken("inversion", nvdaAnalysis({
+    currentPrice: 10,
+    analystPT: { median: 20 },
+    sharesOutstanding: 1_000_000,
+  }), "de");
+  assert.equal(/Abwärts|faire Wert/.test(above), false, above);
+
+  const taiwan = spoken("s17", nvdaAnalysis({
+    catalysts: [
+      { name: "Blackwell-Ausbau", pos: 55, nettoUpside: 8, generic: false, deepDive: { risiken: "Die Taiwan-Fertigung bleibt der Gegenwind für die Lieferkette." } },
+    ],
+    macroCorrelations: undefined,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 40, impact: 30, expectedDamage: 22 }],
+  }), "de");
+  assert.match(taiwan, /Taiwan-Risiko/);
+  assert.equal(/China/.test(taiwan), false, taiwan);
+
+  const adrFacts = buildPodcastFacts(pack({
+    ...nvdaAnalysis(),
+    ticker: "SAP",
+    currency: "USD",
+    currentPrice: 100,
+    analystPT: { median: 200 },
+    _podcastInternals: { fxRateToUsd: 1.25, reportedCurrency: "EUR" },
+  }), NOON);
+  assert.equal(adrFacts.measures?.valuation?.analystPt, 200);
+  assert.equal(adrFacts.measures?.valuation?.priceUsd, 100);
+  assert.equal(adrFacts.measures?.valuation?.invertedPerShare, expectedInv.perShare * 1.25);
+
+  const sameFx = buildPodcastFacts(pack({
+    ...nvdaAnalysis(),
+    ticker: "BMW.DE",
+    currency: "EUR",
+    currentPrice: 50,
+    analystPT: { median: 100 },
+    _podcastInternals: { fxRateToUsd: 2, reportedCurrency: "EUR" },
+  }), NOON);
+  assert.equal(sameFx.measures?.valuation?.analystPt, 200);
+  assert.equal(sameFx.measures?.valuation?.invertedPerShare, expectedInv.perShare * 2);
+
+  const tickers = [
+    { id: "NVDA", analysis: nvdaAnalysis() },
+    { id: "AAPL", analysis: nvdaAnalysis({ ticker: "AAPL", geoSegments: [] }) },
+    { id: "MSFT", analysis: nvdaAnalysis({ ticker: "MSFT", analystPT: undefined, risks: [{ name: "Preis" }], sectorProfile: undefined }) },
+    { id: "SAP", analysis: { ...nvdaAnalysis(), ticker: "SAP", currency: "USD", _podcastInternals: { fxRateToUsd: 1.25, reportedCurrency: "EUR" } } },
+    { id: "TSM", analysis: nvdaAnalysis({ ticker: "TSM", geoSegments: [{ name: "Taiwan", percentage: 100, source: "fmp" }] }) },
+  ];
+  assert.equal(tickers.length, 5);
+  for (const row of tickers) {
+    const built = sheetOf(row.analysis, "de");
+    assert.equal(verifyChapter("inversion", fallbackParagraph("inversion", built.sheet) || "Die Gegenseite begrenzt die Chance der Firma im neuen Jahr und der Markt bleibt offen.", built.sheet).ok || !built.facts.measures?.valuation, true, row.id);
+    if (row.id === "AAPL") assert.equal(built.facts.measures?.regions?.length ?? 0, 0);
+    if (row.id === "MSFT") assert.equal(built.facts.measures?.valuation, null);
+  }
+
+  const kiOrder = chaptersForSource("ki").map(chapter => chapter.id);
+  assert.ok(kiOrder.indexOf("s17") < kiOrder.indexOf("inversion"), kiOrder.join(","));
+
+  const hold = { company: "NVIDIA", peers: [] as string[], segments: [] as string[], regions: [] as string[] };
+  const holdText = "Der Kurs bleibt der Maßstab für die Firma und der Markt trägt die Bewertung im neuen Jahr. Die Aktie stützt die Nachfrage.";
+  for (const id of ["s17", "inversion", "these"]) {
+    const judged = judgeHoldoutName({ pack: hold, language: "de", chapterId: id, text: holdText, column: "none" });
+    assert.equal(judged.reasons.includes("order"), false, `${id} ${judged.notes.join("|")}`);
+  }
+
+  const damage = (1 - 146.79 / 230) * 100;
+  const equity = invertedDcf({
+    fcfBase: 1_000_000_000,
+    gBase: Math.max(12, 1),
+    wacc: 10,
+    terminalG: 2.5,
+    sharesOutstanding: 1,
+    netDebt: 0,
+    sigmaGbDown: -damage / 100,
+    mode: "growth",
+    haircut: 0,
+  }).perShare;
+  const screenPrice = 151.52;
+  const screen = nvdaAnalysis({
+    currentPrice: screenPrice,
+    analystPT: { median: 230 },
+    dcfConservative: 32.5,
+    dcfFairValue: 35,
+    waccPct: 9,
+    impliedGStar: 4,
+    sharesOutstanding: equity / 77.24,
+    risks: [{ name: "Exportregeln", category: "Binary", ew: 40, impact: 30, expectedDamage: damage }],
+    catalysts: [{ name: "Blackwell-Ausbau", pos: 55, nettoUpside: 8, generic: false }],
+  });
+  const screenSheet = sheetOf(screen, "de");
+  const screenVal = screenSheet.facts.measures?.valuation;
+  assert.ok(screenVal);
+  assert.equal(Math.round(screenVal.target * 100) / 100, 146.79);
+  assert.equal(Math.round(screenVal.analystPt * 100) / 100, 230);
+  assert.equal(Math.round((screenVal.invertedPerShare ?? 0) * 100) / 100, 77.24);
+  assert.equal(Math.round(screenVal.upsideVsPricePct * 10) / 10, -3.1);
+  assert.equal(Math.round(screenVal.analystVsPricePct * 10) / 10, 51.8);
+  const screenSpoken = fallbackParagraph("inversion", screenSheet.sheet) + fallbackParagraph("dcf", screenSheet.sheet);
+  assert.ok(screenSpoken.includes(speakPriceShown(146.79) ?? ""), screenSpoken);
+  assert.ok(screenSpoken.includes(speakPriceShown(230) ?? ""), screenSpoken);
+  assert.ok(screenSpoken.includes(speakPriceShown(77.24) ?? ""), screenSpoken);
+  assert.ok(screenSpoken.includes(speakPercent(3.1) ?? ""), screenSpoken);
+  assert.ok(screenSpoken.includes(speakPercent(51.8) ?? ""), screenSpoken);
+  assert.match(screenSpoken, /Abwärtsanker/);
+  assert.equal(/zweiunddreißig|fünfunddreißig|faire Wert|Kapitalkosten/.test(screenSpoken), false, screenSpoken);
+  const screenVerdict = verifyChapter("inversion", fallbackParagraph("inversion", screenSheet.sheet), screenSheet.sheet);
+  assert.equal(screenVerdict.ok, true, screenVerdict.notes.join("|"));
 
   console.log("ok ki podcast s10 s17 s3");
 }

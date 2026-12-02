@@ -152,6 +152,18 @@ export function speakPriceUsd(n: number, sig = 3): string | null {
   return withUnit(spoken, "Dollar");
 }
 
+/** Zwei Nachkommastellen, wie die Anzeige des Zielkurses. Keine Signifikanzrundung auf die ganze Zahl. */
+export function speakPriceShown(n: number): string | null {
+  if (!Number.isFinite(n)) return null;
+  const neg = n < 0;
+  const rounded = Math.round(Math.abs(n) * 100) / 100;
+  const int = Math.trunc(rounded);
+  const cents = Math.round((rounded - int) * 100);
+  const head = speakUnsigned(int);
+  const body = `${head} Komma ${ONES[Math.floor(cents / 10)]} ${ONES[cents % 10]}`;
+  return withUnit(neg ? `minus ${body}` : body, "Dollar");
+}
+
 function ordinalInCase(ordinal: string, gramCase: "nom" | "dat"): string {
   if (gramCase === "nom") return ordinal;
   return ordinal.replace(/er$/, "en");
