@@ -1,0 +1,31 @@
+name: BTC hysteresis comparison
+
+# Ruft die Synthese-Fixtures in script/btc-hysteresis-k-comparison.py auf.
+# Der Lauf lädt danach das Binance-Archiv. Keine Keys.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "script/btc-hysteresis-k-comparison.py"
+      - ".github/workflows/btc-hysteresis-k-comparison.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "script/btc-hysteresis-k-comparison.py"
+      - ".github/workflows/btc-hysteresis-k-comparison.yml"
+  workflow_dispatch: {}
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run comparison script
+        run: python3 script/btc-hysteresis-k-comparison.py > /tmp/btc-hysteresis.txt
+
+      - name: Require FIXTURES ok
+        run: grep -q "FIXTURES ok" /tmp/btc-hysteresis.txt

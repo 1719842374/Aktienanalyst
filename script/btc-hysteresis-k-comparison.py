@@ -444,6 +444,12 @@ def ampel_color(offset: int | None, side: str) -> str:
     raise AssertionError(side)
 
 
+def display_value(value: float | None) -> str:
+    if value is None:
+        return "kein Wert"
+    return f"{value:.6f}"
+
+
 def n_h_field(count: int) -> str | None:
     if count < 8:
         return f"n_H = {count} < 8, keine Schätzung"
@@ -510,6 +516,17 @@ def run_fixtures() -> None:
     assert move_label(0.2, 0.1) == "echte Bewegung verpasst"
     assert move_label(-0.2, 0.1) == "Fehlsignal korrekt geschluckt"
     assert move_label(0.05, 0.1) == "unter der Schwelle"
+    diverge_close = [100.0, 110.0]
+    diverge_fast = [100.0, 120.0]
+    diverge_slow = [90.0, 100.0]
+    above = [1.0, 0.5]
+    above_band = [0.0, 0.2]
+    assert four_hit(diverge_close, diverge_fast, diverge_slow, above, above_band, 1, "golden", "signal")
+    assert not four_hit(diverge_close, diverge_fast, diverge_slow, above, above_band, 1, "golden", "rising")
+    rising = [0.1, 0.5]
+    rising_band = [0.0, 0.8]
+    assert not four_hit(diverge_close, diverge_fast, diverge_slow, rising, rising_band, 1, "golden", "signal")
+    assert four_hit(diverge_close, diverge_fast, diverge_slow, rising, rising_band, 1, "golden", "rising")
     path = [100.0 * math.exp(0.001 * i) for i in range(400)]
     before_shock = sigma_norm(path, 300, 30)
     shocked = path[:]
@@ -518,6 +535,8 @@ def run_fixtures() -> None:
     shocked[299] = shocked[299] * 3
     assert sigma_norm(shocked, 300, 30) != before_shock
     assert sigma_norm(path, 10, 30) is None
+    assert sigma_at([0.02] * 260, 250) is None
+    assert display_value(None) == "kein Wert"
     print("FIXTURES ok")
 
 
@@ -562,19 +581,50 @@ def sma_series(closes: list[float], period: int) -> list[float | None]:
     return result
 
 
-def four_hit(closes: list[float], ma50: list[float | None], ma200: list[float | None], macd: list[float | None], signal: list[float | None], index: int, side: str) -> bool:
+def four_flags(
+    closes: list[float],
+    ma50: list[float | None],
+    ma200: list[float | None],
+    macd: list[float | None],
+    signal: list[float | None],
+    index: int,
+    side: str,
+    variant: str = "signal",
+) -> tuple[bool, bool, bool, bool]:
     price = closes[index]
     slow = ma200[index]
     fast = ma50[index]
     line = macd[index]
     band = signal[index]
-    if slow is None or fast is None or line is None or band is None:
-        return False
-    if side == "golden":
-        return price > slow and fast > slow and line > 0 and line > band
-    if side == "death":
-        return price < slow and fast < slow and line < 0 and line < band
-    raise AssertionError(side)
+    bull = side == "golden"
+    if side not in ("golden", "death"):
+        raise AssertionError(side)
+    if variant == "signal":
+        fourth = line is not None and band is not None and (line > band if bull else line < band)
+    elif variant == "rising":
+        prev = macd[index - 1] if index > 0 else None
+        fourth = line is not None and prev is not None and (line > prev if bull else line < prev)
+    else:
+        raise AssertionError(variant)
+    return (
+        slow is not None and (price > slow if bull else price < slow),
+        slow is not None and fast is not None and (fast > slow if bull else fast < slow),
+        line is not None and (line > 0 if bull else line < 0),
+        fourth,
+    )
+
+
+def four_hit(
+    closes: list[float],
+    ma50: list[float | None],
+    ma200: list[float | None],
+    macd: list[float | None],
+    signal: list[float | None],
+    index: int,
+    side: str,
+    variant: str = "signal",
+) -> bool:
+    return all(four_flags(closes, ma50, ma200, macd, signal, index, side, variant))
 
 
 def wilson(hits: int, total: int) -> tuple[float, float] | None:
@@ -586,6 +636,25 @@ def wilson(hits: int, total: int) -> tuple[float, float] | None:
     center = (share + z * z / (2 * total)) / den
     margin = z * math.sqrt(share * (1 - share) / total + z * z / (4 * total * total)) / den
     return center - margin, center + margin
+
+
+def assert_pinned_crosses(raw: list[dict]) -> None:
+    expected = {
+        "2020-02-18": ("golden", 36),
+        "2023-09-12": ("death", 48),
+        "2025-04-07": ("death", 45),
+    }
+    seen: set[str] = set()
+    for position, cross in enumerate(raw):
+        if cross["date"] not in expected:
+            continue
+        side, gap = expected[cross["date"]]
+        assert cross["type"] == side
+        assert position + 1 < len(raw)
+        assert raw[position + 1]["index"] - cross["index"] == gap
+        seen.add(cross["date"])
+    assert seen == set(expected)
+    print("PINNED ok")
 
 
 def report_ampel(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
@@ -725,6 +794,23 @@ def report_ampel(dates: list[str], closes: list[float], spreads: list[float | No
                     )
         print(" | ".join(bits))
     report_unconfirmed(closes, rows)
+    report_wait_and_criteria(closes, rows, ma50, ma200, macd, signal)
+    report_variants(closes, raw, ma50, ma200, macd, signal)
+    assert_pinned_crosses(raw)
+    print("== signal by cross")
+    for row in rows:
+        cross = row["cross"]
+        bits = [cross["date"], cross["type"], f"gap={row['gap']}"]
+        for label, index in (("raw", cross["index"]), ("conf", row["k0"]["detected"])):
+            for horizon in (30, 90):
+                path = None if index is None else signal_path(closes, index, cross["type"], horizon)
+                if path is None:
+                    bits.append(f"{label}{horizon}=na")
+                else:
+                    bits.append(
+                        f"{label}{horizon} s={path['ret']:.4f} mae={path['mae']:.4f} mfe={path['mfe']:.4f}"
+                    )
+        print(" | ".join(bits))
 
 
 def report_unconfirmed(closes: list[float], rows: list[dict]) -> None:
@@ -773,6 +859,179 @@ def report_unconfirmed(closes: list[float], rows: list[dict]) -> None:
     print(f"== confirmed n={len(confirmed)} from raw bar")
     for key, values in bags.items():
         print(f"  {key} {quartiles(values)}")
+
+
+def report_wait_and_criteria(
+    closes: list[float],
+    rows: list[dict],
+    ma50: list[float | None],
+    ma200: list[float | None],
+    macd: list[float | None],
+    signal: list[float | None],
+) -> None:
+    def fmt(value: float | None) -> str:
+        return "na" if value is None else f"{value:.4f}"
+
+    def quartiles(values: list[float], digits: str = ".4f") -> str:
+        if not values:
+            return "n=0"
+        return (
+            f"n={len(values)} med={format(median(values), digits)} "
+            f"p25={format(percentile_ceil(values, 0.25) or 0, digits)} "
+            f"p75={format(percentile_ceil(values, 0.75) or 0, digits)} max={format(max(values), digits)}"
+        )
+
+    print("== wait cost confirmed")
+    waits: list[float] = []
+    shares: list[float] = []
+    for row in rows:
+        if row["hit"] is None:
+            continue
+        cross = row["cross"]
+        offset = int(row["hit"])
+        if offset == 0:
+            missed = 0.0
+        else:
+            path = signal_path(closes, cross["index"], cross["type"], offset)
+            missed = 0.0 if path is None else path["ret"]
+        path90 = signal_path(closes, cross["index"], cross["type"], 90)
+        sig90 = None if path90 is None else path90["ret"]
+        share = None if sig90 is None or sig90 == 0 else missed / sig90
+        waits.append(missed)
+        if share is not None:
+            shares.append(share)
+        print(
+            f" {cross['date']} {cross['type']} off={offset} bar={cross['index'] + offset} "
+            f"missed={missed:.4f} sig90={fmt(sig90)} share={fmt(share)}"
+        )
+    print(" wait", quartiles(waits))
+    print(" share", quartiles(shares))
+
+    print("== criteria inside 90 for unconfirmed")
+    for row in rows:
+        if row["hit"] is not None:
+            continue
+        cross = row["cross"]
+        best = -1
+        best_at = None
+        end = min(cross["index"] + CONFIRM_WINDOW_BARS, len(closes))
+        for cursor in range(cross["index"], end):
+            count = sum(four_flags(closes, ma50, ma200, macd, signal, cursor, cross["type"]))
+            if count > best:
+                best = count
+                best_at = cursor - cross["index"]
+        print(f" {cross['date']} {cross['type']} max={best} at={best_at} gap={row['gap']}")
+
+
+def scan_variant(
+    closes: list[float],
+    raw: list[dict],
+    ma50: list[float | None],
+    ma200: list[float | None],
+    macd: list[float | None],
+    signal: list[float | None],
+    variant: str,
+) -> list[dict]:
+    found = []
+    for position, cross in enumerate(raw):
+        nxt = raw[position + 1]["index"] if position + 1 < len(raw) else len(closes)
+        gap = None if position + 1 == len(raw) else nxt - cross["index"]
+        end = min(cross["index"] + CONFIRM_WINDOW_BARS, len(closes))
+        best = -1
+        best_at = None
+        hit = None
+        drops = 0
+        previous = None
+        for cursor in range(cross["index"], end):
+            count = sum(four_flags(closes, ma50, ma200, macd, signal, cursor, cross["type"], variant))
+            offset = cursor - cross["index"]
+            if count > best:
+                best = count
+                best_at = offset
+            before_counter = gap is None or offset < gap
+            if hit is None and count == 4 and before_counter:
+                hit = offset
+            if previous == 4 and count <= 3:
+                drops += 1
+            previous = count
+        found.append({"cross": cross, "gap": gap, "hit": hit, "best": best, "best_at": best_at, "drops": drops})
+    return found
+
+
+def report_variants(
+    closes: list[float],
+    raw: list[dict],
+    ma50: list[float | None],
+    ma200: list[float | None],
+    macd: list[float | None],
+    signal: list[float | None],
+) -> None:
+    def fmt(value: float | None) -> str:
+        return "na" if value is None else f"{value:.4f}"
+
+    def quartiles(values: list[float]) -> str:
+        if not values:
+            return "n=0"
+        return (
+            f"n={len(values)} med={median(values):.4f} "
+            f"p25={percentile_ceil(values, 0.25):.4f} p75={percentile_ceil(values, 0.75):.4f} "
+            f"max={max(values):.4f}"
+        )
+
+    scanned = {
+        name: scan_variant(closes, raw, ma50, ma200, macd, signal, name)
+        for name in ("signal", "rising")
+    }
+    print("\n== variants A=signal B=rising")
+    switches = []
+    for left, right in zip(scanned["signal"], scanned["rising"]):
+        cross = left["cross"]
+        changed = (left["hit"] is None) != (right["hit"] is None)
+        if changed:
+            switches.append(cross["date"])
+        print(
+            f" {cross['date']} {cross['type']} "
+            f"A={left['hit']} maxA={left['best']}@{left['best_at']} dropA={left['drops']} "
+            f"B={right['hit']} maxB={right['best']}@{right['best_at']} dropB={right['drops']} "
+            f"wechsel={'ja' if changed else 'nein'}"
+        )
+    print(" wechsel", len(switches), " ".join(switches))
+    for name, rows in scanned.items():
+        drops = [float(row["drops"]) for row in rows]
+        confirmed = [row for row in rows if row["hit"] is not None]
+        missed = [row for row in rows if row["hit"] is None]
+        false_n = sum(1 for row in confirmed if row["gap"] is not None)
+        waits = []
+        for row in confirmed:
+            offset = int(row["hit"])
+            if offset == 0:
+                waits.append(0.0)
+                continue
+            path = signal_path(closes, row["cross"]["index"], row["cross"]["type"], offset)
+            waits.append(0.0 if path is None else path["ret"])
+        n_bar0 = sum(1 for row in confirmed if row["hit"] == 0)
+        n_positive = sum(1 for value in waits if value > 0)
+        mean = sum(waits) / len(waits) if waits else float("nan")
+        print(
+            f" {name} confirmed={len(confirmed)} never={len(missed)} false={false_n} "
+            f"drops {quartiles(drops)} wait {quartiles(waits)} mean={mean:.4f} bar0={n_bar0} positive={n_positive}"
+        )
+        for row in missed:
+            cross = row["cross"]
+            sigma = prior_horizon_sigma(closes, cross["index"], 90)
+            path30 = signal_path(closes, cross["index"], cross["type"], 30)
+            path90 = signal_path(closes, cross["index"], cross["type"], 90)
+            label = move_label(None if path90 is None else path90["ret"], sigma)
+            print(
+                f"  miss {cross['date']} {cross['type']} max={row['best']}@{row['best_at']} "
+                f"sig30={fmt(None if path30 is None else path30['ret'])} "
+                f"mae30={fmt(None if path30 is None else path30['mae'])} "
+                f"mfe30={fmt(None if path30 is None else path30['mfe'])} "
+                f"sig90={fmt(None if path90 is None else path90['ret'])} "
+                f"mae90={fmt(None if path90 is None else path90['mae'])} "
+                f"mfe90={fmt(None if path90 is None else path90['mfe'])} "
+                f"sigma90={fmt(sigma)} {label}"
+            )
 
 
 def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:

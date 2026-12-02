@@ -1,6 +1,6 @@
 # Offen — BTC: Hysterese, Hebel-Formeln, First-Passage
 
-Stand: 2026-12-02. Ist-SHA `origin/main` `679d069758a7037f236b1aa678b8944f1eb50f6d` (0 Commits nach der Referenz-SHA; erneut geprüft vor dieser Korrektur).
+Stand: 2026-12-02. Ist-SHA `origin/main` `f41dab6bffeb8a7dac8290876718e30101dd81e1`. Seit `679d0697` liegen #532, #537 und #541 auf main. Die BTC-4/4-Zeilen sind davon nicht berührt.
 
 Diese Datei ist die einzige bindende Spec.
 
@@ -90,12 +90,12 @@ Die Ampel ist eine eigene Anzeige. Grün heißt 4/4 bestätigt und Golden Cross.
 
 | Status | Ampel | Festlegung |
 |---|---|---|
-| `LEVERAGE_CONFIRMED` | keine Ampelfarbe, der Filter oben gilt nur hier | fest |
-| 4/4 Golden | Grün | fest |
-| 4/4 Death | Rot | fest |
-| Fenster läuft, 4/4 noch nicht | Gelb | fest |
-| `UNAVAILABLE` | aus | fest |
-| `SUPERSEDED` | Das Freeze-Feld behält die Farbe vor dem Gegen-Cross. Die aktive Ampel folgt dem neuen Cross. | fest |
+| `LEVERAGE_CONFIRMED` | keine Ampelfarbe, der Filter oben gilt nur hier | Philip-Entscheidung offen |
+| 4/4 Golden | Grün | Philip-Entscheidung offen |
+| 4/4 Death | Rot | Philip-Entscheidung offen |
+| Fenster läuft, 4/4 noch nicht | Gelb | Philip-Entscheidung offen |
+| `UNAVAILABLE` | aus | Philip-Entscheidung offen |
+| `SUPERSEDED` | Das Freeze-Feld behält die Farbe vor dem Gegen-Cross. Die aktive Ampel folgt dem neuen Cross. | Philip-Entscheidung offen |
 | `PARTIAL`, später bestätigt | Gelb, bis 4/4 Grün oder Rot setzt | Vorschlag, offen für Philip |
 | `PARTIAL` abgebrochen | Gelb | Vorschlag, offen für Philip |
 | `false_signal` | Gelb, nicht Grau | Vorschlag, offen für Philip |
@@ -225,14 +225,14 @@ Jede Regel hat die gespiegelte Death-Fassung über `side`. Ein Test, der nur Gol
 
 Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/test-btc-chart-signals.ts`. Kein Netz, keine festen Kurse aus 2022 oder 2026, keine 0,15 und keine 0,30 im Produktionspfad. Die Fixture-Barriere im Passage-Test ist ein Testargument.
 
-`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Ausführbar geprüft in `script/btc-hysteresis-k-comparison.py`, nur an synthetischen Fixtures: MAD = 0 ergibt `None` und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
+`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Der ausführbare Aufruf ist `.github/workflows/btc-hysteresis-k-comparison.yml`: `python3 script/btc-hysteresis-k-comparison.py`, die Ausgabe muss `FIXTURES ok` enthalten. Geprüft wird dort: MAD = 0 ergibt `None` und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
 
 `script/test-btc-hysteresis-default.ts`
 
 - `MAD_SCALE === 1.4826`, `VOL_THRESHOLD_K === 0`, `HYSTERESIS_BARS === 3`, `SIGMA_WINDOW === 250`, `SIGMA_LAG === 20`.
 - Handgerechnetes \(\sigma^{\mathrm{MAD}}\) auf einer kurzen Spread-Reihe, inklusive ausgelassener nulls.
 - Bei \(k = 0\) committet eine Dreierfolge mit Spread knapp über 0, eine Folge mit einem Rücksetzer unter 0 committet nicht.
-- Bei einem Test-\(k > 0\) liegt die Schwelle auf \(k \cdot \sigma^{\mathrm{MAD}}\). MAD = 0 ergibt null, der Tag wird übersprungen.
+- Bei einem Test-\(k > 0\) liegt die Schwelle auf \(k \cdot \sigma^{\mathrm{MAD}}\). MAD = 0 ergibt `None`. Die Anzeige dazu ist `kein Wert`. Der Tag wird übersprungen.
 - Lookahead: Ändern des Bars \(t+1\) lässt Event, Sigma und die eingefrorene Farbe an \(t\) unverändert. Der Kriterienschnappschuss am `index+10` bleibt, wenn spätere Bars sich ändern.
 - Gegen-Cross mit `detectedIndex` ≤ `index+10` ergibt `false_signal` und die Farbmarke grau.
 - Gegen-Cross mit `detectedIndex` > `index+10` ergibt `SUPERSEDED`. Die Farbmarke bleibt die Freeze-Farbe und wird nicht grau.
@@ -360,7 +360,7 @@ Die sechs von k = 1 nicht committeten Roh-Crosses sind drei Paare. Gemessener Ab
 
 PARTIAL zählt jeden Bar mit \(0 < \mathrm{streak} < 3\), also den ersten und den zweiten Gegen-Bar. Bei k = 0 sind das 36 PARTIAL, alle 36 gehören zu einer Strähne, die später committet, 0 abgebrochen, plus 19 `HYSTERESIS_CONFIRMED` und 18 `SUPERSEDED`. Die 36 sind zwei Bars je vollendeter Strähne, kein zweites Whipsaw. Bei k = 1 sind 25 PARTIAL, davon 24 später committet und 1 abgebrochen, plus 13 `HYSTERESIS_CONFIRMED` und 12 `SUPERSEDED`. Das eine abgebrochene PARTIAL ist das Hin-und-Her.
 
-Die Baseline „roh“ ist das heutige MA-Banner auf `main` `679d069`, `client/src/pages/BTCDashboard.tsx:1521–1530`: Grün oder Rot sofort am Roh-Cross, ohne Hysterese. `SUPERSEDED` ist dort der nächste Roh-Cross, derselbe Bar-Abstand und dieselbe Spalte ≤60. Rendite und adverses Extrem starten am Roh-Tag, nicht am Commit zwei Bars später. Für Golden, 30 Bars, n = 9: Mittel 0.077, Median 0.042, Treffer 0.667. Für 90 Bars, n = 8: Mittel 0.247, Median 0.205, Treffer 0.875. Für Death, 30 Bars, n = 9: Mittel 0.023, Median −0.023, Treffer 0.556.
+Die Baseline „roh“ ist das heutige MA-Banner auf `main`, `client/src/pages/BTCDashboard.tsx:1521–1530`: Grün oder Rot sofort am Roh-Cross, ohne Hysterese. Ob das so bleibt, ist eine offene Frage an Philip. `SUPERSEDED` ist dort der nächste Roh-Cross, derselbe Bar-Abstand und dieselbe Spalte ≤60. Die folgenden Renditen sind in Signalrichtung (Death mit umgekehrtem Vorzeichen der Kursrendite). Für Golden, 30 Bars, n = 9: Mittel 0.077, Median 0.042, Treffer 0.667. Für 90 Bars, n = 8: Mittel 0.247, Median 0.205, Treffer 0.875. Für Death, 30 Bars, n = 9: Mittel −0.023, Median 0.023, Treffer 0.556.
 
 Abstand = nächster Roh-Cross minus dieser Roh-Bar. Paar = dieser Abstand liegt im punktgenauen Median-Freeze aus den Abständen, die strikt vor diesem Cross bekannt sind, und erst ab 5 solchen Abständen. Vorher gilt Freeze 10, und Paar ist dort no. Innerhalb von 60 Bars ist eine eigene Spalte, kein Freeze.
 
@@ -385,18 +385,41 @@ Abstand = nächster Roh-Cross minus dieser Roh-Bar. Paar = dieser Abstand liegt 
 | 2025-11-16 | Death | 296 | no | no | SUPERSEDED | SUPERSEDED |
 | 2026-09-08 | Golden | keiner | no | no | held | held |
 
-Rendite und adverses Extrem nach dem Commit-Bar. Golden: advers = tiefster Schluss relativ zum Commit. Death: advers = höchster Schluss relativ zum Commit. Treffer: Golden mit positiver Horizont-Rendite, Death mit negativer. Fehlendes Fenster zählt nicht.
+Signalrendite, MAE und MFE. Roh ab dem Cross-Tag, Bestätigung ab dem k = 0-Commit (zwei Bars später). 90 fehlt beim letzten Cross.
 
-| k | Art | Horizont | n | Mittel | Median | Treffer |
+| Cross | Art | S30 roh | MAE30 roh | MFE30 roh | S30 Best. | MAE30 Best. | MFE30 Best. | S90 roh | MAE90 roh | MFE90 roh | S90 Best. | MAE90 Best. | MFE90 Best. |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2018-03-31 | DC | −0.335 | −0.389 | 0.047 | −0.311 | −0.363 | 0.064 | 0.105 | −0.425 | 0.155 | 0.099 | −0.398 | 0.170 |
+| 2019-04-24 | GC | 0.471 | −0.036 | 0.509 | 0.621 | −0.014 | 0.621 | 0.822 | −0.036 | 1.418 | 0.859 | −0.014 | 1.464 |
+| 2019-10-26 | DC | 0.230 | −0.033 | 0.252 | 0.184 | −0.022 | 0.250 | 0.086 | −0.033 | 0.282 | 0.064 | −0.022 | 0.280 |
+| 2020-02-18 | GC | −0.394 | −0.528 | −0.023 | −0.355 | −0.500 | 0.035 | −0.042 | −0.528 | −0.018 | −0.009 | −0.500 | 0.041 |
+| 2020-03-25 | DC | −0.124 | −0.124 | 0.119 | −0.210 | −0.210 | 0.075 | −0.441 | −0.528 | 0.119 | −0.455 | −0.604 | 0.075 |
+| 2020-05-21 | GC | 0.032 | −0.038 | 0.125 | 0.055 | −0.050 | 0.111 | 0.296 | −0.038 | 0.354 | 0.256 | −0.050 | 0.338 |
+| 2021-06-19 | DC | 0.131 | −0.012 | 0.131 | −0.017 | −0.136 | 0.058 | −0.333 | −0.484 | 0.161 | −0.495 | −0.666 | 0.058 |
+| 2021-09-15 | GC | 0.282 | −0.154 | 0.282 | 0.301 | −0.139 | 0.304 | 0.005 | −0.154 | 0.403 | 0.007 | −0.139 | 0.428 |
+| 2022-01-14 | DC | 0.023 | −0.031 | 0.186 | −0.034 | −0.034 | 0.186 | 0.072 | −0.102 | 0.186 | 0.063 | −0.101 | 0.186 |
+| 2023-02-07 | GC | −0.124 | −0.124 | 0.069 | −0.062 | −0.076 | 0.140 | 0.191 | −0.133 | 0.311 | 0.266 | −0.076 | 0.398 |
+| 2023-09-12 | DC | −0.036 | −0.083 | −0.015 | −0.012 | −0.055 | 0.011 | −0.597 | −0.709 | −0.015 | −0.616 | −0.665 | 0.011 |
+| 2023-10-30 | GC | 0.098 | 0.005 | 0.098 | 0.092 | −0.020 | 0.092 | 0.219 | 0.005 | 0.362 | 0.212 | −0.020 | 0.326 |
+| 2024-08-10 | DC | 0.064 | −0.054 | 0.114 | 0.034 | −0.082 | 0.091 | −0.256 | −0.256 | 0.114 | −0.354 | −0.354 | 0.091 |
+| 2024-10-28 | GC | 0.370 | −0.030 | 0.414 | 0.347 | −0.062 | 0.367 | 0.467 | −0.030 | 0.517 | 0.401 | −0.062 | 0.467 |
+| 2025-04-07 | DC | −0.226 | −0.226 | 0.036 | −0.246 | −0.250 | 0.036 | −0.380 | −0.411 | 0.036 | −0.318 | −0.352 | 0.036 |
+| 2025-05-22 | GC | −0.086 | −0.091 | −0.013 | −0.023 | −0.063 | 0.023 | 0.023 | −0.096 | 0.104 | 0.085 | −0.063 | 0.144 |
+| 2025-11-16 | DC | 0.068 | 0.009 | 0.101 | 0.080 | −0.005 | 0.088 | 0.259 | −0.029 | 0.333 | 0.259 | −0.043 | 0.323 |
+| 2026-09-08 | GC | 0.042 | −0.036 | 0.104 | 0.084 | −0.012 | 0.131 | | | | | | |
+
+Rendite in Signalrichtung nach dem Commit-Bar. Golden behält das Vorzeichen der Kursrendite. Death dreht es. Treffer heißt positive Signalrendite. Fehlendes Fenster zählt nicht.
+
+| k | Art | Horizont | n | Signal-Mittel | Signal-Median | Treffer |
 |---|---|---:|---:|---:|---:|---:|
 | 0 | Golden | 30 | 9 | 0.118 | 0.084 | 0.667 |
 | 0 | Golden | 90 | 8 | 0.260 | 0.234 | 0.875 |
-| 0 | Death | 30 | 9 | 0.059 | 0.017 | 0.333 |
-| 0 | Death | 90 | 9 | 0.195 | 0.318 | 0.444 |
+| 0 | Death | 30 | 9 | −0.059 | −0.017 | 0.333 |
+| 0 | Death | 90 | 9 | −0.195 | −0.318 | 0.444 |
 | 1 | Golden | 30 | 6 | 0.069 | 0.036 | 0.500 |
 | 1 | Golden | 90 | 5 | 0.155 | 0.097 | 0.800 |
-| 1 | Death | 30 | 6 | 0.186 | 0.164 | 0.167 |
-| 1 | Death | 90 | 6 | 0.021 | −0.126 | 0.667 |
+| 1 | Death | 30 | 6 | −0.186 | −0.164 | 0.167 |
+| 1 | Death | 90 | 6 | −0.021 | 0.126 | 0.667 |
 
 Feste Freezes 10, 20 und 40 sind nur eine Sensitivität, keine Empfehlung. 40 Bars wäre nachträglich an die drei bekannten Paare angepasst. Das sind etwa 9 Paare aus 17 Abständen, also Overfitting. 40 fängt in dieser Reihe nur den Abstand 36. 45 und 48 bleiben `SUPERSEDED`.
 
@@ -408,7 +431,7 @@ Feste Freezes 10, 20 und 40 sind nur eine Sensitivität, keine Empfehlung. 40 Ba
 
 Der adaptive Freeze gilt erst ab 5 früheren Abständen. Davor bleibt Freeze 10. Erster Tag: 2021-06-19 (Death), Median der fünf früheren Abstände 115, P25 = 57. Danach liegt der punktgenaue Median zwischen 115 und 161. 17 Abstände, die Ordnungstatistik ist unsicher. Bootstrap des Medians, Seed `20261202`, B = 2000: 161, Band 79 bis 285.
 
-Kalibriert an 2018–2022, bewertet an 2023–2026, nur k = 0, Commit-Bar unverändert (Median-Verzug bleibt 2). In-sample markiert der Median zwei Crosses als `false_signal`, P25 keines. Out-of-sample gegen Freeze 10: Median hebt die 90-Bar-Trefferquote der Überlebenden von 0.625 (n = 8) auf 1.000 (n = 5), der Median der 90-Bar-Rendite fällt von 0.292 auf 0.212. P25: Trefferquote 0.833 (n = 6), Median 0.239. Das ist out-of-sample nicht klar besser als Freeze 10. Die ehrliche Option, ohne dass diese Datei sie entscheidet, ist k = 0 mit festem Freeze plus der Hinweis „Gegen-Cross innerhalb von N Bars“. Philip entscheidet.
+Kalibriert an 2018–2022, bewertet an 2023–2026, nur k = 0, Commit-Bar unverändert (Median-Verzug bleibt 2). In-sample markiert der Median zwei Crosses als `false_signal`, P25 keines. Out-of-sample gegen Freeze 10: Median hebt die 90-Bar-Trefferquote der Überlebenden von 0.625 (n = 8) auf 1.000 (n = 5). Die folgenden zwei Mediane sind Kursrenditen, nicht signalgerichtet: 0.292 und 0.212. P25: Trefferquote 0.833 (n = 6), Kursrendite-Median 0.239. Das ist out-of-sample nicht klar besser als Freeze 10. Die ehrliche Option, ohne dass diese Datei sie entscheidet, ist k = 0 mit festem Freeze plus der Hinweis „Gegen-Cross innerhalb von N Bars“. Philip entscheidet.
 
 ## Tief nach dem Hoch 07.10.2025
 
@@ -449,11 +472,15 @@ Live ist höchstens T−1, weil die Archivdatei nach Tagesende erscheint. Die Ka
 | BTC `main` `btcAnalysis.ts:1022–1029` | Kurs > MA200 | MA50 > MA200 | MACD > 0 | MACD > Signal | 4 von 4 in `isBull` |
 | Aktie `main` `ta-phase.ts:86` | Kurs > MA200 | MA50 > MA200 | MACD > 0 | MACD steigend | 4 von 4 |
 
-Maßgeblich für die BTC-Statistik ist `isBull`, damit Banner und Karte später dasselbe Modul lesen. Death ist dieselbe vier Vergleiche mit umgekehrtem Vorzeichen. Der Code hat dafür keine zweite Funktion, nur `isBull`. Die historische 4/4 ist auf BTC nicht erreichbar, solange die relative Stärke `null` bleibt. Es wird kein Benchmark erfunden.
+Welches Quartett ein gemeinsames Modul kodiert, entscheidet Philip. `isBull` (`btcAnalysis.ts:1022–1029`, viertes Kriterium `macdAboveSignal`) ist in der BTC-UI nicht sichtbar. Die sichtbare 4/4 in Sektion 11 (`BTCDashboard.tsx:1263`, `:1426–1476`, `:2640`), im Konflikt über `shared/asset-conflict-matrix.ts:60–70` und `technicalSignal` (`shared/conflict-matrix.ts:77–79`) sowie in `shared/ta-phase.ts:86` nutzt `macdRising`. Die Definition steht in `btcAnalysis.ts:1018–1020` und `ta-phase.ts:123`: `macd_t > macd_{t-1}`, ein Bar, strikt größer. Fehlt der Vortag, ist das Kriterium false. Die UI zeigt nur eines der beiden Quartette. Zwei parallele Status sind nur der Übergang, bis Philip entschieden hat. Jede Umstellung der angezeigten 4/4 ist anzeigerelevant und braucht sein Vorher/Nachher.
+
+Vorschlag, kein Code: `shared/btc-ta-status.ts` mit `btcUiStatus` (`macdRising`) und `btcIsBullStatus` (`macdAboveSignal`). Das rohe Cross-Banner bleibt außerhalb. Die Aktien-Ampel bleibt getrennt. Ob das heutige Banner (`BTCDashboard.tsx:1521–1530`, Grün oder Rot sofort am Cross-Tag) so bleibt, ist eine offene Frage.
+
+Death in dieser Nachrechnung ist dieselbe vier Vergleiche mit umgekehrtem Vorzeichen, auch bei `macdRising` (`macd_t < macd_{t-1}`). Der Code hat dafür keine zweite Funktion. Die historische 4/4 ist auf BTC nicht erreichbar, solange die relative Stärke `null` bleibt. Es wird kein Benchmark erfunden. Die Gegenüberstellung von A (`macdAboveSignal`) und B (`macdRising`) ist die Grundlage. Eine Färberegel, nach der nur 4/4 färbt, baut erst darauf auf. Keine Variante ist festgelegt.
 
 `CONFIRM_WINDOW_BARS` = 90, BTC-Tagesbars. Das Fenster sind die Offsets 0 bis 89 ab dem Roh-Cross. Bar 89 ist bestätigt, Bar 90 und Bar 91 sind Gelb. Seit 2018, 18 Roh-Crosses: 15 innerhalb von 90, 0 später, 3 nie. Wartezeit der 15 Treffer: Median 2, P75 = 11, P90 = 19, Maximum 20. Golden (8): Median 10, Maximum 19. Death (7): Median 0, Maximum 20. 90 liegt über dem Maximum der Treffer und deckt 15 von 15 Treffern. Es ist kein aus der Stichprobe geschätztes Quantil. Wilson 95 % für 15/18: 0.61 bis 0.94.
 
-| Regel | Farbe | Gegen-Cross davor | danach | offen | Verzug Median | falsch | 30 Bars Rendite / advers | 90 Bars |
+| Regel | Farbe | Gegen-Cross davor | danach | offen | Verzug Median | falsch | 30 Bars Kursrendite / advers | 90 Bars Kursrendite / advers |
 |---|---:|---:|---:|---:|---:|---|---|---|
 | roh | 18 | 0 | 17 | 1 | 0 | 17/18 | 0.050 / −0.005 | 0.204 / 0.116 |
 | k = 0, Freeze 10 | 18 | 0 | 17 | 1 | 10 | 17/18 | 0.116 / 0.043 | 0.220 / 0.153 |
@@ -487,17 +514,34 @@ Dieselben Kennzahlen für die 15 bestätigten Crosses, gemessen am Roh-Tag. Der 
 | MAE 90 | 14 | −0.099 | −0.256 | −0.033 |
 | MFE 90 | 14 | 0.297 | 0.155 | 0.362 |
 
-Die drei Paare, Rendite und adverses Extrem ab dem rohen Tag und ab der Farbe. 4/4 bleibt bei den ersten beiden Gelb.
+Drei Beispiel-Crosses, nicht die Dreiergruppe ohne 4/4. Spalten sind Signalrendite und MAE (30 / 90). Death ist bereits gedreht. 4/4 in Variante A bleibt bei den ersten beiden Gelb.
 
-| Paar | Abstand | 4/4 | roh 30 / 90 | Freeze-10 30 / 90 | 4/4 30 / 90 |
-|---|---:|---|---|---|---|
-| GC 2020-02-18 | 36 | nie, Gelb | −0.394 / −0.042, advers −0.528 | −0.323 / 0.102, advers −0.448 | keine Farbe |
-| DC 2023-09-12 | 48 | nie, Gelb | 0.036 / 0.597, advers 0.083 / 0.709 | 0.128 / 0.650, advers 0.128 / 0.662 | keine Farbe |
-| DC 2025-04-07 | 45 | Bar 0, Rot | 0.226 / 0.380, advers 0.226 / 0.411 | 0.214 / 0.397, advers 0.234 / 0.411 | gleich roh, weil Bar 0 |
+| Cross | Abstand | 4/4 A | Signal roh 30 / 90 | MAE roh 30 / 90 | Signal ab Freeze 30 / 90 | MAE ab Freeze 30 / 90 |
+|---|---:|---|---|---|---|---|
+| GC 2020-02-18 | 36 | nie | −0.394 / −0.042 | −0.528 / −0.528 | −0.323 / 0.102 | −0.448 / −0.448 |
+| DC 2023-09-12 | 48 | nie | −0.036 / −0.597 | −0.083 / −0.709 | −0.128 / −0.650 | −0.128 / −0.662 |
+| DC 2025-04-07 | 45 | Bar 0 | −0.226 / −0.380 | −0.226 / −0.411 | −0.214 / −0.397 | −0.234 / −0.411 |
 
-Von den drei Paaren färbt 4/4 eines falsch (2025-04-07, Rot am Cross-Tag, Gegen-Cross 45 Bars später). Die anderen zwei bleiben Gelb. k = 1 färbt keines der drei.
+Variante A färbt von diesen drei Beispielen eines (2025-04-07). Die Dreiergruppe ohne 4/4 unter A ist eine andere Menge: 2020-02-18, 2020-03-25 und 2023-09-12. k = 1 färbt keines der drei Beispiele.
 
-Vorschlag, nicht entschieden: 4/4 ersetzt \(k\) und den 10-Bar-Freeze nicht. \(k = 0\) bleibt der Gültigkeitsfilter des Cross. 4/4 ist die einzige Farbe. Der Freeze malt nicht. Begründung: 4/4 und 4/4 plus Hysterese färben dieselben 15 Crosses, der Verzug-Median ist beide Male 2. Der Freeze färbt auch die drei Crosses, die 4/4 nie erreicht: 2020-02-18, 2020-03-25 und 2023-09-12. \(n = 18\). 90 auf das beobachtete Maximum 20 zu kürzen wäre Data-Snooping. Nach Fensterablauf ohne 4/4: Gelb mit „nicht bestätigt“. Das ist der offene Vorschlag an Philip, keine `false_signal`-Entscheidung.
+Die Färberegel steht hinter der Wahl von A oder B. Sie ist nicht entschieden. Für Variante A, in-sample, \(n = 3\): keines der Kreuze 2020-02-18, 2020-03-25 und 2023-09-12 hätte eine Färbung verdient; der Filter kostet an diesen drei nichts. Das ist keine Aussage, dass der Filter einen Nutzen bringt, und keine Wahl von A gegen B.
+
+## Variante A und Variante B
+
+A ist `macdAboveSignal`. B ist `macdRising`, Lookback ein Bar. Rückfall zählt jeden Schritt von 4/4 auf 3/4 oder tiefer innerhalb der 90 Bars ab dem Roh-Cross, auch nach einem Gegen-Cross. Falsch heißt: 4/4 vor dem Gegen-Cross und danach ein Gegen-Cross. Verzögerung ist die Signalrendite vom Roh-Tag bis zum 4/4-Bar. Die Gegenprobe zu A trifft die Angaben des Inverters: 7 Bestätigungen am Kreuztag, 8 schon im Plus, Median +0.023, Mittel +0.049, Max +0.154 am DC 2022-01-14. Die ungerundeten Werte sind Median 0.0229, Mittel 0.0487, Max 0.1536. Keine inhaltliche Abweichung.
+
+| | A | B |
+|---|---:|---:|
+| 4/4 innerhalb 90 | 15 | 17 |
+| nie | 3 | 1 |
+| Falschsignale | 14 | 16 |
+| Rückfälle Median / Max | 2 / 5 | 5.5 / 11 |
+| Warte-Median / Mittel / P75 / Max | 0.023 / 0.049 / 0.104 / 0.154 | 0 / 0.025 / 0.047 / 0.119 |
+| Bar 0 / schon im Plus | 7 / 8 | 8 / 8 |
+
+Zwischen A und B wechseln 2 von 18 den Status: DC 2020-03-25 und DC 2023-09-12. Unter A bleiben sie ohne 4/4, unter B erreichen sie 4/4. GC 2020-02-18 bleibt unter beiden ohne 4/4, höchstens 3 von 4, am Kreuztag.
+
+Unter A liegen die drei ohne 4/4 signalgerichtet unter einer historischen 90-Bar-Standardabweichung. 2020-02-18: Signal 30/90 −0.394/−0.042, MAE −0.528/−0.528, MFE −0.023/−0.018, σ90 0.764. 2020-03-25: −0.124/−0.441, MAE −0.124/−0.528, MFE 0.119/0.119, σ90 0.750. 2023-09-12: −0.036/−0.597, MAE −0.083/−0.709, MFE −0.015/−0.015, σ90 0.643. Einordnung jeweils „unter der Schwelle“. \(n = 3\), in-sample, keine Inferenz.
 
 ## Funding
 
