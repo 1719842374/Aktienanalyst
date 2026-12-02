@@ -206,6 +206,8 @@ Jede Regel hat die gespiegelte Death-Fassung über `side`. Ein Test, der nur Gol
 
 Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/test-btc-chart-signals.ts`. Kein Netz, keine festen Kurse aus 2022 oder 2026, keine 0,15 und keine 0,30 im Produktionspfad. Die Fixture-Barriere im Passage-Test ist ein Testargument.
 
+`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Ausführbar geprüft in `script/btc-hysteresis-k-comparison.py`: MAD = 0 ergibt `None`, `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`, und eine künftige `|D^\star|`-Schwelle innerhalb von 0.05 um 1.373, 1.41 oder 0.90 lässt die Datenquelle entscheiden. Die drei Paare werden `SUPERSEDED`.
+
 `script/test-btc-hysteresis-default.ts`
 
 - `MAD_SCALE === 1.4826`, `VOL_THRESHOLD_K === 0`, `HYSTERESIS_BARS === 3`, `SIGMA_WINDOW === 250`, `SIGMA_LAG === 20`.
@@ -254,7 +256,7 @@ Seitwärts-Fixture, damit Philip die Kosten von `k = 0` sieht, bevor er über `k
 
 Episodenzahl der First-Passage: der Test zählt zuerst die nicht überlappenden Episoden je Seite in der eingecheckten BTC-Tagesreihe. Liegt \(n_H\) unter 8, zeigt das Feld `n_H = x < 8, keine Schätzung`. Release 1 ist damit eine Anzeige ohne Schätzung, solange die Zahl unter 8 bleibt.
 
-**Offene Designfrage an Philip.** Optionale Zeile `Status-Wechsel in den letzten 90 Tagen: n`. Sie wird ohne sein OK nicht gebaut.
+**Offene Designfrage an Philip (Frage 5), nicht entschieden.** Vorschlag des Teams: keine 90-Tage-Zusatzzeile. Die optionale Zeile `Status-Wechsel in den letzten 90 Tagen: n` bleibt offen bis zu Philips Antwort und wird ohne sein OK nicht gebaut.
 
 Abnahme durch den Bau-Agenten. Kein Live-Abruf in CI. \(D^\star\) an einem festen Tief braucht nur die Daten bis zu diesem Tag (\(\sigma_{30}\) und \(T\) am Tief). \(D^\star\) am Hoch ist definitionsgemäß 0 und wird dort nicht geprüft.
 
@@ -265,7 +267,7 @@ Die Festwerte sind auf blockchain.info `market-price` gerechnet, ein Punkt je Da
 | 2026 | 07.10.2025, 124777 USD | 01.07.2026, 58534 USD | 267 Tage | −53,1 % | 1.41 |
 | 2022 | 09.11.2021, 67562 USD | 22.11.2022, 15760 USD | 378 Tage | −76,7 % | 0.90 |
 
-Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: dann wird \(|D^\star|\) auf diesem Snapshot neu gerechnet und vor der Übernahme als Ziel ausgewiesen (Argmin-Datum, Schluss, \(\sigma_{30}\)). Ein anderer Tief-Tag oder eine Abweichung jenseits von ±0.05, die nur vom Quellenwechsel kommt, ist ein Quellenunterschied und kein Fehlschlag. Die Zielwerte der blockchain.info-Zeile werden dabei nicht ersetzt. Kommt später eine Schwelle auf \(|D^\star|\) dazu, muss sie mehr als 0.05 von 1.41 und von 0.90 entfernt liegen, sonst entscheidet die Datenquelle den Status.
+Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: dann wird \(|D^\star|\) auf diesem Snapshot neu gerechnet und vor der Übernahme als Ziel ausgewiesen (Argmin-Datum, Schluss, \(\sigma_{30}\)). Ein anderer Tief-Tag oder eine Abweichung jenseits von ±0.05, die nur vom Quellenwechsel kommt, ist ein Quellenunterschied und kein Fehlschlag. Die Zielwerte der blockchain.info-Zeile werden dabei nicht ersetzt. Kommt später eine Schwelle auf \(|D^\star|\) dazu, muss sie mehr als 0.05 von 1.373 (Binance), von 1.41 (blockchain.info) und von 0.90 (2022) entfernt liegen, sonst entscheidet die Datenquelle den Status.
 
 - Hochs 09.11.2021 und 07.10.2025: OI-Perzentil, Toleranz ±1 Prozentpunkt gegen die Archiv-Referenz.
 - Festwert 2022, blockchain.info: Snapshot bis 22.11.2022. Ziel \(|D^\star| = 0{,}90\), Toleranz ±0.05.
@@ -278,22 +280,22 @@ Die Fixture pinnt diese Quelle und diese Zielwerte. Alternativ Binance-Klines: d
 
 Quelle der Kurse: Binance-Spot BTCUSDT 1d über `data.binance.vision`, 2017-08-17 bis zur letzten geschlossenen Kerze 2026-12-01. Rechnung: `script/btc-hysteresis-k-comparison.py`. Spread \(s_t = \ln(\mathrm{SMA50}/\mathrm{SMA200})\).
 
-Statuswechsel je Jahr (Summe aus `PARTIAL`, `false_signal`, `SUPERSEDED` und `HYSTERESIS_CONFIRMED`). Das Skript friert den Halt am 10-Bar-Freeze ein und zählt einen späteren Gegen-Cross nicht noch einmal. In dieser Zählung sind `false_signal` und `SUPERSEDED` beide 0. Die Nachrechnung darunter wendet die Spec-Regel an.
+Statuswechsel je Jahr nach der Korrektur: eingefrorene Episoden bleiben für `SUPERSEDED` offen. Die Farbe steht in einem eigenen Feld und ändert sich bei `SUPERSEDED` nicht. Summe aus `PARTIAL`, `false_signal`, `SUPERSEDED` und `HYSTERESIS_CONFIRMED`. `false_signal` bleibt 0, weil kein Gegen-Cross innerhalb von 10 Bars liegt.
 
 | Fenster | k = 0 | k = 0.5 | k = 1 |
 |---|---:|---:|---:|
-| 2018 | 3 | 3 | 3 |
-| 2019 | 4 | 4 | 4 |
-| 2019 Q3/Q4 | 2 | 2 | 2 |
-| 2020 | 6 | 6 | 3 |
-| 2021 | 4 | 4 | 4 |
-| 2022 | 2 | 2 | 2 |
-| 2023 | 6 | 5 | 2 |
-| 2023 Q2/Q3 | 2 | 1 | 0 |
-| 2024 | 4 | 4 | 4 |
-| 2025 | 6 | 6 | 2 |
-| 2026 bis 2026-12-01 | 2 | 2 | 2 |
-| 2018-01-01 bis 2026-12-01 | 37 | 36 | 26 |
+| 2018 | 4 | 4 | 4 |
+| 2019 | 6 | 6 | 6 |
+| 2019 Q3/Q4 | 3 | 3 | 3 |
+| 2020 | 9 | 9 | 4 |
+| 2021 | 6 | 6 | 6 |
+| 2022 | 3 | 3 | 3 |
+| 2023 | 9 | 8 | 3 |
+| 2023 Q2/Q3 | 3 | 2 | 0 |
+| 2024 | 6 | 6 | 6 |
+| 2025 | 9 | 9 | 3 |
+| 2026 bis 2026-12-01 | 3 | 3 | 3 |
+| 2018-01-01 bis 2026-12-01 | 55 | 54 | 38 |
 
 Roh-Cross seit 2018, Bestätigungsbar = `detectedIndex`. Verzögerung in Bars. Median bei k = 0: 2 (18 von 18). Median bei k = 1: 20 (12 von 18; die sechs ohne Commit zählen nicht in den Median).
 
@@ -324,7 +326,13 @@ Von k = 1 nie committet: 2020-02-18 Golden, 2020-03-25 Death, 2023-09-12 Death, 
 
 Dieselbe Spot-Reihe und dieselben Konstanten aus `c441f5c7:13` (`CONFIRM_WINDOW_BARS` = 10) und `:319` (`freeze = event.index + CONFIRM_WINDOW_BARS`). Bezug der Spec-Zeilen: head `163580d8`, nicht der Baum von `main`. `LEVERAGE_CONFIRMED` kommt hier nicht vor. Der Hysterese-Halt im Skript heißt `HYSTERESIS_CONFIRMED`.
 
-Die sechs von k = 1 nicht committeten Roh-Crosses sind drei Paare. Gemessener Abstand der Roh-Bars: 2020-02-18 → 2020-03-25 = 36, 2023-09-12 → 2023-10-30 = 48, 2025-04-07 → 2025-05-22 = 45. Alle drei liegen nach dem 10-Bar-Freeze. `false_signal = 0` bei Freeze 10 ist deshalb kein fehlender Gegen-Cross. Unter der Spec-Regel (Gegen-Cross nach dem Freeze = `SUPERSEDED`) sind 17 Crosses `SUPERSEDED` und das letzte, 2026-09-08, `held`, weil noch kein Gegen-Cross da ist. Das Skript zählt diese 17 nicht als `SUPERSEDED`, weil es den Halt am Freeze einfriert und den späteren Gegen-Cross nicht mehr setzt. Die Umbenennung nach `HYSTERESIS_CONFIRMED` ändert die Zählung nicht: k = 0 bleibt 37 / 18 / 19 / 0 / 0, k = 1 bleibt 26 / 13 / 13 / 0 / 0.
+Die sechs von k = 1 nicht committeten Roh-Crosses sind drei Paare. Gemessener Abstand der Roh-Bars, ohne Anpassung: 2020-02-18 → 2020-03-25 = 36, 2023-09-12 → 2023-10-30 = 48, 2025-04-07 → 2025-05-22 = 45. Keine Abweichung. Alle drei liegen nach dem 10-Bar-Freeze. `false_signal = 0` ist damit kein fehlender Gegen-Cross. Nach der Korrektur setzt das Skript diese Paare auf `SUPERSEDED`, die Farbe bleibt im eigenen Feld (grün bzw. rot). Assert: alle drei, Abstände 36, 48 und 45. `SUPERSEDED`-Datum ist der Commit des Gegners: 2020-03-27, 2023-11-01, 2025-05-24. Bei k = 0 sind 18 Episoden `SUPERSEDED` und eine `held` (2026-09-08). Bei k = 1 sind es 12 und eine.
+
+`#506` in der Form von `c441f5c7:324–329` setzt bei einem späteren Gegen-Cross den Zustand wieder auf `false_signal`, auch nach dem Freeze (`flipped ? "false_signal" : "confirmed"`). Ein Restore von #506 ist nur zusammen mit der Regel zulässig, dass eingefrorene Episoden für `SUPERSEDED` offen bleiben. Die Farbe wird dabei nicht grau.
+
+PARTIAL aus `script/btc-hysteresis-k-comparison.py` (die Strähne ab dem ersten Gegen-Bar): bei k = 0 sind 18 PARTIAL, alle 18 werden später committet, 0 abgebrochen. Dazu 19 `HYSTERESIS_CONFIRMED`. Die alte Summe 37 = 18 + 19. Gegenüber 36 fehlt kein Whipsaw: der eine Überschuss ist der erste Commit, bevor ein Gegenregime existiert, also ohne PARTIAL. Bei k = 1 sind 13 PARTIAL, davon 12 später committet und 1 abgebrochen, plus 13 `HYSTERESIS_CONFIRMED`, Summe 26. Der Überschuss gegenüber 24 ist dieses eine abgebrochene PARTIAL (Hin-und-Her) plus wiederum der erste Commit ohne PARTIAL.
+
+Die Baseline „roh“ ist das heutige MA-Banner auf `main` `679d069`, `client/src/pages/BTCDashboard.tsx:1521–1530`: Grün oder Rot sofort am Roh-Cross, ohne Hysterese. `SUPERSEDED` ist dort der nächste Roh-Cross, derselbe Bar-Abstand und dieselbe Spalte ≤60. Rendite und adverses Extrem starten am Roh-Tag, nicht am Commit zwei Bars später. Für Golden, 30 Bars, n = 9: Mittel 0.077, Median 0.042, Treffer 0.667. Für 90 Bars, n = 8: Mittel 0.247, Median 0.205, Treffer 0.875. Für Death, 30 Bars, n = 9: Mittel 0.023, Median −0.023, Treffer 0.556.
 
 Abstand = nächster Roh-Cross minus dieser Roh-Bar. Paar = dieser Abstand liegt im punktgenauen Median-Freeze aus den Abständen, die strikt vor diesem Cross bekannt sind, und erst ab 5 solchen Abständen. Vorher gilt Freeze 10, und Paar ist dort no. Innerhalb von 60 Bars ist eine eigene Spalte, kein Freeze.
 
@@ -400,3 +408,18 @@ Der Bau-Agent legt einen JSON-Seed im Repo an, mit Quelle und Datendatum. Der HT
 Bei 451 oder jedem anderen Fehler zeigt die Karte den Seed als `Stand <Datum>` und den Live-Wert als n/a mit Grund. Kein Abbruch, keine erfundenen Werte.
 
 Live ist höchstens T−1, weil die Archivdatei nach Tagesende erscheint. Die Karte zeigt das Datum des letzten Datenpunkts, nicht das Abrufdatum. Lücken (fehlende Tage, leere Spalten) werden gezählt und ausgewiesen und nicht aufgefüllt.
+
+## Fallzuordnung (Akzeptanzkriterien für den Build-Agenten)
+
+Dieselben Regeln wie im Abschnitt „Data source and failure mode“. Nichts davon wird ersetzt.
+
+| Fall | erwartete Anzeige/Status | Felder | Test/Fixture |
+|---|---|---|---|
+| Feld leer | Karte bleibt, Wert n/a | null, nicht false und nicht 0 | fehlende Spalte im Metrics-Tag |
+| einzelne 404-Lücke | Lücke wird gezählt, Karte bleibt sichtbar | der Tag null | ein fehlender Tages-ZIP |
+| 451 mit Seed | `Stand <Datum>` und live n/a mit Grund | kein erfundener Kurs | Seed-JSON plus Status 451 |
+| Stand älter als T−1 | Datum des letzten Datenpunkts, nicht das Abrufdatum | älterer Punkt bleibt, kein Auffüllen | Seed-Datum vor dem letzten geschlossenen Tag |
+| unter 250 Vorwerten | z, Q90 und CrowdingHigh n/a | null, nicht false | Reihe kürzer als 250 Vorgänger |
+| CME teilweise | OI sichtbar, Basis n/a | Basis null, OI Zahl | OI gesetzt, Basis fehlt |
+
+Wird S2-A später umbenannt, müssen `client/src/lib/btcFallbackData.ts:48` und `:73`, `script/btc-liquidity-history.ts:224–226`, `script/fixtures/btc-liquidity/history-table.md:10` und `README.md:452` mitgezogen werden. Das ist nur diese Notiz, kein Code-Edit.

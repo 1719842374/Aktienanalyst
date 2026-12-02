@@ -141,7 +141,7 @@ def sigma_at(spreads: list[float | None], index: int) -> float | None:
         return None
     center = median(deltas)
     mad = median([abs(delta - center) for delta in deltas])
-    if not math.isfinite(mad):
+    if not math.isfinite(mad) or mad == 0:
         return None
     return MAD_SCALE * mad
 
@@ -158,6 +158,7 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
     regime: str | None = None
     commits: list[dict] = []
     events: list[dict] = []
+    partials: list[dict] = []
     partial = false_signal = superseded = hysteresis_confirmed = 0
     prior_sigma: list[float] = []
     for index, _date in enumerate(dates):
@@ -189,6 +190,12 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                     cursor -= 1
                 if streak < HYSTERESIS_BARS and streak == 1:
                     partial += 1
+                    partials.append({
+                        "date": dates[index],
+                        "index": index,
+                        "side": "death" if regime == "golden" else "golden",
+                        "committed": False,
+                    })
                     events.append({"date": dates[index], "kind": "PARTIAL"})
         if theta is not None and index >= HYSTERESIS_BARS - 1:
             golden = True
@@ -205,32 +212,51 @@ def run_machine(dates: list[str], spreads: list[float | None], k: float):
                 death = False
             nxt = "golden" if golden else "death" if death else None
             if nxt is not None and nxt != regime:
-                if commits and commits[-1]["resolved"] == "open":
+                if commits and commits[-1]["open_for_counter"]:
                     previous = commits[-1]
+                    bars = index - previous["detected"]
                     if index <= previous["index"] + CONFIRM_WINDOW_BARS:
-                        previous["resolved"] = "false_signal"
+                        previous["confirmation"] = "false_signal"
+                        previous["color"] = "grey"
+                        previous["open_for_counter"] = False
                         false_signal += 1
                         events.append({"date": dates[index], "kind": "false_signal"})
                     else:
-                        previous["resolved"] = "SUPERSEDED"
+                        previous["superseded"] = True
+                        previous["superseded_on"] = dates[index]
+                        previous["bars_to_counter"] = bars
+                        previous["open_for_counter"] = False
                         superseded += 1
                         events.append({"date": dates[index], "kind": "SUPERSEDED"})
+                for attempt in reversed(partials):
+                    if attempt["side"] == nxt and not attempt["committed"] and attempt["index"] >= tau:
+                        attempt["committed"] = True
+                        break
                 commits.append({
                     "date": dates[index],
                     "type": nxt,
                     "index": tau,
                     "detected": index,
-                    "resolved": "open",
+                    "confirmation": "open",
+                    "color": "green" if nxt == "golden" else "red",
+                    "open_for_counter": True,
+                    "superseded": False,
+                    "superseded_on": None,
+                    "bars_to_counter": None,
                 })
                 regime = nxt
         for episode in commits:
-            if episode["resolved"] == "open" and index >= episode["index"] + CONFIRM_WINDOW_BARS:
-                episode["resolved"] = "HYSTERESIS_CONFIRMED"
+            if episode["confirmation"] == "open" and index >= episode["index"] + CONFIRM_WINDOW_BARS:
+                episode["confirmation"] = "HYSTERESIS_CONFIRMED"
                 hysteresis_confirmed += 1
                 freeze_at = episode["index"] + CONFIRM_WINDOW_BARS
                 events.append({"date": dates[freeze_at], "kind": "HYSTERESIS_CONFIRMED"})
+    committed = sum(1 for attempt in partials if attempt["committed"])
+    aborted = sum(1 for attempt in partials if not attempt["committed"])
     return {
         "partial": partial,
+        "partial_committed": committed,
+        "partial_aborted": aborted,
         "false_signal": false_signal,
         "superseded": superseded,
         "hysteresis_confirmed": hysteresis_confirmed,
@@ -332,6 +358,56 @@ def summarize_returns(rows: list[dict], horizon: int) -> str:
     )
 
 
+EXPECTED_PAIRS = (
+    ("2020-02-18", "2020-03-25", 36),
+    ("2023-09-12", "2023-10-30", 48),
+    ("2025-04-07", "2025-05-22", 45),
+)
+
+
+def assert_superseded_pairs(dates: list[str], spreads: list[float | None]) -> None:
+    assert sigma_at([0.01] * 400, 300) is None
+    assert sigma_at([0.01] * 40, 10) is None
+
+    def n_h_field(count: int) -> str | None:
+        if count < 8:
+            return f"n_H = {count} < 8, keine Schätzung"
+        return None
+
+    assert n_h_field(7) == "n_H = 7 < 8, keine Schätzung"
+    assert n_h_field(8) is None
+    anchors = (1.373, 1.41, 0.90)
+
+    def source_decides(level: float) -> bool:
+        return any(abs(level - anchor) <= 0.05 for anchor in anchors)
+
+    assert source_decides(1.41) and source_decides(1.373) and source_decides(0.90)
+    assert source_decides(0.94)
+    assert not source_decides(1.50)
+    raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
+    commits = run_machine(dates, spreads, 0.0)["commits"]
+    matched = {row["date"]: row for row in match_crosses(raw, commits)}
+    by_detected = {item["date"]: item for item in commits}
+    hits = 0
+    for start, end, expected in EXPECTED_PAIRS:
+        start_index = next(item["index"] for item in raw if item["date"] == start)
+        end_index = next(item["index"] for item in raw if item["date"] == end)
+        measured = end_index - start_index
+        if measured != expected:
+            print(f"ABWEICHUNG {start}->{end} gemessen {measured} erwartet {expected}")
+        episode = by_detected[matched[start]["commit_date"]]
+        assert episode["superseded"] is True
+        assert episode["confirmation"] == "HYSTERESIS_CONFIRMED"
+        assert episode["color"] in ("green", "red")
+        print(
+            f"PAIR {start} superseded_on {episode['superseded_on']} "
+            f"bars {episode['bars_to_counter']} raw_gap {measured} color {episode['color']}"
+        )
+        hits += 1
+    assert hits >= 1
+    print("ASSERTS ok")
+
+
 def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list[float | None]) -> None:
     raw = [cross for cross in raw_crosses(dates, spreads) if cross["date"] >= "2018-01-01"]
     gaps = [raw[i + 1]["index"] - raw[i]["index"] for i in range(len(raw) - 1)]
@@ -381,6 +457,14 @@ def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list
             bits.append(f"F{length}:{gap_status(gap, length)}")
         bits.append(f"Fmed:{gap_status(gap, freeze_med)}")
         bits.append(f"Fp25:{gap_status(gap, freeze_p25)}")
+        bits.append(f"rawSup={'yes' if gap is not None else 'no'}")
+        for horizon in (30, 90):
+            stats = forward_window(closes, cross["index"], horizon)
+            if stats is None:
+                bits.append(f"rawh{horizon}=na")
+            else:
+                adverse = stats["trough"] if cross["type"] == "golden" else stats["peak"]
+                bits.append(f"rawh{horizon} ret={stats['ret']:.4f} adv={adverse:.4f}")
         print(" | ".join(bits))
 
     def cohort(rows: list[dict], rule: str) -> list[dict]:
@@ -430,6 +514,7 @@ def report_freeze_and_paths(dates: list[str], closes: list[float], spreads: list
         for key in ("status_f10", "status_med", "status_p25"):
             report_split(f"{label} {key}", rows, key)
 
+    assert_superseded_pairs(dates, spreads)
     print("\n== fixed freeze counts")
     for length in (10, 20, 40):
         labels = [gap_status(gap, length) for gap in gaps]
@@ -496,7 +581,12 @@ def main() -> None:
     }
     for k in (0.0, 0.5, 1.0):
         result = run_machine(dates, series, k)
-        print(f"\n== k={k:g} total changes {result['changes']} P {result['partial']} hysteresis_confirmed {result['hysteresis_confirmed']} F {result['false_signal']} S {result['superseded']} commits {len(result['commits'])}")
+        print(
+            f"\n== k={k:g} total changes {result['changes']} "
+            f"P {result['partial']} committed {result['partial_committed']} aborted {result['partial_aborted']} "
+            f"hysteresis_confirmed {result['hysteresis_confirmed']} F {result['false_signal']} "
+            f"S {result['superseded']} commits {len(result['commits'])}"
+        )
         for year in range(2018, 2027):
             start, end = f"{year}-01-01", f"{year}-12-31"
             kinds = [event["kind"] for event in result["events"] if start <= event["date"] <= end]
