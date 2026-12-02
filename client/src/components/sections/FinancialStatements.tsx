@@ -3,7 +3,7 @@ import { SectionCard } from "../SectionCard";
 import { TrendingUp, TrendingDown, AlertTriangle, CheckCircle2, Shield, DollarSign } from "lucide-react";
 import { useDividendKpi } from "@/lib/useDividendHistory";
 import { currencySymbol, statementCurrency } from "@/lib/formatters";
-import { isYahooOnly } from "@shared/data-source";
+import { isFxRateUnavailable, isYahooOnly } from "@shared/data-source";
 import { YahooNoValuationNotice } from "../YahooNoValuationCard";
 import { AnnualFinancials } from "./AnnualFinancials";
 
@@ -30,7 +30,9 @@ export function FinancialStatements({ data }: Props) {
   const divKpi = useDividendKpi(data);
   if (!fs) return null;
   // #252-Rest: Yahoo-Fallback hat keine Finanzberichte (Server füllt 0) → n/a statt $0 / „Weak“. EPS kommt echt von Yahoo (Listing-Währung).
-  if (isYahooOnly(data)) return <YahooFinancialStatements data={data} eps={fs.incomeStatement?.eps} divKpi={divKpi} />;
+  if (isYahooOnly(data) || isFxRateUnavailable(data)) {
+    return <YahooFinancialStatements data={data} eps={isFxRateUnavailable(data) ? undefined : fs.incomeStatement?.eps} divKpi={divKpi} fxNa={isFxRateUnavailable(data)} />;
+  }
 
   const { incomeStatement: is, balanceSheet: bs, cashFlow: cf, health, healthReasons } = fs;
   const healthColor = health === 'Excellent' ? 'text-emerald-500' : health === 'Good' ? 'text-emerald-400' :
@@ -159,12 +161,18 @@ const YAHOO_FS_ROWS: { title: string; rows: string[] }[] = [
   { title: "Cash Flow (TTM)", rows: ["Operating CF", "CapEx", "Free Cash Flow", "FCF / Share"] },
 ];
 
-function YahooFinancialStatements({ data, eps, divKpi }: { data: StockAnalysis; eps: number | undefined; divKpi: ReturnType<typeof useDividendKpi> }) {
+function YahooFinancialStatements({ data, eps, divKpi, fxNa = false }: { data: StockAnalysis; eps: number | undefined; divKpi: ReturnType<typeof useDividendKpi>; fxNa?: boolean }) {
   const epsOk = typeof eps === "number" && Number.isFinite(eps) && eps !== 0;
   return (
     <SectionCard number={4} title="FINANCIAL STATEMENTS" subtitle="Income • Balance Sheet • Cash Flow">
-      <YahooNoValuationNotice data={data} />
-      <div className="text-xs text-muted-foreground" data-testid="fs-yahoo-na">Finanzgesundheit: n/a (keine Finanzberichte aus Yahoo)</div>
+      {fxNa ? (
+        <div className="text-xs text-muted-foreground" data-testid="fs-fx-na">Finanzgesundheit: n/a ({data.dcfNaReason})</div>
+      ) : (
+        <>
+          <YahooNoValuationNotice data={data} />
+          <div className="text-xs text-muted-foreground" data-testid="fs-yahoo-na">Finanzgesundheit: n/a (keine Finanzberichte aus Yahoo)</div>
+        </>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {YAHOO_FS_ROWS.map((col, ci) => (
           <div key={col.title} className="bg-muted/10 rounded-lg p-3 border border-border/30">

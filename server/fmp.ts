@@ -16,6 +16,10 @@
 // so budget accounting is authoritative, not sprinkled call-site by call-site.
 
 import { trackFmpCall, isFmpBudgetLow } from "./analyze-helpers";
+import { FX_RATE_UNAVAILABLE_REASON } from "../shared/data-source";
+import { fetchYahooFxToUsd } from "./yahoo-fetcher";
+
+export { FX_RATE_UNAVAILABLE_REASON };
 
 const FMP_BASE = "https://financialmodelingprep.com/stable";
 
@@ -903,9 +907,6 @@ export async function fmpStockList(): Promise<Array<{ symbol: string; companyNam
 const fxRateCache = new Map<string, { rate: number; fetchedAt: number }>();
 const FX_CACHE_TTL_MS = 60 * 60 * 1000; // 1h — FX doesn't need to be real-time for this use case
 
-/** Grund, wenn kein FX-Kurs da ist. Kein Kurs 1 als Ersatz. */
-export const FX_RATE_UNAVAILABLE_REASON = "FX-Kurs nicht verfügbar";
-
 export type FxMissingMark = {
   from: string;
   reason: typeof FX_RATE_UNAVAILABLE_REASON;
@@ -923,6 +924,29 @@ export function clearFxRateCacheForTests(): void {
   fxRateCache.clear();
 }
 
+export type FxRateSource = "fmp" | "yahoo";
+
+type YahooFxLoader = (currency: string) => Promise<number | null>;
+let loadYahooFx: YahooFxLoader = (currency) => fetchYahooFxToUsd(currency);
+
+/** Tests: Yahoo-FX ersetzen. null stellt fetchYahooFxToUsd wieder her. */
+export function setYahooFxLoaderForTests(loader: YahooFxLoader | null): void {
+  loadYahooFx = loader ?? ((currency) => fetchYahooFxToUsd(currency));
+}
+
+/** FMP-Kurs, sonst der bestehende Yahoo-FX-Client, sonst null. USD braucht keinen Abruf. */
+export async function resolveFxRateToUsd(currency: string): Promise<{ rate: number | null; fxSource: FxRateSource | null }> {
+  const cur = (currency || "USD").toUpperCase();
+  if (cur === "USD") return { rate: 1, fxSource: null };
+  const fmp = await getFxRateToUsd(cur).catch(() => null);
+  if (typeof fmp === "number" && Number.isFinite(fmp)) return { rate: fmp, fxSource: "fmp" };
+  try {
+    const yahoo = await loadYahooFx(cur);
+    if (typeof yahoo === "number" && Number.isFinite(yahoo)) return { rate: yahoo, fxSource: "yahoo" };
+  } catch { /* beide Quellen leer */ }
+  return { rate: null, fxSource: null };
+}
+
 export async function getFxRateToUsd(currency: string): Promise<number | null> {
   const cur = (currency || "USD").toUpperCase();
   if (cur === "USD") return 1;
@@ -938,7 +962,7 @@ export async function getFxRateToUsd(currency: string): Promise<number | null> {
   } catch { /* fall through to stale cache / null */ }
   // Stale cache is still better than silently treating foreign currency as USD
   if (cached) return cached.rate;
-  console.warn(`[FX] Could not fetch ${cur}USD rate — figures left n/a (${FX_RATE_UNAVAILABLE_REASON})`);
+  console.warn(`[FX] Could not fetch ${cur}USD from FMP`);
   return null;
 }
 
@@ -960,6 +984,22 @@ export function statementFxMissingMark(
     for (const row of rows) {
       const mark = readFxMissing(row);
       if (mark) return mark;
+    }
+  }
+  return null;
+}
+
+/** Quelle des Kurses, mit dem Statements umgerechnet wurden. null = USD oder kein Kurs. */
+export function readStatementFxSource(
+  financials: { income?: unknown; cashflow?: unknown; balanceSheet?: unknown } | null | undefined,
+  estimates?: unknown,
+): FxRateSource | null {
+  const buckets = [financials?.income, financials?.cashflow, financials?.balanceSheet, estimates];
+  for (const bucket of buckets) {
+    const rows = Array.isArray(bucket) ? bucket : [];
+    for (const row of rows) {
+      const source = (row as { _fxConverted?: { fxSource?: unknown } } | null)?._fxConverted?.fxSource;
+      if (source === "fmp" || source === "yahoo") return source;
     }
   }
   return null;
@@ -1018,6 +1058,24 @@ export const FX_CONVERTIBLE_FIELDS = new Set([
   "investedCapital", "freeCashFlowToFirm", "freeCashFlowToEquity", "grahamNumber", "grahamNetNet",
 ]);
 
+function alreadyFxConverted(row: { _fxConverted?: { rate?: unknown } } | null | undefined): boolean {
+  const rate = row?._fxConverted?.rate;
+  return typeof rate === "number" && Number.isFinite(rate);
+}
+
+/** Nur ein endlicher Kurs multipliziert. null * Betrag wäre 0 und darf nicht entstehen. */
+function multiplyConverted<T extends Record<string, any>>(row: T, currency: string, rate: number, fxSource: FxRateSource): T {
+  const converted: any = { ...row };
+  if (typeof rate !== "number" || !Number.isFinite(rate)) return blankFxAmounts(row, currency);
+  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
+    const value = converted[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    converted[field] = value * rate;
+  }
+  converted._fxConverted = { from: currency, rate, fxSource };
+  return converted;
+}
+
 function blankFxAmounts<T extends Record<string, any>>(row: T, currency: string): T {
   const reported: Record<string, number> = {};
   const next: Record<string, any> = { ...row };
@@ -1034,14 +1092,10 @@ function blankFxAmounts<T extends Record<string, any>>(row: T, currency: string)
 export async function convertFmpRowToUsd<T extends Record<string, any>>(row: T): Promise<T> {
   const currency = row?.reportedCurrency;
   if (!currency || currency === "USD") return row;
-  const rate = await getFxRateToUsd(currency);
-  if (rate == null) return blankFxAmounts(row, currency);
-  const converted: any = { ...row };
-  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
-    if (typeof converted[field] === "number") converted[field] = converted[field] * rate;
-  }
-  converted._fxConverted = { from: currency, rate };
-  return converted;
+  if (alreadyFxConverted(row)) return row;
+  const { rate, fxSource } = await resolveFxRateToUsd(currency);
+  if (fxSource == null || typeof rate !== "number" || !Number.isFinite(rate)) return blankFxAmounts(row, currency);
+  return multiplyConverted(row, currency, rate, fxSource);
 }
 
 // Convenience: convert every row in an array (income-statement/cash-flow/balance-sheet
@@ -1050,16 +1104,12 @@ export async function convertFmpRowsToUsd<T extends Record<string, any>>(rows: T
   if (!Array.isArray(rows) || rows.length === 0) return rows;
   const currency = rows[0]?.reportedCurrency;
   if (!currency || currency === "USD") return rows;
-  const rate = await getFxRateToUsd(currency);
-  if (rate == null) return rows.map((row) => blankFxAmounts(row, currency));
-  return rows.map((row) => {
-    const converted: any = { ...row };
-    for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
-      if (typeof converted[field] === "number") converted[field] = converted[field] * rate;
-    }
-    converted._fxConverted = { from: currency, rate };
-    return converted;
-  });
+  if (rows.every((row) => alreadyFxConverted(row))) return rows;
+  const { rate, fxSource } = await resolveFxRateToUsd(currency);
+  if (fxSource == null || typeof rate !== "number" || !Number.isFinite(rate)) {
+    return rows.map((row) => alreadyFxConverted(row) ? row : blankFxAmounts(row, currency));
+  }
+  return rows.map((row) => alreadyFxConverted(row) ? row : multiplyConverted(row, currency, rate, fxSource));
 }
 
 // === EPS Growth Calculations (formula-based, no external source needed) ===

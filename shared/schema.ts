@@ -721,6 +721,8 @@ export interface StockAnalysis {
   dcfFairValue?: number | null;
   /** Grund für dcfFairValue = null. „negativer FCF“ (#326) oder fehlender FX-Kurs. */
   dcfNaReason?: "negativer FCF" | "FX-Kurs nicht verfügbar";
+  /** Kursquelle der Statement-Umrechnung. null bei USD oder wenn FMP und Yahoo keinen Kurs liefern. */
+  fxSource?: "fmp" | "yahoo" | null;
   consistencyWarnings?: ConsistencyWarning[];
   dataTimestamp?: string; // ISO date when data was fetched
   /** Datenquelle der Analyse. 'yahoo' = C1 (#252): FMP 402, Yahoo-Fallback ohne Statements →

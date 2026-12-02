@@ -431,8 +431,10 @@ export function lastReportedQuarterLabel(input: {
   return `FY${year}`;
 }
 
-export function parseNumber(s: string | undefined): number {
-  if (!s) return 0;
+export function parseNumber(s: string | undefined): number;
+export function parseNumber(s: string | undefined, missingAsNull: true): number | null;
+export function parseNumber(s: string | undefined, missingAsNull?: boolean): number | null {
+  if (!s) return missingAsNull ? null : 0;
   let cleaned = s.replace(/,/g, "").replace(/\$/g, "").replace(/%/g, "").trim();
   let multiplier = 1;
   if (/[Tt]$/.test(cleaned)) { multiplier = 1e12; cleaned = cleaned.slice(0, -1); }
@@ -441,7 +443,8 @@ export function parseNumber(s: string | undefined): number {
   else if (/[Kk]$/.test(cleaned)) { multiplier = 1e3; cleaned = cleaned.slice(0, -1); }
   if (cleaned.startsWith("(") && cleaned.endsWith(")")) cleaned = "-" + cleaned.slice(1, -1);
   const n = parseFloat(cleaned);
-  return isNaN(n) ? 0 : n * multiplier;
+  if (isNaN(n)) return missingAsNull ? null : 0;
+  return n * multiplier;
 }
 
 export function parseCSVFromUrl(csvUrl: string): Record<string, string>[] {

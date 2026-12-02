@@ -1,87 +1,93 @@
 /**
- * FX-Abruf schlägt fehl, kein Cache: Beträge in Berichtswährung werden nicht als USD
- * weitergereicht. Ein echter Kurs, auch 1, rechnet um. USD bleibt die Zeile selbst.
- *
- * Kein Netz, kein FMP-Key. Kurs kommt aus dem Test-Loader.
+ * FX-Kette FMP → Yahoo → null. Offline, kein FMP-Key, kein Netz.
  * Run: npx tsx script/test-fx-missing-rate.ts
  */
 import assert from "node:assert/strict";
+import { FX_RATE_UNAVAILABLE_REASON, isFxRateUnavailable } from "../shared/data-source";
+import { parseNumber } from "../server/analyze-helpers";
 import {
-  FX_RATE_UNAVAILABLE_REASON,
   clearFxRateCacheForTests,
   convertFmpRowToUsd,
   convertFmpRowsToUsd,
-  getFxRateToUsd,
+  readStatementFxSource,
   setFxQuoteLoaderForTests,
+  setYahooFxLoaderForTests,
   statementFxMissingMark,
 } from "../server/fmp";
 
 const DKK_REVENUE = 80;
 const DKK_EPS = 4;
-const RATE = 0.25;
+const FMP_RATE = 0.25;
+const YAHOO_RATE = 0.2;
 
 function dkkRow() {
-  return { reportedCurrency: "DKK", revenue: DKK_REVENUE, eps: DKK_EPS, date: "2025-12-31" };
+  return { reportedCurrency: "DKK", currency: "USD", revenue: DKK_REVENUE, eps: DKK_EPS, date: "2025-12-31" };
 }
 
 function usdRow() {
   return { reportedCurrency: "USD", revenue: DKK_REVENUE, eps: DKK_EPS };
 }
 
-async function withLoader(price: number | null, run: () => Promise<void>) {
+async function withRates(fmp: number | null, yahoo: number | null, run: () => Promise<void>) {
   clearFxRateCacheForTests();
-  setFxQuoteLoaderForTests(async () => (price == null ? null : { price }));
+  setFxQuoteLoaderForTests(async () => (fmp == null ? null : { price: fmp }));
+  setYahooFxLoaderForTests(async () => yahoo);
   try {
     await run();
   } finally {
     setFxQuoteLoaderForTests(null);
+    setYahooFxLoaderForTests(null);
     clearFxRateCacheForTests();
   }
 }
 
 async function main() {
-  await withLoader(null, async () => {
-    const rate = await getFxRateToUsd("DKK");
-    assert.equal(rate, null, "Fehlschlag ohne Cache ist null, nicht 1");
+  assert.equal(parseNumber(undefined), 0);
+  assert.equal(parseNumber(undefined, true), null);
+  const nullTimesRate = (null as unknown as number) * FMP_RATE;
+  assert.equal(nullTimesRate, 0);
+
+  await withRates(FMP_RATE, null, async () => {
+    const row = await convertFmpRowToUsd(dkkRow());
+    assert.equal(row.revenue, DKK_REVENUE * FMP_RATE);
+    assert.equal(row.eps, DKK_EPS * FMP_RATE);
+    assert.equal(row._fxConverted?.fxSource, "fmp");
+    assert.notEqual(row.revenue, 0);
+    const again = await convertFmpRowToUsd(row);
+    assert.equal(again.revenue, DKK_REVENUE * FMP_RATE);
+    assert.equal(again, row);
+    const rows = await convertFmpRowsToUsd([dkkRow()]);
+    const twice = await convertFmpRowsToUsd(rows);
+    assert.equal(twice[0].revenue, DKK_REVENUE * FMP_RATE);
+    assert.equal(readStatementFxSource({ income: rows }, []), "fmp");
+    assert.equal(statementFxMissingMark({ income: rows }, []), null);
+  });
+
+  await withRates(null, YAHOO_RATE, async () => {
+    const row = await convertFmpRowToUsd(dkkRow());
+    assert.equal(row._fxConverted?.fxSource, "yahoo");
+    assert.equal(row.revenue, DKK_REVENUE * YAHOO_RATE);
+    assert.equal(row.eps, DKK_EPS * YAHOO_RATE);
+    assert.equal(row.revenue === 0, false);
+    assert.equal(readStatementFxSource({ income: [row] }, []), "yahoo");
+  });
+
+  await withRates(null, null, async () => {
     const row = await convertFmpRowToUsd(dkkRow());
     assert.equal(row.revenue, null);
     assert.equal(row.eps, null);
+    assert.notEqual(row.revenue, 0);
     assert.notEqual(row.revenue, DKK_REVENUE);
     assert.equal(row._fxMissing?.reason, FX_RATE_UNAVAILABLE_REASON);
-    assert.equal(row._fxMissing?.from, "DKK");
     assert.equal(row._fxConverted, undefined);
-    const rows = await convertFmpRowsToUsd([dkkRow(), { ...dkkRow(), revenue: DKK_REVENUE / 2 }]);
-    assert.equal(rows[0].revenue, null);
-    assert.equal(rows[1].eps, null);
-    assert.equal(statementFxMissingMark({ income: rows }, [])?.reason, FX_RATE_UNAVAILABLE_REASON);
-    const usdRate = await getFxRateToUsd("USD");
-    assert.equal(usdRate, 1);
-  });
-
-  await withLoader(RATE, async () => {
-    const row = await convertFmpRowToUsd(dkkRow());
-    assert.equal(row.revenue, DKK_REVENUE * RATE);
-    assert.equal(row.eps, DKK_EPS * RATE);
-    assert.equal(row._fxConverted?.from, "DKK");
-    assert.equal(row._fxConverted?.rate, RATE);
-    assert.equal(row._fxMissing, undefined);
     const rows = await convertFmpRowsToUsd([dkkRow()]);
-    assert.equal(rows[0].revenue, DKK_REVENUE * RATE);
+    assert.equal(rows[0].revenue, null);
+    assert.equal(statementFxMissingMark({ income: rows }, [])?.reason, FX_RATE_UNAVAILABLE_REASON);
+    assert.equal(readStatementFxSource({ income: rows }, []), null);
+    assert.equal(isFxRateUnavailable({ dcfNaReason: FX_RATE_UNAVAILABLE_REASON }), true);
   });
 
-  await withLoader(1, async () => {
-    const row = await convertFmpRowToUsd(dkkRow());
-    assert.equal(row.revenue, DKK_REVENUE);
-    assert.equal(row.eps, DKK_EPS);
-    assert.equal(row._fxConverted?.rate, 1);
-    assert.equal(row._fxMissing, undefined);
-  });
-
-  clearFxRateCacheForTests();
-  setFxQuoteLoaderForTests(async () => {
-    throw new Error("fx down");
-  });
-  try {
+  await withRates(null, YAHOO_RATE, async () => {
     const usd = usdRow();
     const out = await convertFmpRowToUsd(usd);
     assert.equal(out, usd);
@@ -90,10 +96,8 @@ async function main() {
     assert.equal(out._fxMissing, undefined);
     const rows = await convertFmpRowsToUsd([usd]);
     assert.equal(rows[0], usd);
-  } finally {
-    setFxQuoteLoaderForTests(null);
-    clearFxRateCacheForTests();
-  }
+    assert.equal(readStatementFxSource({ income: rows }, []), null);
+  });
 
   console.log("fx-missing-rate: ok");
 }

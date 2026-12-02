@@ -125,6 +125,7 @@ import {
   convertFmpRowsToUsd,
   FX_RATE_UNAVAILABLE_REASON,
   statementFxMissingMark,
+  readStatementFxSource,
   reportedAmount,
   reportedGrowthPct,
   reportedSharePct,
@@ -771,6 +772,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const totalEquity = parseNumber(String(bsLatest.totalStockholdersEquity ?? bsLatest.totalEquity ?? 0));
       const totalAssets = parseNumber(String(bsLatest.totalAssets ?? 0));
       const netDebt = totalDebt - cashEquivalents;
+      const fxOut = (value: number, rawMissing: boolean): number | null =>
+        statementFxMissing && rawMissing ? null : value;
 
       // Ratios
       const ratioLatest = ratios[0] ?? {};
@@ -1877,20 +1880,31 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       const financialStatements = {
         incomeStatement: {
-          revenue, revenueGrowth,
-          grossProfit, grossMargin,
-          operatingIncome, operatingMargin,
-          netIncome, netMargin,
-          ebitda, ebitdaMargin,
+          revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+          revenueGrowth,
+          grossProfit: fxOut(grossProfit, incomeLatest.grossProfit == null),
+          grossMargin,
+          operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+          operatingMargin,
+          netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+          netMargin,
+          ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+          ebitdaMargin,
           eps: epsTTM, epsGrowth: epsGrowth5Y,
         },
         balanceSheet: {
-          totalAssets, totalLiabilities: totalLiab, totalEquity,
-          cashEquivalents, totalDebt, netDebt,
+          totalAssets: fxOut(totalAssets, bsLatest.totalAssets == null),
+          totalLiabilities: totalLiab, 
+          totalEquity: fxOut(totalEquity, bsLatest.totalStockholdersEquity == null && bsLatest.totalEquity == null),
+          cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
+          totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+          netDebt: fxOut(netDebt, bsLatest.totalDebt == null && bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
           debtToEquity, currentRatio,
         },
         cashFlow: {
-          operatingCashFlow: operatingCF, capex, fcf: fcfTTM,
+          operatingCashFlow: fxOut(operatingCF, cfLatest.operatingCashFlow == null && cfLatest.netCashProvidedByOperatingActivities == null),
+          capex: fxOut(capex, cfLatest.capitalExpenditure == null && cfLatest.capitalExpenditures == null),
+          fcf: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
           fcfMargin, fcfPerShare,
         },
         health,
@@ -2098,7 +2112,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         beta5Y: beta,
         beta,
         betaLive,
-        fcfTTM,
+        fcfTTM: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
         fcfMargin,
         fcfAvailable,
         ...(fcfCapexHint ? { fcfCapexHint } : {}),
@@ -2112,12 +2126,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         fcfYieldYoyAvailable,
         fcfMarginYoyPp,
         fcfMarginYoyAvailable,
-        revenue,
-        ebitda,
-        operatingIncome,
-        netIncome,
-        totalDebt,
-        cashEquivalents,
+        revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+        ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+        operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+        netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+        totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+        cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
         enterpriseValue: marketCap + Math.max(0, netDebt),
 
         // Section 10: TechnicalChart reads historicalPrices[]
@@ -2231,6 +2245,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         llmModelUsed,
         dataSource: yahooOnly ? "yahoo" as const : "fmp" as const,
         ...(yahooOnly ? { valuationNotice: YAHOO_NO_VALUATION_NOTICE } : {}),
+        ...(!yahooOnly && statementFxMissing ? { valuationNotice: FX_RATE_UNAVAILABLE_REASON } : {}),
+        fxSource: statementFxMissing ? null : readStatementFxSource(financials, analyst?.estimates),
         ...(adrInfo ? { adrSource: adrInfo } : {}),
         dataTimestamp: new Date().toISOString(),
         _useLLM: useLLM,
