@@ -1489,6 +1489,8 @@ function foreignChapterPhrase(chapterId: string, spoken: string, sheet: SpeechSh
   return null;
 }
 
+const ANCHOR_FACT = /^(?:ra_|inv_|china_geo$|logic$|regions$|asia$)/;
+
 function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): string | null {
   const sequences: Record<string, string[]> = {
     inversion: ["ra_pt", "ra_damage", "ra_target", "ra_upside", "inv_dcf", "inv_gap", "inv_note"],
@@ -1502,8 +1504,21 @@ function anchorOrder(chapterId: string, spoken: string, facts: SpeechFact[]): st
     const fact = facts.find(item => item.id === id);
     if (!fact) continue;
     const at = spoken.indexOf(fact.spoken);
-    if (at < 0 || at < last) return id;
+    if (at < 0) continue;
+    if (at < last) return id;
     last = at;
+  }
+  return null;
+}
+
+function missingAnchor(chapterId: string, spoken: string, sheet: SpeechSheet): string | null {
+  if (chapterId !== "inversion") return null;
+  const extra = sheet.codeLines.filter(line => line.chapterId === "inversion").map(line => line.spoken).join(" ");
+  const covered = `${spoken} ${extra}`;
+  for (const id of ["ra_upside", "inv_dcf"]) {
+    const fact = sheet.facts.find(item => item.id === id);
+    if (!fact) continue;
+    if (!covered.includes(fact.spoken)) return id;
   }
   return null;
 }
@@ -1537,6 +1552,8 @@ export function verifyChapter(chapterId: string, raw: string, sheet: SpeechSheet
   if (foreignPhrase) note("chapter", foreignPhrase);
   const order = anchorOrder(chapterId, spoken, facts);
   if (order) note("order", order);
+  const absentAnchor = missingAnchor(chapterId, spoken, sheet);
+  if (absentAnchor) note("missing_anchor", absentAnchor);
   const prep = spoken.match(DOUBLED_PREP);
   if (prep?.[0]) note("prep", prep[0].toLowerCase());
   const company = spoken ? companyLexiconHit(spoken, sheet) : null;
@@ -2122,6 +2139,7 @@ function sheetFromHoldout(pack: HoldoutNamePack, language: PodcastLanguage, chap
     ...pack.regions.map((name, index) => ({ id: `region_${index}`, spoken: name, source: "holdout.regions" })),
   ];
   for (const id of CHAPTER_FACT_IDS[chapterId] ?? []) {
+    if (ANCHOR_FACT.test(id)) continue;
     if (!facts.some(fact => fact.id === id)) facts.push({ id, spoken: slot, source: "holdout.slot" });
   }
   return {
