@@ -59,3 +59,11 @@ Siehe [[Regeln/CloudAgent-Budget zuerst]].
 - Die Regel „AAPL statt SAP.DE“ bleibt in [[Regeln/Hard Limits]] und in `.cursor/rules/project-memory.mdc`. Der Vermerk „Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.“ wird ersetzt durch: Quelle: Philip 02.12.2026 20:36 Europe/Madrid, Begründung: .DE sind weiterhin Yahoo-Ticker. Eingeführt mit [#530](https://github.com/1719842374/Aktienanalyst/pull/530) (`0f9335e856688fecf11c53d72aaff54670218744`, 02.12.2026 18:05 +01:00), dort Zeile 36 bzw. Zeile 26.
 - Ersatzlos gestrichen: „Vor Änderungen an analyze-route.ts Stabschef fragen (Quelle wird mit Philip geklärt)“. Stand vorher in [[Regeln/Hard Limits]] Zeile 31 und in `.cursor/rules/project-memory.mdc` Zeile 21, eingeführt mit demselben Commit #530. Kein Ersatzsatz.
 - `researcher.ts` nicht anfassen bleibt unverändert, einschließlich des Vermerks „Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.“
+
+## 2026-12-02 — zweite .L-Datenquelle bleibt
+
+- 21:18 Europe/Madrid, Philip (Antwort „Beide bleiben“): Regel bleibt, Philip 02.12.2026 21:18 Europe/Madrid. „Keine zweite `.L`-Datenquelle. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.“ steht in [[Regeln/Hard Limits]] und in `.cursor/rules/project-memory.mdc` byte-gleich zu main `0f9335e8`. Die Zeile auf main nennt nicht „Quelle Philip 18.10.2026 14:15“; diese Angabe wurde nicht eingesetzt.
+
+## 2026-12-02 — ETF-Sperre auf dem Aktien-Dashboard bleibt
+
+- 21:18 Europe/Madrid, Philip (Antwort „Beide bleiben“): Regel bleibt, Philip 02.12.2026 21:18 Europe/Madrid. ETF-Sperre im Code bleibt, kein Code-Ticket. „ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.“ steht in [[Regeln/Hard Limits]] und in `.cursor/rules/project-memory.mdc` byte-gleich zu main `0f9335e8`. Die Zeile auf main nennt nicht „Quelle Philip 25.10.2026“; diese Angabe wurde nicht eingesetzt.
