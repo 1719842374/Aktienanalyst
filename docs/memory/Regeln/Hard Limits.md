@@ -28,7 +28,8 @@ Zusammengestellt aus den vorliegenden Quellen. Nichts hier ist neu erfunden; wo 
 Die folgenden Punkte stehen in der laufenden Team-Koordination als weiterhin geltende Hard Limits, lagen beim Anlegen dieses Vaults aber nicht als eigener datierter Block unter `/workspace/audit/*.txt` (nur Box, für Cloud-Agenten nicht lesbar) vor:
 
 - Nicht direkt auf `main` pushen (Merges nur über die GitHub-Lane nach GO/PASS, siehe oben).
-- `analyze-route.ts` und `researcher.ts` nicht anfassen. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
+- Vor Änderungen an analyze-route.ts Stabschef fragen (Quelle wird mit Philip geklärt)
+- `researcher.ts` nicht anfassen. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - Keine zweite `.L`-Datenquelle. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - ETFs bleiben auf dem Aktien-Dashboard gesperrt. Datierte Quelle wird nachgetragen; gilt bis Philip anders entscheidet.
 - Keine `.DE`-Tests/Specs. Quelle: Philip 18.11.2026 21:59.
