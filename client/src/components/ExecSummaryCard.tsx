@@ -10,10 +10,9 @@ import { execEntryLinesFromFazit } from "@/lib/execEntryFromFazit";
 import { buildFazitSignal, prepareFazitMetrics } from "@/lib/fazit-signal";
 import { buildBiasDecision } from "../../../shared/bias-fixes";
 import {
-  fragilityDotClass,
-  fragilityFrameClass,
   fragilityTooltip,
   formatFragilityNumber,
+  type FragilityColor,
   type RevenueFragility,
 } from "../../../shared/revenue-fragility";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -25,8 +24,27 @@ import { PodcastPlayer } from "@/components/PodcastPlayer";
 import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
 import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
+/** Volle Klassennamen hier, weil tailwind.config.ts nur client/src scannt. */
+function fragilityChrome(color: FragilityColor): { frame: string; dot: string } {
+  switch (color) {
+    case "green":
+      return { frame: "border border-emerald-600 bg-transparent", dot: "bg-emerald-600" };
+    case "yellow":
+      return { frame: "border border-amber-500 bg-transparent", dot: "bg-amber-500" };
+    case "red":
+      return { frame: "border border-red-600 bg-transparent", dot: "bg-red-600" };
+    case "na":
+      return { frame: "border border-zinc-400 bg-transparent", dot: "bg-zinc-400" };
+    default: {
+      const neverColor: never = color;
+      return neverColor;
+    }
+  }
+}
+
 function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
   const color = fragility?.color ?? "na";
+  const chrome = fragilityChrome(color);
   const tooltip = fragilityTooltip(fragility);
   const ready = fragility?.status === "ok" && fragility.f != null && fragility.nEff != null;
   return (
@@ -39,9 +57,9 @@ function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
             data-color={color}
             data-dimension={fragility?.dimension ?? ""}
             title={tooltip}
-            className={`inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 rounded-md px-2 py-1 text-left text-[11px] font-medium leading-snug text-foreground ${fragilityFrameClass(color)}`}
+            className={`inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 rounded-md px-2 py-1 text-left text-[11px] font-medium leading-snug text-foreground ${chrome.frame}`}
           >
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${fragilityDotClass(color)}`} aria-hidden="true" />
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${chrome.dot}`} aria-hidden="true" />
             <span>Umsatzkonzentration</span>
             {ready && fragility ? (
               <>

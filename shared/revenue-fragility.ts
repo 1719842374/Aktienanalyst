@@ -129,40 +129,6 @@ export function formatFragilityNumber(value: number): string {
   return text.endsWith(",") ? text.slice(0, -1) : text;
 }
 
-export function fragilityFrameClass(color: FragilityColor): string {
-  switch (color) {
-    case "green":
-      return "border border-emerald-600 bg-transparent";
-    case "yellow":
-      return "border border-amber-500 bg-transparent";
-    case "red":
-      return "border border-red-600 bg-transparent";
-    case "na":
-      return "border border-zinc-400 bg-transparent";
-    default: {
-      const neverColor: never = color;
-      return neverColor;
-    }
-  }
-}
-
-export function fragilityDotClass(color: FragilityColor): string {
-  switch (color) {
-    case "green":
-      return "bg-emerald-600";
-    case "yellow":
-      return "bg-amber-500";
-    case "red":
-      return "bg-red-600";
-    case "na":
-      return "bg-zinc-400";
-    default: {
-      const neverColor: never = color;
-      return neverColor;
-    }
-  }
-}
-
 export function fragilityTooltip(view: RevenueFragility | null | undefined): string {
   const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE];
   if (!view || view.status !== "ok" || view.largestName == null || view.largestSharePct == null || view.segmentCount == null || view.nEff == null) {

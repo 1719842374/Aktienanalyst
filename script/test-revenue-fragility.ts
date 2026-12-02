@@ -2,8 +2,10 @@
  * Fragilitäts-Ampel Release 1. Nur Anzeige, kein Score-Einfluss.
  * Ausführen: npx tsx script/test-revenue-fragility.ts
  */
-import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { calculateDCF } from "../shared/valuation-signal";
 import { computeOverallScore } from "../shared/bias-fixes";
 import {
@@ -12,9 +14,7 @@ import {
   FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
   FRAGILITY_THRESHOLDS_V1,
   computeRevenueFragility,
-  fragilityDotClass,
   fragilityFStar,
-  fragilityFrameClass,
   fragilityTooltip,
   isResidualSegmentName,
 } from "../shared/revenue-fragility";
@@ -102,7 +102,7 @@ console.log("\n=== n/a, grau, nie grün ===");
   });
   check("ein Segment: n/a", one.status === "na" && one.color === "na");
   check("ein Segment nennt den Grund", (one.reason ?? "").includes("Nur ein Segment gemeldet"));
-  check("ein Segment ist nicht grün", one.color !== "green" && !fragilityFrameClass("na").includes("emerald"));
+  check("ein Segment ist nicht grün", one.color !== "green");
 
   const thin = computeRevenueFragility({
     product: {
@@ -319,8 +319,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
   check("Produkt 50 % löst die Einzelregel nicht aus, Region 55 % schon", regionBoth.product.largestSharePct === 50 && regionBoth.singleSegmentTriggers?.length === 1 && regionBoth.singleSegmentTriggers[0]?.dimension === "region" && regionBoth.singleSegmentTriggers[0]?.segmentName === "Nord");
   check("Tooltip nennt Treiber Region Nord 55 %", fragilityTooltip(regionBoth).includes("Dimension: Produkt") && fragilityTooltip(regionBoth).includes("Treiber: Region · Nord 55 %"));
 
-  // 10-K FY2025, Acc. 0000320193-25-000079, Jahr bis 27.09.2025, Mio. USD.
+  // Fixture „10-K-Kategorien“, nicht der Live-Pfad. Acc. 0000320193-25-000079, Jahr bis 27.09.2025, Mio. USD.
   // Fünf Produktkategorien und fünf berichtspflichtige Segmente, Summe je 416161. Kein Korrekturfaktor.
+  // F* bleibt eine Formelprobe und keine Live-Spalte.
   const aapl10k = computeRevenueFragility({
     product: {
       source: "sec",
@@ -345,9 +346,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("AAPL 10-K FY2025 Produkt-F 34,09", close(aapl10k.product.f, 34.09, 2), String(aapl10k.product.f));
-  check("AAPL 10-K FY2025 Region-F 29,01", close(aapl10k.region.f, 29.01, 2), String(aapl10k.region.f));
-  check("AAPL iPhone 50,36 % ist rot über die 50-%-Regel", close(aapl10k.largestSharePct, 50.36, 2) && aapl10k.largestName === "iPhone" && aapl10k.color === "red" && aapl10k.singleSegmentRed === true && aapl10k.dimension === "product", `${aapl10k.largestSharePct} ${aapl10k.color}`);
+  check("Fixture 10-K-Kategorien, nicht Live-Pfad: Produkt-F 34,09", close(aapl10k.product.f, 34.09, 2), String(aapl10k.product.f));
+  check("Fixture 10-K-Kategorien, nicht Live-Pfad: Region-F 29,01", close(aapl10k.region.f, 29.01, 2), String(aapl10k.region.f));
+  check("Fixture 10-K-Kategorien, nicht Live-Pfad: iPhone 50,36 % rot", close(aapl10k.largestSharePct, 50.36, 2) && aapl10k.largestName === "iPhone" && aapl10k.color === "red" && aapl10k.singleSegmentRed === true && aapl10k.dimension === "product", `${aapl10k.largestSharePct} ${aapl10k.color}`);
   check("AAPL Tooltip nennt Dimension Produkt", fragilityTooltip(aapl10k).includes("Dimension: Produkt") && fragilityTooltip(aapl10k).includes("Treiber: Produkt · iPhone"));
   check("AAPL fünf Regionen", aapl10k.region.segmentCount === 5);
 
@@ -362,7 +363,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     },
     region: { source: "none", segments: [] },
   });
-  check("90/10 hat F 82 und ist rot", close(ninety.f, 82) && ninety.color === "red", String(ninety.f));
+  check("Rechenfixture 90/10, kein Ticker: F 82 und rot", close(ninety.f, 82) && ninety.color === "red", String(ninety.f));
 
   // Microsoft 10-K, Acc. 0000950170-25-100235, Jahr bis 30.06.2025, Mio. USD. Kein Korrekturfaktor.
   const msft10k = computeRevenueFragility({
@@ -384,7 +385,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("MSFT 10-K FY2025 Produkt-F 36,38 und Region-F 50,03", close(msft10k.product.f, 36.38, 2) && close(msft10k.region.f, 50.03, 2), `${msft10k.product.f} ${msft10k.region.f}`);
+  check("Fixture 10-K-Kategorien, nicht Live-Pfad: MSFT Produkt-F 36,38 und Region-F 50,03", close(msft10k.product.f, 36.38, 2) && close(msft10k.region.f, 50.03, 2), `${msft10k.product.f} ${msft10k.region.f}`);
   check("MSFT zwei Regionen, Anzeige Region, rot schon über F", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.color === "red" && (msft10k.f ?? 0) >= 50);
 }
 
@@ -416,16 +417,31 @@ console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
   check("keine Hysterese mehr", !moduleSource.includes("FRAGILITY_SINGLE_SEGMENT_HYSTERESIS_PCT_V1") && !moduleSource.includes("previousSingleSegmentRed"));
 }
 
-console.log("\n=== Farbe nur Rahmen und Punkt ===");
+console.log("\n=== Farbe nur Rahmen und Punkt, Klassen im Client-Scan ===");
 {
-  for (const color of ["green", "yellow", "red", "na"] as const) {
-    const frame = fragilityFrameClass(color);
-    const dot = fragilityDotClass(color);
-    check(`${color}: Rahmen ohne Vollfläche`, frame.includes("bg-transparent") && frame.includes("border") && !/bg-(red|emerald|amber|green|yellow)-/.test(frame), frame);
-    check(`${color}: Punkt trägt die Farbe`, dot.includes("bg-"), dot);
-  }
   const card = readFileSync(new URL("../client/src/components/ExecSummaryCard.tsx", import.meta.url), "utf8");
   check("UI-Anker unter der Executive Summary", card.includes('data-testid="exec-summary-fragility"') && card.includes("Umsatzkonzentration"));
+  check("grün, gelb und rot stehen als ganze Klassen in der Karte", card.includes("border-emerald-600") && card.includes("bg-emerald-600") && card.includes("border-amber-500") && card.includes("bg-amber-500") && card.includes("border-red-600") && card.includes("bg-red-600") && card.includes("bg-transparent"));
+  check("n/a ist grau", card.includes("border-zinc-400") && card.includes("bg-zinc-400"));
+  const shared = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
+  check("shared/ trägt keine Tailwind-Farbklassen", !shared.includes("border-red-600") && !shared.includes("bg-red-600"));
+  const cssDir = mkdtempSync(join(tmpdir(), "fragility-css-"));
+  const cssPath = join(cssDir, "built.css");
+  const built = spawnSync(
+    "npx",
+    ["tailwindcss", "-c", "tailwind.config.ts", "-i", "client/src/index.css", "-o", cssPath],
+    {
+      encoding: "utf8",
+      timeout: 120000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        NODE_PATH: process.env.NODE_PATH,
+      },
+    },
+  );
+  const css = built.status === 0 ? readFileSync(cssPath, "utf8") : "";
+  check("gebautes CSS enthält rot, gelb und grün", built.status === 0 && css.includes("border-red-600") && css.includes("bg-red-600") && css.includes("border-amber-500") && css.includes("bg-amber-500") && css.includes("border-emerald-600") && css.includes("bg-emerald-600"), built.stderr?.slice(0, 240));
 }
 
 console.log("\n=== Score, Rating, DCF byte-gleich ===");
