@@ -12,8 +12,8 @@ Dieses Skript ändert keinen Score und läuft nicht in CI.
 Spot: Binance BTCUSDT 1d, data.binance.vision, nur vollständig geschlossene Kerzen.
 USD-M: dieselbe Börse, futures/um, für das Tief nach dem Hoch 2025-10-07.
 
-Aufruf: python3 script/btc-hysteresis-k-comparison.py --fixtures
-Der volle Lauf lädt das Archiv und ist nicht der CI-Pflichtteil.
+Aufruf offline: python3 script/btc-hysteresis-k-comparison.py --fixtures-only
+Der volle Lauf lädt Binance, USD-M, blockchain.info und Funding. Er ist nicht der CI-Pflichtteil.
 """
 
 from __future__ import annotations
@@ -1067,7 +1067,11 @@ def report_live_case(dates: list[str], closes: list[float], spreads: list[float 
     path = signal_path(closes, cross["index"], cross["type"], bars) if bars >= 1 else None
     sigma = prior_horizon_sigma(closes, cross["index"], 90)
     ret = None if path is None else path["ret"]
-    print(f"  ret_since={ret} mae_since={None if path is None else path['mae']} sigma90={sigma} multiple={None if ret is None or not sigma else ret / sigma}")
+    print(
+        f"  ret_since={ret} mae_since={None if path is None else path['mae']} "
+        f"mfe_since={None if path is None else path['mfe']} sigma90={sigma} "
+        f"multiple={None if ret is None or not sigma else ret / sigma}"
+    )
 
     def window_high(start: str, end: str) -> tuple[str, float, int]:
         best = None
@@ -1077,16 +1081,31 @@ def report_live_case(dates: list[str], closes: list[float], spreads: list[float 
         assert best is not None
         return best
 
-    high_day, high_px, high_i = window_high("2023-01-01", dates[last])
-    bear_day, bear_px, _ = window_high("2020-01-01", "2022-12-31")
-    print(f"  cycle2026 high={high_day} {high_px:.2f} dd_today={closes[last] / high_px - 1:.4f}")
-    age = last - high_i
-    bear_i = dates.index(bear_day)
-    parallel = bear_i + age
-    if parallel < len(closes):
-        print(f"  cycle2022 high={bear_day} {bear_px:.2f} parallel={dates[parallel]} px={closes[parallel]:.2f} dd={closes[parallel] / bear_px - 1:.4f} age={age}")
-    else:
-        print(f"  cycle2022 high={bear_day} {bear_px:.2f} parallel=past end age={age}")
+    def close_on(day: str) -> tuple[int, float] | None:
+        if day not in dates:
+            return None
+        index = dates.index(day)
+        return index, closes[index]
+
+    named_high = close_on("2025-10-07")
+    named_2022 = close_on("2021-11-09")
+    trough = close_on("2026-07-01")
+    if named_high is not None:
+        high_i, high_px = named_high
+        age = last - high_i
+        print(f"  named_high 2025-10-07 {high_px:.2f} dd_today={closes[last] / high_px - 1:.4f} age={age}")
+        if trough is not None:
+            print(f"  trough 2026-07-01 {trough[1]:.2f} dd_from_named={trough[1] / high_px - 1:.4f}")
+        if named_2022 is not None:
+            bear_i, bear_px = named_2022
+            parallel = bear_i + age
+            if parallel < len(closes):
+                print(
+                    f"  named_2022 2021-11-09 {bear_px:.2f} parallel={dates[parallel]} "
+                    f"px={closes[parallel]:.2f} dd={closes[parallel] / bear_px - 1:.4f} age={age}"
+                )
+    scanned_high, scanned_px, _ = window_high("2023-01-01", dates[last])
+    print(f"  window_max_since_2023 {scanned_high} {scanned_px:.2f}")
     groups = {"A15": [], "A3": []}
     unconfirmed = {"2020-02-18", "2020-03-25", "2023-09-12"}
     for item in raw:
@@ -1336,7 +1355,7 @@ def pinned_fixture() -> list[dict]:
 
 def main() -> None:
     run_fixtures()
-    if "--fixtures" in sys.argv:
+    if "--fixtures-only" in sys.argv or "--fixtures" in sys.argv:
         assert_pinned_crosses(pinned_fixture())
         return
     spot_base = "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1d/BTCUSDT-1d-{ym}.zip"

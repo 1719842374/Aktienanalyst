@@ -4,7 +4,7 @@ Stand: 2026-12-02. Ist-SHA `origin/main` `981c9d0ad0c3475e868ba4c68e88b0c6b5bf6b
 
 Diese Datei ist die einzige bindende Spec.
 
-Nur Vorschlag. Kein Trading-System, keine Score-, Rating-, Entry- oder Kursziel-Änderung, kein Push nach `main`. 15 % und 30 % sind keine Schwellen in diesem Vorschlag. Den Zyklusvergleich 2022/2026 und die Quellenprüfung (Hashrate, STH/LTH, Hyperliquid, OTC, Liquidationskarte) macht Infra; sie stehen hier nicht.
+Nur Vorschlag. Kein Trading-System, keine Score-, Rating-, Entry- oder Kursziel-Änderung, kein Push nach `main`. 15 % und 30 % sind keine Schwellen in diesem Vorschlag. Den Zyklusvergleich 2022/2026 rechnet diese Spec, weil Philip ihn hier verlangt. Die Quellenprüfung (Hashrate, STH/LTH, Hyperliquid, OTC, Liquidationskarte) bleibt bei Infra.
 
 ## Soll-Ist
 
@@ -225,7 +225,7 @@ Jede Regel hat die gespiegelte Death-Fassung über `side`. Ein Test, der nur Gol
 
 Rein synthetisch, `npx tsx script/…`, Hilfsfunktion `check` wie in `script/test-btc-chart-signals.ts`. Kein Netz, keine festen Kurse aus 2022 oder 2026, keine 0,15 und keine 0,30 im Produktionspfad. Die Fixture-Barriere im Passage-Test ist ein Testargument.
 
-`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Der CI-Pflichtaufruf ist `.github/workflows/btc-hysteresis-k-comparison.yml`: `python3 script/btc-hysteresis-k-comparison.py --fixtures`. Die Ausgabe muss `FIXTURES ok` und `PINNED ok` enthalten. Der volle Lauf mit Archiv-Download ist im Workflow optional (`continue-on-error`) und kein Pflichtteil. Geprüft wird im Pflichtteil: MAD = 0 ergibt `None` und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
+`script/test-btc-hysteresis-default.ts`, `script/test-btc-first-passage.ts` und `script/test-btc-crowding-scale.ts` sind noch nicht geliefert (offen). Der CI-Pflichtaufruf ist `.github/workflows/btc-hysteresis-k-comparison.yml`: `python3 script/btc-hysteresis-k-comparison.py --fixtures-only`, offline. Die Ausgabe muss `FIXTURES ok` und `PINNED ok` enthalten. `PINNED` prüft dort eine synthetische Reihe, ohne Archiv. Der volle Lauf mit Binance, USD-M, blockchain.info und Funding ist nightly oder `workflow_dispatch`, nicht der Pflicht-Check. Geprüft wird im Pflichtteil: MAD = 0 ergibt `None`, die Anzeige ist `kein Wert`, und der Tag mit \(k \ne 0\) committet nicht. Gegen-Cross bei Freeze+1 und bei Freeze+40 wird `SUPERSEDED`, die Freeze-Farbe bleibt Grün. Gegen-Cross vor dem Freeze wird `false_signal` und Grau. 4/4 an Bar 89 ist bestätigt, an Bar 90 und 91 nicht (Gelb). \(\sigma\) an \(t\) ändert sich nicht, wenn der Schluss an \(t\) geändert wird. Die Anzeigeregel `n_H < 8` ergibt den Text `n_H = x < 8, keine Schätzung`. Die Zählung von \(n_H\) auf der BTC-Reihe ist Test offen. Die alten Festwerte 1.41, 1.373 und 0.90 werden nicht als Assert geprüft.
 
 `script/test-btc-hysteresis-default.ts`
 
@@ -543,19 +543,37 @@ Zwischen A und B wechseln 2 von 18 den Status: DC 2020-03-25 und DC 2023-09-12. 
 
 Unter A liegen die drei ohne 4/4 signalgerichtet unter einer historischen 90-Bar-Standardabweichung. 2020-02-18: Signal 30/90 −0.394/−0.042, MAE −0.528/−0.528, MFE −0.023/−0.018, σ90 0.764. 2020-03-25: −0.124/−0.441, MAE −0.124/−0.528, MFE 0.119/0.119, σ90 0.750. 2023-09-12: −0.036/−0.597, MAE −0.083/−0.709, MFE −0.015/−0.015, σ90 0.643. Einordnung jeweils „unter der Schwelle“. \(n = 3\), in-sample, keine Inferenz.
 
+## Entscheidungstabelle
+
+Keine Variante ist festgelegt. B bestätigt zwei Death Crosses, deren 90-Bar-Signalrendite negativ ist: 2020-03-25 und 2023-09-12. Rückfälle von 4/4 auf 3/4 oder tiefer: Median 2 bei A, 5,5 bei B. Der laufende Fall und der Crowding-Index stehen darunter. Philip entscheidet.
+
+| | A | B | laufender Fall 2026-12-01 |
+|---|---|---|---|
+| 4/4 in 90 | 15 | 17 | GC 2026-09-08, 54 Bars, beide 1/4, gelb |
+| nie | 3 | 1 | |
+| Rückfall-Median | 2 | 5,5 | |
+| gegen das Signal bestätigt | | DC 2020-03-25, DC 2023-09-12 | Signalrendite seit dem Kreuz −0.239 |
+
 ## Laufender Fall 2026
 
-Letztes offenes Kreuz auf Binance-Spot BTCUSDT 1d: Golden Cross 2026-09-08. Stand der Reihe 2026-12-01, Schluss 59696.32, 54 Bars seit dem Kreuz. Keine Prognose.
+Letztes offenes Kreuz auf Binance-Spot BTCUSDT 1d: Golden Cross 2026-09-08. Letzte geschlossene Kerze 2026-12-01, Schluss 59696.32, 54 Bars seit dem Kreuz. Keine Prognose.
 
-Am letzten Bar sind unter beiden Quartetten 1 von 4 Kriterien erfüllt (nur MA50 > MA200). Die Ampel ist gelb, nicht grün. Variante A und Variante B liegen an diesem Bar gleich.
+| Quartett | Kriterien am 2026-12-01 | Ampel |
+|---|---|---|
+| A `macdAboveSignal` | 1 von 4, nur MA50 > MA200 | gelb |
+| B `macdRising` | 1 von 4, nur MA50 > MA200 | gelb |
 
-Zyklus-Hoch ist das maximale Tages-Schluss im Fenster ab 2023-01-01 bis zum letzten Bar: 2025-10-06, 124658.54. Drawdown bis 2026-12-01: −52.1 %. Philips grobe Schätzung „über 30 %“ ist nicht als Zahl übernommen. Der parallele Zyklus 2022 hat das Schluss-Maximum am 2021-11-08, 67525.83, Fenster 2020-01-01 bis 2022-12-31. Dieselbe Altersdifferenz, 391 Bars nach dem Hoch, liegt am 2022-12-04 bei 17105.70, Drawdown −74.7 %. Die grobe Schätzung „etwa 15 %“ ist nicht dieser Wert.
+Grün oder Rot gäbe es nur bei 4/4. Signalrendite seit dem Kreuz −0.239, MAE −0.239, MFE 0.104. σ90 vor dem Kreuz 0.549, Vielfaches −0.44.
 
-Die Rendite seit dem Kreuz in Signalrichtung ist −0.239, MAE im selben Fenster ebenfalls −0.239. σ90 der 90-Bar-Renditen vor dem Kreuz ist 0.549, das Vielfache ist −0.44. Gegen die Rendite der übrigen 14 bestätigten Kreuze über denselben Horizont, soweit die Reihe reicht, liegt das empirische Perzentil bei 0.14 (n = 14). Gegen die 3 unbestätigten Kreuze liegt es bei 1.0 (n = 3). Das ist Beschreibung, in-sample, keine Schätzung eines künftigen Pfads.
+Das genannte Zyklus-Hoch ist der Schluss am 07.10.2025 auf derselben Spot-Reihe: 121332.95. Drawdown bis 2026-12-01: −50.8 %, 390 Bars nach dem Hoch. Der parallele Punkt 2022 ist 390 Bars nach dem Schluss am 09.11.2021 (66947.66), also 2022-12-04, Schluss 17105.70, Drawdown −74.4 %. Philips grobe 31 % und 15 % sind nicht diese Zahlen.
+
+Die Tabelle bei `:286` ist ein anderer Punkt: blockchain.info, Hoch 07.10.2025 124777 USD, Tief 01.07.2026 58534 USD, Drawdown −53,1 %. Das ist das Tief dieser Quelle, nicht die letzte Kerze. Auf Binance-Spot liegt der Schluss am 01.07.2026 bei 60024, Drawdown vom Spot-Schluss des 07.10.2025 −50.5 %. Heute, 2026-12-01, ist auf dieser Reihe 59696.32, also nahe diesem Julipunkt und nicht eine Erholung darüber. Quelle und Stichtag erklären den Abstand zu −53,1 %.
+
+Einordnung der Rendite seit dem Kreuz, gleicher Horizont soweit die Reihe reicht, empirisches Perzentil (Anteil der Vergleichswerte ≤ −0.239). Gegen die übrigen 14 bestätigten Kreuze: 0.14 (n = 14). Gegen die 3 unbestätigten: 1.0 (n = 3). In-sample, keine Prognose.
 
 ## Hebel, Vorschlag
 
-Auf `origin/main` `981c9d0a` findet `git grep` nach Open Interest, Funding und Long/Short in `*.ts`, `*.tsx` und `*.md` keine Treffer. Eine laufende OI-Quelle im App-Code gibt es nicht. Offene PRs mit BTC-Bezug: #498 ist eine Doku-Spec, #536 ist dieser Vorschlag. Keine von beiden bringt eine OI-Serie in `client/` oder `server/`.
+Der Crowding-Index ist oben bei `:152` und `:162` definiert. Auf `origin/main` `981c9d0a` findet `git grep` nach Open Interest, Funding und Long/Short in `*.ts`, `*.tsx` und `*.md` keine Treffer. Eine laufende OI-Quelle im App-Code gibt es nicht. Im Skript liest `script/btc-hysteresis-k-comparison.py` Funding nur als HEAD-Probe der Monatsarchive, keine OI- und keine Long/Short-Spalte. Offene PRs mit BTC-Bezug: #498 ist eine Doku-Spec, #536 ist dieser Vorschlag. Keine von beiden bringt eine OI-Serie in `client/` oder `server/`.
 
 Archiv, in diesem Lauf geprüft, ohne Key. `data.binance.vision` Tagesdatei `futures/um/daily/metrics/BTCUSDT`: 2020-08-31 HTTP 404, 2020-09-01 HTTP 200, 2026-12-01 HTTP 200. Die Kopfzeile vom 2020-09-01 enthält `sum_open_interest`, `sum_open_interest_value`, `count_long_short_ratio`, Top-Trader-Ratio und Taker-Ratio, 5-Minuten-Zeilen. Monats-ZIPs derselben Metrics-Familie für 2020-08 und 2020-09: HTTP 404. Funding bleibt wie oben, 2020-01 bis 2026-11, 8h.
 
