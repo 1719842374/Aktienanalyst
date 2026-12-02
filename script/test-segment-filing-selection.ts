@@ -25,6 +25,7 @@ import { computeMaterialSegmentGrowth } from "../server/thesis-strength";
 import { generateTAMAnalysis, matchSegmentTAM } from "../server/sector-data";
 import {
   CURATED_PRODUCT_FILINGS,
+  chooseProductSegments,
   curatedFilingForTicker,
   sharesFromFiling,
   type CuratedProductFiling,
@@ -314,10 +315,124 @@ const zeroPrev = sharesFromFiling({
 assert.equal(zeroPrev.find((row) => row.name === "Neu")?.growth, null);
 
 const analyze = readFileSync("server/analyze-route.ts", "utf8");
+const curatedSrc = readFileSync("server/curated-product-segments.ts", "utf8");
 assert.match(analyze, /\.slice\(0, 8\)/);
-assert.match(analyze, /source: "curated"/);
-assert.match(analyze, /reportedCurrency: filing\.currency/);
+assert.match(analyze, /chooseProductSegments\(/);
+assert.match(analyze, /productChoice\.source === "curated" \? "curated" : "fmp"/);
+assert.doesNotMatch(analyze, /revenueSegments\.length === 0 && revenue > 0/);
 assert.doesNotMatch(analyze, /const productFallback/);
 assert.match(analyze, /impliedGStar \?\? 0/);
+assert.match(curatedSrc, /source: "curated"/);
+assert.match(curatedSrc, /reportedCurrency: filing\.currency/);
+
+const fmpAsml = [
+  { name: "Lithography Systems", revenue: 20_000_000_000, percentage: 70 },
+  { name: "Services", revenue: 8_000_000_000, percentage: 30 },
+];
+const asmlChoice = chooseProductSegments({ ticker: "ASML", fmpRows: fmpAsml, revenue: 32_667_000_000 });
+assert.equal(asmlChoice.source, "curated");
+if (asmlChoice.source !== "curated") throw new Error("ASML");
+assert.equal(asmlChoice.rows.some((row) => row.name === "Lithography Systems"), false);
+assert.equal(asmlChoice.rows.some((row) => row.name === "EUV EXE"), true);
+assert.ok(asmlChoice.rows.every((row) => row.source === "curated" && row.filingRevenue > 0 && row.filingSource.includes("https://")));
+const exe = asmlChoice.rows.find((row) => row.name === "EUV EXE");
+assert.equal(exe?.filingRevenue, 1156.9);
+assert.equal(exe?.segmentDimension, undefined);
+
+const fmpTm = [
+  { name: "Automotive", revenue: 90, percentage: 90 },
+  { name: "Financial services", revenue: 10, percentage: 10 },
+];
+const tmChoice = chooseProductSegments({ ticker: "TM", fmpRows: fmpTm, revenue: 50_000_000_000 });
+assert.equal(tmChoice.source, "curated");
+if (tmChoice.source !== "curated") throw new Error("TM");
+assert.equal(tmChoice.rows.some((row) => row.name === "Financial services"), false);
+const tmFinance = tmChoice.rows.find((row) => row.name === "Financial Services");
+assert.ok(tmFinance);
+assert.equal(tmFinance.segmentDimension, "Geschäftssegment");
+assert.ok(tmFinance.filingRevenue > 0);
+assert.ok(tmChoice.rows.every((row) => row.source === "curated" && row.filingSource.includes("https://")));
+
+const fmpTsm = [{ name: "Wafer", revenue: 100, percentage: 100 }];
+const tsmChoice = chooseProductSegments({ ticker: "TSM", fmpRows: fmpTsm, revenue: 90_000_000_000 });
+assert.equal(tsmChoice.source, "curated");
+if (tsmChoice.source !== "curated") throw new Error("TSM");
+assert.equal(tsmChoice.rows.some((row) => row.name === "High Performance Computing"), true);
+assert.equal(tsmChoice.rows.some((row) => row.name === "Wafer"), false);
+
+const fmpSap = [{ name: "Cloud", revenue: 21, percentage: 57 }];
+const sapChoice = chooseProductSegments({ ticker: "SAP", fmpRows: fmpSap, revenue: 36_000_000_000 });
+assert.equal(sapChoice.source, "curated");
+if (sapChoice.source !== "curated") throw new Error("SAP");
+assert.equal(sapChoice.rows.filter((row) => row.name === "Cloud").length, 1);
+assert.ok(sapChoice.rows.every((row) => row.source === "curated" && row.filingAmountUnit === "EUR million"));
+
+const nvoEmpty = chooseProductSegments({ ticker: "NVO", fmpRows: [], revenue: 100 });
+assert.equal(nvoEmpty.source, "curated");
+if (nvoEmpty.source !== "curated") throw new Error("NVO");
+assert.equal(nvoEmpty.rows.some((row) => row.name === "Obesity care"), true);
+
+const aaplFmp = [{ name: "iPhone", revenue: 200, percentage: 52 }];
+const aaplChoice = chooseProductSegments({ ticker: "AAPL", fmpRows: aaplFmp, revenue: 400 });
+assert.equal(aaplChoice.source, "fmp");
+assert.deepEqual(aaplChoice.rows, aaplFmp);
+
+const msftFmp = [{ name: "Intelligent Cloud", revenue: 100, percentage: 40 }];
+const msftChoice = chooseProductSegments({ ticker: "MSFT", fmpRows: msftFmp, revenue: 250 });
+assert.equal(msftChoice.source, "fmp");
+assert.deepEqual(msftChoice.rows, msftFmp);
+
+const irenChoice = chooseProductSegments({ ticker: "IREN", fmpRows: [], revenue: 100 });
+assert.equal(irenChoice.source, "none");
+assert.deepEqual(irenChoice.rows, []);
+
+const zeroRevenue = chooseProductSegments({ ticker: "ASML", fmpRows: fmpAsml, revenue: 0 });
+assert.equal(zeroRevenue.source, "fmp");
+assert.equal(zeroRevenue.rows.some((row) => row.revenue === 0), false);
+
+const adrChoice = chooseProductSegments({ ticker: "NOVO", alternateTicker: "NVO", fmpRows: [], revenue: 100 });
+assert.equal(adrChoice.source, "curated");
+const noAdr = chooseProductSegments({ ticker: "NOVO", fmpRows: [], revenue: 100 });
+assert.equal(noAdr.source, "none");
+
+const neutralExpected: Record<string, string> = {
+  NVO: "0.78",
+  ASML: "0.67",
+  TM: "0.40",
+  TSM: "0.36",
+  NSRGY: "0.48",
+  LVMUY: "0.52",
+  SAP: "0.35",
+};
+for (const ticker of tickers) {
+  const rows = rowsFromShares(CURATED_PRODUCT_FILINGS[ticker]);
+  const neutral = scored(rows, identifyNewSegment(rows, "hard"));
+  assert.equal(neutral.sSegment.toFixed(2), neutralExpected[ticker], ticker);
+}
+assert.equal(aaplHard.sSegment.toFixed(2), "0.35");
+
+function sWithTrend(segments: Row[], trend: "steigend" | "stabil" | "fallend" | null): number {
+  const picked = identifyNewSegment(segments, "hard");
+  return computeSegmentScore({
+    newSegmentSharePct: picked?.sharePct ?? null,
+    newSegmentSharePrevPct: picked?.sharePrevPct ?? null,
+    newSegmentGrowthPct: picked?.growthPct ?? null,
+    oldSegmentsGrowthPct: picked ? computeOldSegmentsGrowth(segments, picked.name) : null,
+    newSegmentMarginPct: null,
+    overallMarginPct: null,
+    marginTrend: picked ? trend : null,
+    hasIdentifiableNewSegment: picked != null,
+  }).score;
+}
+
+const marginLines = ["| Ticker | Segment | neutral | steigend | stabil | fallend |"];
+for (const ticker of tickers) {
+  const rows = rowsFromShares(CURATED_PRODUCT_FILINGS[ticker]);
+  const picked = identifyNewSegment(rows, "hard");
+  marginLines.push(`| ${ticker} | ${picked?.name ?? "keins"} | ${sWithTrend(rows, null).toFixed(3)} | ${sWithTrend(rows, "steigend").toFixed(3)} | ${sWithTrend(rows, "stabil").toFixed(3)} | ${sWithTrend(rows, "fallend").toFixed(3)} |`);
+}
+marginLines.push(`| AAPL Fixture | ${identifyNewSegment(aaplRows, "hard")?.name ?? "keins"} | ${sWithTrend(aaplRows, null).toFixed(3)} | ${sWithTrend(aaplRows, "steigend").toFixed(3)} | ${sWithTrend(aaplRows, "stabil").toFixed(3)} | ${sWithTrend(aaplRows, "fallend").toFixed(3)} |`);
+console.log(marginLines.join("\n"));
+console.log("Live-Marge: nicht gemessen, kein FMP-Key. Die drei Trends sind die Formel, kein Live-Lauf.");
 
 console.log("segment-filing-selection: ok");

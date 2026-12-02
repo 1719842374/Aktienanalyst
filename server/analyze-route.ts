@@ -86,7 +86,7 @@ import {
   type RevenueSegment,
 } from "../shared/schema";
 import { clampPorterThreat, porterThreatRatingDe, toSchemaPorterForce } from "../shared/porter-score";
-import { curatedFilingForTicker, filingSourceText, sharesFromFiling } from "./curated-product-segments";
+import { chooseProductSegments } from "./curated-product-segments";
 import { assessPeerSet } from "../shared/peer-material";
 
 import {
@@ -1069,37 +1069,20 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             .slice(0, 8)
         : [];
 
-      // FMP has NO product-segmentation data for many ADRs (NVO, ASML, TSM,
-      // NESN, etc.) — the endpoint returns []. For a curated set of foreign
-      // filers, fall back to server/curated-product-segments.ts. Revenue is
-      // still scaled to the current total. The shares themselves stay the
-      // filing shares and are not renormalized.
-      //
-      // ONLY used as a fallback when FMP returns 0 rows. NEVER overrides live
-      // FMP data.
-      if (revenueSegments.length === 0 && revenue > 0) {
-        // revenue ist Konzernumsatz × Anteil, gerundet. Das ist nicht der Betrag
-        // aus dem Bericht. filingRevenue und filingAmountUnit tragen diesen
-        // Betrag. Bestehende Leser von revenue bleiben unverändert.
-        const filing = curatedFilingForTicker(upperTicker) ?? (adrInfo ? curatedFilingForTicker(fmpSymbol) : undefined);
-        if (filing) {
-          const filingSource = filingSourceText(filing);
-          revenueSegments = sharesFromFiling(filing).map(row => ({
-            name: row.name,
-            revenue: Math.round(revenue * row.percentage / 100),
-            percentage: row.percentage,
-            growth: row.growth,
-            prevPercentage: row.prevPercentage,
-            fiscalYear: filing.fiscalYear,
-            source: "curated" as const,
-            reportedCurrency: filing.currency,
-            filingSource,
-            filingRevenue: row.revenue,
-            filingAmountUnit: filing.amountUnit,
-            ...(filing.dimension ? { segmentDimension: filing.dimension } : {}),
-          }));
-          console.log(`[SEGMENTS] Using curated fallback for ${upperTicker} (FMP had no product data, ${filing.sourceLabel})`);
-        }
+      // Liegt für den Ticker eine Filing-Liste vor, hat sie Vorrang vor den
+      // FMP-Produktzeilen. FMP bleibt der Fallback, wenn keine Liste da ist.
+      // revenue bleibt Konzernumsatz × Anteil. filingRevenue trägt den Betrag
+      // aus dem Bericht. Bei revenue <= 0 wird die Liste nicht eingesetzt,
+      // damit keine $0-Zeilen entstehen.
+      const productChoice = chooseProductSegments({
+        ticker: upperTicker,
+        alternateTicker: adrInfo ? fmpSymbol : undefined,
+        fmpRows: revenueSegments,
+        revenue,
+      });
+      if (productChoice.source === "curated") {
+        revenueSegments = productChoice.rows;
+        console.log(`[SEGMENTS] Filing-Liste vor FMP-Produktzeilen für ${upperTicker} (${productChoice.sourceLabel}, FMP-Zeilen ${Array.isArray(segments) ? segments.length : 0})`);
       }
 
       // ── 7b. SEC EDGAR fallback for business segments (Segment-Fallback-Pipeline, 2026-08) ──
@@ -1113,9 +1096,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // than "this data source doesn't have it".
       //
       // Fallback order (ticker-agnostic, no IREN special-case):
-      //   (a) FMP fmpSegments() — already tried above, fastest & free
-      //   (b) curated static map — already tried above, covers foreign ADRs
-      //       FMP structurally never reports on
+      //   (a) Filing-Liste, wenn für den Ticker eine vorliegt — schon oben
+      //   (b) FMP fmpSegments() — nur ohne Filing-Liste
       //   (c) THIS BLOCK: SEC EDGAR full-text 10-K/20-F extraction via LLM —
       //       ticker-agnostic, works for any SEC-registered filer (US listing
       //       OR foreign private issuer filing 20-F)
@@ -1130,9 +1112,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       let secFiscalYearLabel: string | undefined;
 
       if (revenueSegments.length > 0) {
-        // Rows already came from fmpSegments() (step 7 above) or the curated
-        // map. Distinguish which one so the UI can show the right "Quelle:".
-        revenueSegmentsSource = Array.isArray(segments) && segments.length > 0 ? "fmp" : "curated";
+        // Quelle aus der Auswahl. Nicht aus der Rohzahl der FMP-Zeilen,
+        // sonst bliebe das Badge „Quelle: FMP“, obwohl die Zeilen aus dem Bericht kommen.
+        revenueSegmentsSource = productChoice.source === "curated" ? "curated" : "fmp";
 
         // Die kuratierte Zeile trägt growth und prevPercentage aus dem Bericht.
         // Die SEC-Anreicherung läuft nur, wenn jede Zeile noch ohne Wachstum ist.

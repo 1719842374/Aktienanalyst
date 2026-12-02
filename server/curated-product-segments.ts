@@ -1,6 +1,7 @@
 /**
  * Kuratierte Produktaufteilung, einzige Kopie.
- * analyze-route.ts liest sie, wenn FMP keine Produktzeilen liefert.
+ * analyze-route.ts bevorzugt diese Liste vor FMP-Produktzeilen.
+ * FMP ist der Fallback, wenn für den Ticker keine Liste vorliegt.
  * segment-growth-route.ts liest nur die Namen.
  *
  * Jede Zeile ist ein Umsatzbetrag aus einem belegten Bericht, in der
@@ -201,4 +202,66 @@ export function curatedFilingForTicker(ticker: string): CuratedProductFiling | u
 export function curatedSegmentNames(ticker: string): string[] {
   const filing = curatedFilingForTicker(ticker);
   return filing ? filing.segments.map((row) => row.name) : [];
+}
+
+export interface FilingProductRow {
+  name: string;
+  revenue: number;
+  percentage: number;
+  growth: number | null;
+  prevPercentage: number;
+  fiscalYear: string;
+  source: "curated";
+  reportedCurrency: string;
+  filingSource: string;
+  filingRevenue: number;
+  filingAmountUnit: string;
+  segmentDimension?: string;
+}
+
+export type ProductSegmentChoice<T> =
+  | { source: "curated"; rows: FilingProductRow[]; sourceLabel: string }
+  | { source: "fmp"; rows: T[] }
+  | { source: "none"; rows: [] };
+
+/**
+ * Filing-Liste vor FMP-Produktzeilen. FMP nur, wenn keine Liste vorliegt
+ * oder der Konzernumsatz nicht positiv ist (keine $0-Zeilen).
+ * alternateTicker nur für das ADR-Symbol, dieselbe Suche wie bisher.
+ */
+export function chooseProductSegments<T>(input: {
+  ticker: string;
+  alternateTicker?: string | null;
+  fmpRows: readonly T[];
+  revenue: number;
+}): ProductSegmentChoice<T> {
+  const filing = input.revenue > 0
+    ? curatedFilingForTicker(input.ticker) ?? (input.alternateTicker ? curatedFilingForTicker(input.alternateTicker) : undefined)
+    : undefined;
+  if (filing) {
+    const shares = sharesFromFiling(filing);
+    if (shares.length > 0) {
+      const filingSource = filingSourceText(filing);
+      return {
+        source: "curated",
+        sourceLabel: filing.sourceLabel,
+        rows: shares.map((row) => ({
+          name: row.name,
+          revenue: Math.round(input.revenue * row.percentage / 100),
+          percentage: row.percentage,
+          growth: row.growth,
+          prevPercentage: row.prevPercentage,
+          fiscalYear: filing.fiscalYear,
+          source: "curated" as const,
+          reportedCurrency: filing.currency,
+          filingSource,
+          filingRevenue: row.revenue,
+          filingAmountUnit: filing.amountUnit,
+          ...(filing.dimension ? { segmentDimension: filing.dimension } : {}),
+        })),
+      };
+    }
+  }
+  if (input.fmpRows.length > 0) return { source: "fmp", rows: [...input.fmpRows] };
+  return { source: "none", rows: [] };
 }
