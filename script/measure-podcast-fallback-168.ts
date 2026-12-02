@@ -71,7 +71,7 @@ for (const language of ["de", "en"] as const satisfies readonly PodcastLanguage[
   for (let i = 0; i < FALLBACK_168_TICKERS.length; i++) {
     const ticker = FALLBACK_168_TICKERS[i]!;
     const company = FALLBACK_168_COMPANIES[i]!;
-    const sheet = buildSpeechSheet(buildPodcastFacts(pack(ticker, company) as never, at), language);
+    const sheet = buildSpeechSheet(buildPodcastFacts(pack(ticker, company) as never, at, null), language);
     for (const id of FALLBACK_168_CHAPTERS) {
       const base = fallbackParagraph(id, sheet);
       if (!base) continue;

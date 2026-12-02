@@ -24,6 +24,7 @@ import {
   resolveStockPodcastVoice,
 } from "../shared/podcast-types";
 import { buildPodcastFacts, hashPodcastFacts } from "../shared/podcast-facts";
+import { CARD_AMOUNT_MAX, CARD_CURRENCIES, parsePodcastCard } from "../shared/risk-adjusted-target";
 import { priceLabelFor } from "../shared/podcast-speak";
 import { callLLMJsonOutcome, isLLMAvailable } from "./llm-openrouter";
 import {
@@ -64,6 +65,12 @@ export const stockPodcastRequestSchema = z.object({
   fullAi: z.boolean().optional().default(true),
   voice: z.string().max(80).optional(),
   language: z.enum(["de", "en"]).optional().default("de"),
+  card: z.object({
+    analystPt: z.number().finite().gt(0).lte(CARD_AMOUNT_MAX),
+    price: z.number().finite().gt(0).lte(CARD_AMOUNT_MAX),
+    totalDamagePct: z.number().finite().gte(0).lte(100),
+    currency: z.enum(CARD_CURRENCIES),
+  }).strict().optional(),
 }).strict();
 
 export interface StockPodcastRouteError {
@@ -208,6 +215,7 @@ export async function handleStockPodcastScript(
   const analyzeStarted = Date.now();
   const peeked = !regenerate ? peekPodcastPack(ticker, now) : null;
   let counted = false;
+  try {
   let pack = peeked;
   let packCached = !!peeked;
   if (!pack) {
@@ -229,57 +237,68 @@ export async function handleStockPodcastScript(
   const analyzeMs = Date.now() - analyzeStarted;
   const scriptStarted = Date.now();
 
-  const facts = buildPodcastFacts(pack, now);
-  const factsHash = hashPodcastFacts(facts.values);
-  const voice = resolveStockPodcastVoice(parsed.data.voice, language);
-  const scriptHit = !regenerate ? readCachedScript({ ticker, day: pack.day, source, factsHash, voiceId: voice.id, language }) : null;
-  if (scriptHit) {
-    return {
-      http: 200,
-      body: successBody({
-        ticker,
-        source,
-        pack,
-        packCached,
-        stages: stageTimings(analyzeMs, Date.now() - scriptStarted, scriptHit.entry.dropped, scriptHit.entry.reports, scriptHit.entry.extractor),
-        script: {
-          ok: true,
-          cacheKey: scriptHit.entry.cacheKey,
-          chapters: scriptHit.chapters,
-          asOf: scriptHit.entry.asOf,
-          asOfLabel: scriptHit.entry.asOfLabel,
-          priceLabel: scriptHit.entry.priceLabel,
-          voice: voice.id,
-          voiceLabel: voice.label,
-          cached: true,
-          modelUsed: scriptHit.entry.modelUsed,
-          dropped: scriptHit.entry.dropped ?? emptyDropCounts(),
-          facts,
-          language,
-          reports: scriptHit.entry.reports ?? [],
-          extractor: scriptHit.entry.extractor,
-        },
-      }),
-    };
-  }
-  // Deutsch und Englisch teilen das Tageslimit. Ein eigenes Kontingent je Sprache würde jeden Lauf doppelt bezahlen.
-  if (!counted && !podcastDailyTake(ticker, now)) {
-    return { http: httpFor("RATE_LIMITED"), body: errorBody("RATE_LIMITED", "Tageslimit erreicht.", "script", ticker, source) };
-  }
-  counted = true;
-  const llm = deps.llm ?? (async opts => {
-    const outcome = await callLLMJsonOutcome(opts);
-    return outcome.ok ? { data: outcome.data, modelUsed: outcome.modelUsed } : { data: null, modelUsed: null, reason: outcome.reason };
-  });
-  const rendered = await renderStockPodcastScript({ pack, source, voiceId: voice.id, language, llm, now });
-  if (!rendered.ok) {
-    podcastDailyRefund(ticker, now);
+  const card = parsePodcastCard(parsed.data.card ?? null);
+  const facts = buildPodcastFacts(pack, now, card);
+    const factsHash = hashPodcastFacts(facts.values, facts.narrativeKey);
+    const voice = resolveStockPodcastVoice(parsed.data.voice, language);
+    const scriptHit = !regenerate ? readCachedScript({ ticker, day: pack.day, source, factsHash, voiceId: voice.id, language }) : null;
+    if (scriptHit) {
+      return {
+        http: 200,
+        body: successBody({
+          ticker,
+          source,
+          pack,
+          packCached,
+          stages: stageTimings(analyzeMs, Date.now() - scriptStarted, scriptHit.entry.dropped, scriptHit.entry.reports, scriptHit.entry.extractor),
+          script: {
+            ok: true,
+            cacheKey: scriptHit.entry.cacheKey,
+            chapters: scriptHit.chapters,
+            asOf: scriptHit.entry.asOf,
+            asOfLabel: scriptHit.entry.asOfLabel,
+            priceLabel: scriptHit.entry.priceLabel,
+            voice: voice.id,
+            voiceLabel: voice.label,
+            cached: true,
+            modelUsed: scriptHit.entry.modelUsed,
+            dropped: scriptHit.entry.dropped ?? emptyDropCounts(),
+            facts,
+            language,
+            reports: scriptHit.entry.reports ?? [],
+            extractor: scriptHit.entry.extractor,
+          },
+        }),
+      };
+    }
+    // Deutsch und Englisch teilen das Tageslimit. Ein eigenes Kontingent je Sprache würde jeden Lauf doppelt bezahlen.
+    if (!counted && !podcastDailyTake(ticker, now)) {
+      return { http: httpFor("RATE_LIMITED"), body: errorBody("RATE_LIMITED", "Tageslimit erreicht.", "script", ticker, source) };
+    }
+    counted = true;
+    const llm = deps.llm ?? (async opts => {
+      const outcome = await callLLMJsonOutcome(opts);
+      return outcome.ok ? { data: outcome.data, modelUsed: outcome.modelUsed } : { data: null, modelUsed: null, reason: outcome.reason };
+    });
+    const rendered = await renderStockPodcastScript({ pack, source, voiceId: voice.id, language, llm, now, card });
+    if (!rendered.ok) {
+      podcastDailyRefund(ticker, now);
+      return {
+        http: httpFor("LLM_UNAVAILABLE"),
+        body: errorBody("LLM_UNAVAILABLE", "KI-Podcast n/a — LLM nicht erreichbar.", "script", ticker, source),
+      };
+    }
+    return { http: 200, body: successBody({ ticker, source, pack, packCached, stages: stageTimings(analyzeMs, Date.now() - scriptStarted, rendered.dropped, rendered.reports, rendered.extractor), script: rendered }) };
+  } catch (err) {
+    if (counted) podcastDailyRefund(ticker, now);
+    const kind = err instanceof Error ? err.name : "NonError";
+    const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+    console.error(`[podcast] ticker=${ticker} code=LLM_UNAVAILABLE class=${kind} message=${message}`);
     return {
       http: httpFor("LLM_UNAVAILABLE"),
-      body: errorBody("LLM_UNAVAILABLE", "KI-Podcast n/a — LLM nicht erreichbar.", "script", ticker, source),
+      body: errorBody("LLM_UNAVAILABLE", "KI-Podcast n/a — Skript nicht erzeugbar.", "script", ticker, source),
     };
   }
-  return { http: 200, body: successBody({ ticker, source, pack, packCached, stages: stageTimings(analyzeMs, Date.now() - scriptStarted, rendered.dropped, rendered.reports, rendered.extractor), script: rendered }) };
 }
 
 export function registerStockPodcastRoute(app: Express, deps?: StockPodcastHandlerDeps): void {

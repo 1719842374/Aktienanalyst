@@ -51,7 +51,7 @@ const baseAnalysis = {
 };
 
 function factsOf(analysis: Record<string, unknown>, extra: Partial<FullAiPack> = {}): PodcastFacts {
-  return buildPodcastFacts(pack(analysis, extra), new Date("2026-11-26T12:00:00.000Z"));
+  return buildPodcastFacts(pack(analysis, extra), new Date("2026-11-26T12:00:00.000Z"), null);
 }
 
 function main() {
@@ -101,7 +101,8 @@ function main() {
   });
   const pdfDcf = pdf.find(c => c.id === "dcf")?.spoken ?? "";
   const pdfStart = pdf.find(c => c.id === "einstieg")?.spoken ?? "";
-  assert.match(pdfDcf, /faire Wert/);
+  assert.equal(/faire Wert|implizite Wachstum|Kapitalkostensatz/.test(pdfDcf), false, pdfDcf);
+  assert.match(pdfDcf, /Einstieg|Chance-Risiko/);
   assert.equal(/\bDollar\s+Dollar\b/.test(pdfDcf + pdfStart), false);
   assert.equal(/\{entry\}|\{price\}|\{dcf_fair\}/.test(spoken("inversion") + pdfDcf), false);
   const modeHits = spoken("s17").match(/Katalysatoren:/g) ?? [];

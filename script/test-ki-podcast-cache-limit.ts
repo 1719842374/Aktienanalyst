@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DCF_CALIBRATION } from "../shared/dcf-calibration";
+import { CARD_CURRENCIES } from "../shared/risk-adjusted-target";
 import { PODCAST_DAILY_MAX } from "../shared/podcast-types";
 import { analyzeRequestSchema } from "../shared/schema";
 import { requestSkipsAnalyzeUiCache, PODCAST_ANALYZE_ISOLATE } from "../server/analyze-route";
@@ -17,7 +18,7 @@ import {
   podcastDailyTake,
   resetPodcastDailyLimit,
 } from "../server/stock-podcast-limit";
-import { handleStockPodcastScript, resetStockPodcastRouteState } from "../server/stock-podcast-route";
+import { handleStockPodcastScript, resetStockPodcastRouteState, stockPodcastRequestSchema } from "../server/stock-podcast-route";
 
 let n = 0;
 const ok = (name: string) => { n++; console.log(`  ✅ ${name}`); };
@@ -250,6 +251,79 @@ async function main() {
   assert.equal(limitedTries, 1);
   assert.equal(podcastDailyCount("ORCL", noonMadridWinter), 0);
   ok("Ein Rate-Limit wird nicht erneut versucht");
+
+  for (const analystPt of [1.7e308, 1e300, 1e9 + 1, Number.NaN]) {
+    const out = await handleStockPodcastScript({
+      ticker: "HUGE",
+      source: "pdf",
+      card: { analystPt, price: 10, totalDamagePct: 1, currency: "USD" },
+    }, deps);
+    assert.equal(out.http, 400, String(analystPt));
+    assert.equal(out.body.ok, false);
+    if (!out.body.ok) assert.equal(out.body.errorCode, "BAD_REQUEST");
+    assert.equal(podcastDailyCount("HUGE", noonMadridWinter), 0);
+  }
+  ok("1.7e308, 1e300, 1e9+1 und NaN sind 400 und verbrauchen kein Tageslimit");
+
+  for (const currency of CARD_CURRENCIES) {
+    const accepted = stockPodcastRequestSchema.safeParse({
+      ticker: "NVDA",
+      source: "pdf",
+      card: { analystPt: 10, price: 10, totalDamagePct: 1, currency },
+    });
+    assert.equal(accepted.success, true, currency);
+  }
+  let currencyCalls = 0;
+  const unknownCurrency = await handleStockPodcastScript({
+    ticker: "WHR",
+    source: "pdf",
+    card: { analystPt: 10, price: 10, totalDamagePct: 1, currency: "XYZ" },
+  }, {
+    ...deps,
+    fullAi: () => {
+      currencyCalls += 1;
+      throw new Error("fullAi");
+    },
+  });
+  assert.equal(unknownCurrency.http, 400);
+  assert.equal(unknownCurrency.body.ok, false);
+  if (!unknownCurrency.body.ok) assert.equal(unknownCurrency.body.errorCode, "BAD_REQUEST");
+  assert.equal(podcastDailyCount("WHR", noonMadridWinter), 0);
+  assert.equal(currencyCalls, 0);
+  const routeSrc = readFileSync(new URL("../server/stock-podcast-route.ts", import.meta.url), "utf8");
+  assert.match(routeSrc, /currency: z\.enum\(CARD_CURRENCIES\)/);
+  ok("Währung XYZ ist 400 ohne Lauf, die sieben Kartenwährungen bleiben gültig");
+
+  const logged: string[] = [];
+  const previousError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(item => String(item)).join(" "));
+  };
+  let boom: Awaited<ReturnType<typeof handleStockPodcastScript>>;
+  try {
+    boom = await handleStockPodcastScript({ ticker: "BOOM", source: "pdf" }, {
+      ...deps,
+      llm: async () => {
+        throw new Error("assemble");
+      },
+    });
+  } finally {
+    console.error = previousError;
+  }
+  assert.equal(boom.http, 503);
+  assert.equal(boom.body.ok, false);
+  if (!boom.body.ok) {
+    assert.equal(boom.body.errorCode, "LLM_UNAVAILABLE");
+    assert.equal(boom.body.ok, false);
+  }
+  assert.equal(podcastDailyCount("BOOM", noonMadridWinter), 0);
+  const line = logged.join("\n");
+  assert.match(line, /ticker=BOOM/);
+  assert.match(line, /code=LLM_UNAVAILABLE/);
+  assert.match(line, /class=Error/);
+  assert.match(line, /message=assemble/);
+  assert.equal(/api[_-]?key|bearer|authorization|request.body/i.test(line), false);
+  ok("Ein Wurf beim Assemblieren gibt den Limit-Slot frei, loggt Ticker und Klasse und ist kein ok");
 
   console.log(`ki-podcast cache/limit: ${n} checks ok`);
 }
