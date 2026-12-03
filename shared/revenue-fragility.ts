@@ -4,15 +4,24 @@
  * Score, Rating und DCF lesen dieses Modul nicht.
  */
 
+/** Gelb ab diesem Perzentil des eingefrorenen Referenzsets. */
+export const FRAGILITY_YELLOW_PCTL = 50;
+/** Rot ab diesem Perzentil des eingefrorenen Referenzsets. */
+export const FRAGILITY_RED_PCTL = 75;
+/** Mindestzahl Aktien mit gemessenem F, bevor Grenzen aus dem Set gelten. */
+export const FRAGILITY_REFERENCE_MIN = 20;
+
+/**
+ * Startwerte, solange kein eingefrorenes Set im Repo liegt.
+ * Philip, 03.12.2026: gelb ab P50 und rot ab P75 dieses Sets.
+ * Das Script script/build-fragility-reference-set.ts schreibt das Set.
+ * Ohne die Datei werden die Startwerte nicht durch erfundene F-Werte ersetzt.
+ */
 export const FRAGILITY_THRESHOLDS_V1 = {
   yellow: 25,
   red: 50,
 } as const;
 
-/**
- * Startwerte. Später aus den Perzentilen einer eingefrorenen, versionierten
- * Referenzliste kalibrieren. Diese Liste wird nicht zur Laufzeit gelesen.
- */
 export const FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 = 50;
 
 export const FRAGILITY_MIN_COVERAGE_V1 = 0.7;
@@ -265,6 +274,32 @@ function measureDimension(
     largestName,
     largestSharePct,
     coverage,
+  };
+}
+
+/** PERCENTILE.INC: Index (p/100)·(n−1) auf der aufsteigend sortierten Reihe. */
+export function percentileInclusive(sortedAscending: readonly number[], pctl: number): number {
+  if (sortedAscending.length === 0) {
+    throw new Error("Perzentil braucht mindestens einen Wert");
+  }
+  if (sortedAscending.length === 1) return sortedAscending[0];
+  const index = (pctl / 100) * (sortedAscending.length - 1);
+  const lo = Math.floor(index);
+  const hi = Math.ceil(index);
+  if (lo === hi) return sortedAscending[lo];
+  const weight = index - lo;
+  return sortedAscending[lo] + (sortedAscending[hi] - sortedAscending[lo]) * weight;
+}
+
+/** Grenzen nur aus einem Set mit mindestens FRAGILITY_REFERENCE_MIN gemessenen F-Werten. */
+export function thresholdsFromReferenceF(values: readonly number[]): { yellow: number; red: number } {
+  const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
+  if (sorted.length < FRAGILITY_REFERENCE_MIN) {
+    throw new Error(`Referenzset hat ${sorted.length} F-Werte, mindestens ${FRAGILITY_REFERENCE_MIN} sind nötig`);
+  }
+  return {
+    yellow: percentileInclusive(sorted, FRAGILITY_YELLOW_PCTL),
+    red: percentileInclusive(sorted, FRAGILITY_RED_PCTL),
   };
 }
 

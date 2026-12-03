@@ -11,9 +11,14 @@ import { computeOverallScore } from "../shared/bias-fixes";
 import {
   FRAGILITY_BASIS_NOTE,
   FRAGILITY_MIN_COVERAGE_V1,
+  FRAGILITY_RED_PCTL,
+  FRAGILITY_REFERENCE_MIN,
   FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
   FRAGILITY_THRESHOLDS_V1,
+  FRAGILITY_YELLOW_PCTL,
   computeRevenueFragility,
+  percentileInclusive,
+  thresholdsFromReferenceF,
   fragilityFStar,
   fragilityTooltip,
   isResidualSegmentName,
@@ -35,7 +40,19 @@ function close(actual: number | undefined, expected: number, digits = 6): boolea
 const filing = { source: "fmp" as const };
 
 console.log("\n=== Schwellen, benannt und versioniert ===");
-check("Gelb ab 25, Rot ab 50", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
+check("Startwerte bleiben 25/50, solange kein Set liegt", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
+check("Perzentile sind benannt", FRAGILITY_YELLOW_PCTL === 50 && FRAGILITY_RED_PCTL === 75 && FRAGILITY_REFERENCE_MIN === 20);
+{
+  const sample = [1, 2, 3, 4];
+  check("P50 von 1..4 ist 2,5", percentileInclusive(sample, FRAGILITY_YELLOW_PCTL) === 2.5);
+  check("P75 von 1..4 ist 3,25", percentileInclusive(sample, FRAGILITY_RED_PCTL) === 3.25);
+  const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
+  const limits = thresholdsFromReferenceF(twenty);
+  check("Grenzen aus 20 Werten, gelb unter rot", limits.yellow < limits.red && limits.yellow === percentileInclusive(twenty, 50));
+  let threw = false;
+  try { thresholdsFromReferenceF(twenty.slice(0, 19)); } catch { threw = true; }
+  check("unter 20 Werten keine Grenzen", threw);
+}
 check("Einzelregel strikt über 50", FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 === 50);
 check("Abdeckung 70 %", FRAGILITY_MIN_COVERAGE_V1 === 0.7);
 
