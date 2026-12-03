@@ -7,6 +7,7 @@
  * OI und Long/Short kommen aus den Vision-Tagesdateien, Fenster archiveLookbackDays.
  * Das Label nennt die tatsächliche Anzahl, zum Beispiel „Basis 650 T“.
  * COT ist ein eigenes Wochenfeld, unbereinigt, und geht nicht in den Index.
+ * gapRatio (Lücken / Punkte im Indexfenster) steht in der Antwort. Ab maxGapRatio bleiben Bänder leer.
  */
 
 export const BTC_POSITIONING_PARAMS = {
@@ -140,6 +141,8 @@ export interface CrowdingIndexSeries {
   priorCount: number;
   bands: boolean;
   bandsReason: string | null;
+  /** Lücken geteilt durch Punkte im Indexfenster. Null, wenn kein Fenster da ist. */
+  gapRatio: number | null;
   components: readonly ["oiImpulse", "fundingAnn", "lsAccounts"];
 }
 
@@ -657,6 +660,7 @@ export function indexSeries(
       priorCount: 0,
       bands: false,
       bandsReason: "kein Indexwert: weniger als 2 robuste z-Werte",
+      gapRatio: null,
       components: params.indexComponents,
     };
   }
@@ -680,6 +684,7 @@ export function indexSeries(
     priorCount: priorsBeforeLast,
     bands: !suspended && last?.q10 != null && last?.q90 != null,
     bandsReason: reason,
+    gapRatio,
     components: params.indexComponents,
   };
 }
@@ -1236,6 +1241,7 @@ export function emptyBtcPositioning(reason: string, meta?: Partial<BtcPositionin
       priorCount: 0,
       bands: false,
       bandsReason: reason,
+      gapRatio: null,
       components: BTC_POSITIONING_PARAMS.indexComponents,
     },
     cot: emptyCot("error", reason, BTC_POSITIONING_SOURCES.cftc),

@@ -301,6 +301,8 @@ console.log("\n=== n < 250 und Normalfall mit Bändern ===");
   const sparse = (indexes: number[]) => indexes.map(index => ({ date: addDays("2026-01-01", index), value: 10 + (index % 4) }));
   const sparseIndex = indexSeries({ oiImpulse: sparse(kept), fundingAnn: sparse(kept), lsAccounts: sparse(kept) }, "Test", thinParams);
   check("ab 20 % Lücken bleiben Bänder und Extrem leer", sparseIndex.bands === false && sparseIndex.values!.every(point => point.extreme === null && point.q10 === null) && (sparseIndex.bandsReason ?? "").includes("Lückenquote"));
+  check("gapRatio steht in der Antwort und misst das Indexfenster", sparseIndex.gapRatio != null && sparseIndex.gapRatio >= thinParams.maxGapRatio && sparseIndex.gapRatio === sparseIndex.gaps.length / sparseIndex.values!.length, String(sparseIndex.gapRatio));
+  check("ohne Indexfenster bleibt gapRatio null", indexSeries({ oiImpulse: [], fundingAnn: [], lsAccounts: [] }, "Test").gapRatio === null);
 }
 
 console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
@@ -318,7 +320,7 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
   };
   resetBtcPositioningCache();
   const cold = await buildBtcPositioningResponse({ fetchImpl, now, region: "frankfurt", regionSource: "env" });
-  check("Cold-Start antwortet backfilling, bevor die Zips fertig sind", cold.status === "backfilling" && cold.series.oiBtc.values === null && (cold.series.oiBtc.naReason ?? "").includes("Backfill"));
+  check("Cold-Start antwortet backfilling, bevor die Zips fertig sind", cold.status === "backfilling" && cold.series.oiBtc.values === null && (cold.series.oiBtc.naReason ?? "").includes("Backfill") && cold.index.gapRatio === null);
   check("Cold-Start blockiert den übrigen Event-Loop nicht", await otherRouteCanRun());
   await waitForBtcPositioningBackfill();
   const blocked = await buildBtcPositioningResponse({ fetchImpl, now, region: "frankfurt", regionSource: "env" });
@@ -367,6 +369,7 @@ console.log("\n=== Leer, Lücke, 451, Normalfall über die Route ===");
   check("Long/Short ist das Tagesmittel", ls?.value === (lsBase("2026-12-01") + (lsBase("2026-12-01") + 2)) / 2);
   check("die Basis nennt die echte Tageszahl", normal.series.oiBtc.basisLabel === basisLabelFor(normal.series.oiBtc.basisDays ?? 0) && (normal.series.oiBtc.basisDays ?? 0) >= BTC_POSITIONING_PARAMS.minPriorForBands);
   check("Perzentil und Bänder erst ab 250 echten Vorwerten", normal.series.oiBtc.percentilePct != null && normal.index.bands === true && (normal.index.priorCount ?? 0) >= BTC_POSITIONING_PARAMS.minPriorForBands);
+  check("Normalfall liefert gapRatio unter der 20-%-Schwelle", normal.index.gapRatio != null && normal.index.gapRatio < BTC_POSITIONING_PARAMS.maxGapRatio && normal.index.gapRatio === normal.index.gaps.length / (normal.index.values?.length ?? 1), String(normal.index.gapRatio));
   const beforeGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-14")?.value;
   const afterGap = normal.series.oiBtc.values?.find(point => point.date === "2026-11-16")?.value;
   check("die Lücke wird nicht interpoliert", gap?.value === null && beforeGap != null && afterGap != null && beforeGap !== afterGap);
