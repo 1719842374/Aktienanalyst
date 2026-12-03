@@ -3,6 +3,7 @@
  * F = 100 · Σ s_i² ist das rohe HHI der gewerteten Segmente, nicht der normierte Index.
  * Score, Rating und DCF lesen dieses Modul nicht.
  */
+import referenceSet from "./fragility-reference-set.json";
 
 /** Gelb ab diesem Perzentil des eingefrorenen Referenzsets. */
 export const FRAGILITY_YELLOW_PCTL = 50;
@@ -138,8 +139,56 @@ export function formatFragilityNumber(value: number): string {
   return text.endsWith(",") ? text.slice(0, -1) : text;
 }
 
+type ReferenceRow = { status?: string; f?: number | null };
+
+function measuredReferenceF(rows: readonly ReferenceRow[] | undefined): number[] {
+  if (!rows) return [];
+  const out: number[] = [];
+  for (const row of rows) {
+    if (row.status === "ok" && typeof row.f === "number" && Number.isFinite(row.f)) out.push(row.f);
+  }
+  return out;
+}
+
+export function resolveFragilityThresholds(values: readonly number[] | null): {
+  yellow: number;
+  red: number;
+  fromSet: boolean;
+} {
+  if (values == null || values.length < FRAGILITY_REFERENCE_MIN) {
+    return { yellow: FRAGILITY_THRESHOLDS_V1.yellow, red: FRAGILITY_THRESHOLDS_V1.red, fromSet: false };
+  }
+  return { ...thresholdsFromReferenceF(values), fromSet: true };
+}
+
+const REFERENCE_F = measuredReferenceF(referenceSet.rows);
+const REFERENCE_CREATED_AT = typeof referenceSet.createdAt === "string" ? referenceSet.createdAt : null;
+
+/** Grenzen der Ampel: aus dem Set, sonst die Startwerte 25/50. */
+export const ACTIVE_FRAGILITY_THRESHOLDS = resolveFragilityThresholds(REFERENCE_F);
+
+export function fragilityReferenceBasis(): {
+  n: number;
+  createdAt: string | null;
+  fromSet: boolean;
+  yellow: number;
+  red: number;
+} {
+  return {
+    n: REFERENCE_F.length,
+    createdAt: REFERENCE_CREATED_AT,
+    fromSet: ACTIVE_FRAGILITY_THRESHOLDS.fromSet,
+    yellow: ACTIVE_FRAGILITY_THRESHOLDS.yellow,
+    red: ACTIVE_FRAGILITY_THRESHOLDS.red,
+  };
+}
+
 export function fragilityTooltip(view: RevenueFragility | null | undefined): string {
-  const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE];
+  const basis = fragilityReferenceBasis();
+  const referenceLine = basis.fromSet && basis.createdAt
+    ? `Referenz: ${basis.n} Aktien, ${basis.createdAt}, gelb ab P${FRAGILITY_YELLOW_PCTL}, rot ab P${FRAGILITY_RED_PCTL}`
+    : `Referenz: Startwerte gelb ${FRAGILITY_THRESHOLDS_V1.yellow}, rot ${FRAGILITY_THRESHOLDS_V1.red}`;
+  const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE, referenceLine];
   if (!view || view.status !== "ok" || view.largestName == null || view.largestSharePct == null || view.segmentCount == null || view.nEff == null) {
     lines.push(view?.reason ?? "nicht im Analyseergebnis");
     return lines.join("\n");
@@ -307,9 +356,9 @@ function singleSegmentRed(sharePct: number): boolean {
   return sharePct > FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1;
 }
 
-function colorFromF(f: number): Exclude<FragilityColor, "na"> {
-  if (f >= FRAGILITY_THRESHOLDS_V1.red) return "red";
-  if (f >= FRAGILITY_THRESHOLDS_V1.yellow) return "yellow";
+export function fragilityColorForF(f: number): Exclude<FragilityColor, "na"> {
+  if (f >= ACTIVE_FRAGILITY_THRESHOLDS.red) return "red";
+  if (f >= ACTIVE_FRAGILITY_THRESHOLDS.yellow) return "yellow";
   return "green";
 }
 
@@ -361,7 +410,7 @@ export function computeRevenueFragility(input: {
   return {
     ...base,
     status: "ok",
-    color: triggers.length > 0 ? "red" : colorFromF(f),
+    color: triggers.length > 0 ? "red" : fragilityColorForF(f),
     dimension: chosen.id,
     dimensionLabel: chosen.label,
     f,

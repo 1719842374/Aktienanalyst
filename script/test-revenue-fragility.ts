@@ -16,8 +16,12 @@ import {
   FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
   FRAGILITY_THRESHOLDS_V1,
   FRAGILITY_YELLOW_PCTL,
+  ACTIVE_FRAGILITY_THRESHOLDS,
   computeRevenueFragility,
+  fragilityColorForF,
+  fragilityReferenceBasis,
   percentileInclusive,
+  resolveFragilityThresholds,
   thresholdsFromReferenceF,
   fragilityFStar,
   fragilityTooltip,
@@ -40,7 +44,18 @@ function close(actual: number | undefined, expected: number, digits = 6): boolea
 const filing = { source: "fmp" as const };
 
 console.log("\n=== Schwellen, benannt und versioniert ===");
-check("Startwerte bleiben 25/50, solange kein Set liegt", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
+check("Fallback-Konstanten bleiben 25/50", FRAGILITY_THRESHOLDS_V1.yellow === 25 && FRAGILITY_THRESHOLDS_V1.red === 50);
+check("ohne Set gelten die Startwerte", resolveFragilityThresholds(null).fromSet === false && resolveFragilityThresholds([1, 2, 3]).yellow === 25 && resolveFragilityThresholds([1, 2, 3]).red === 50);
+{
+  const basis = fragilityReferenceBasis();
+  check("Grenzen kommen aus dem Set, n=27", basis.fromSet && basis.n === 27 && basis.createdAt === "2026-12-03", `${basis.n} ${basis.yellow} ${basis.red}`);
+  check("P50 gelb aus dem Set", Math.abs(ACTIVE_FRAGILITY_THRESHOLDS.yellow - 50.043155414590366) < 1e-9);
+  check("P75 rot aus dem Set", Math.abs(ACTIVE_FRAGILITY_THRESHOLDS.red - 62.09542357124991) < 1e-9);
+  check("F gleich P50 ist gelb", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.yellow) === "yellow");
+  check("F knapp unter P50 ist grün", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.yellow - 1e-9) === "green");
+  check("F gleich P75 ist rot", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.red) === "red");
+  check("26,79 liegt unter P50 und ist grün", fragilityColorForF(26.79) === "green");
+}
 check("Perzentile sind benannt", FRAGILITY_YELLOW_PCTL === 50 && FRAGILITY_RED_PCTL === 75 && FRAGILITY_REFERENCE_MIN === 20);
 {
   const sample = [1, 2, 3, 4];
@@ -72,7 +87,7 @@ console.log("\n=== HHI, roh, nicht normiert ===");
     region: { ...filing, companyRevenue: 100, segments: [] },
   });
   check("vier gleiche Segmente: F = 25", close(even.f, 25), String(even.f));
-  check("vier gleiche Segmente: gelb, Grenze inklusive", even.color === "yellow" && even.dimension === "product");
+  check("vier gleiche Segmente liegen unter P50 und sind grün", even.color === "green" && even.dimension === "product");
   check("N_eff = 100/F = 4", close(even.nEff, 4), String(even.nEff));
   check("F* bei Gleichverteilung ist 0", even.product.f != null && close(fragilityFStar(even.product.f, 4) ?? NaN, 0));
 
@@ -98,10 +113,10 @@ console.log("\n=== HHI, roh, nicht normiert ===");
     region: { source: "none", segments: [] },
   });
   check("50/50: F = 50", close(half.f, 50), String(half.f));
-  check("50/50 ist rot", half.color === "red" && half.status === "ok");
+  check("50/50 liegt unter P50, Einzelregel greift nicht, grün", half.color === "green" && half.status === "ok");
   check("50/50 löst die Einzelregel nicht aus (Anteil nicht über 50)", half.singleSegmentRed === false);
   check("50/50: N_eff = 2", close(half.nEff, 2));
-  check("50/50: F* = 0, nur Info, nicht die Farbe", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "red");
+  check("50/50: F* = 0, nur Messgröße, Farbe kommt von den Grenzen", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "green");
   check("grobe Berichtsstruktur bei 2 Segmenten", half.coarseReporting === true);
   const tip = fragilityTooltip(half);
   check("Tooltip nennt Abhängigkeit, Basis, Dimension und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes(FRAGILITY_BASIS_NOTE) && tip.includes("Dimension: Produkt") && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
