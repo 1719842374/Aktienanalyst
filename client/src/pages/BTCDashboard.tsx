@@ -11,6 +11,8 @@ import { SectionCard } from "@/components/SectionCard";
 import { Section13Miner, useMinerData } from "@/components/sections/Section13Miner";
 import { MinerMapPanel } from "@/components/researcher/MinerMapPanel";
 import { StablecoinLiquidityPanel } from "@/components/btc/StablecoinLiquidityPanel";
+import { CrowdingChart, CrowdingDetail } from "@/components/btc/CrowdingPositioningPane";
+import { useBtcPositioning } from "@/hooks/useBtcPositioning";
 import { AssetConflictSummary } from "@/components/sections/AssetConflictSummary";
 import { btcConflictMatrix } from "@shared/asset-conflict-matrix";
 import {
@@ -1033,6 +1035,8 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
   });
   const [showSignals, setShowSignals] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
+  const [showCrowding, setShowCrowding] = useState(false);
+  const positioningQuery = useBtcPositioning(showCrowding);
   // Analog zum Gold-Chart standardmaessig sichtbar, aber separat abschaltbar.
   const [showReal10y, setShowReal10y] = useState(true);
   const [showM2Yoy, setShowM2Yoy] = useState(true);
@@ -1638,6 +1642,20 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
         >
           {showVolume ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
           Volumen
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCrowding(value => !value)}
+          aria-pressed={showCrowding}
+          data-testid="toggle-btc-crowding"
+          className={`inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-[11px] transition-colors sm:min-h-8 sm:py-0.5 sm:text-[10px] ${
+            showCrowding
+              ? "border-[#0f766e] text-[#0f766e] dark:border-[#2dd4bf] dark:text-[#2dd4bf]"
+              : "border-border text-muted-foreground opacity-50"
+          }`}
+        >
+          {showCrowding ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
+          Crowding
         </button>
         </div>
       </div>
@@ -2311,7 +2329,21 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {showCrowding && (
+        <CrowdingChart
+          dates={chartDataWithRSI.map(point => point.date)}
+          narrow={narrow}
+          margin={priceMargin}
+          yAxisWidth={55}
+          rightAxisWidth={narrow ? visibleRightWidth : desktopRightAxes}
+          formatDate={formatDate}
+          xTick={xTick}
+          xInterval={xInterval}
+          query={positioningQuery}
+        />
+      )}
       </TaPlotScroll>
+      {showCrowding && <CrowdingDetail query={positioningQuery} />}
 
       {/* Recent Signals Table */}
       {visibleSignals.length > 0 && (
