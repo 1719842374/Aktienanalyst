@@ -2,23 +2,30 @@ name: Revenue Fragility Display
 
 # Fragilitäts-Ampel Release 1. Reine Rechnung, kein API-Key, kein Score-Pfad.
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
     paths:
       - "shared/revenue-fragility.ts"
+      - "shared/fragility-reference-set.json"
       - "shared/schema.ts"
       - "server/analyze-route.ts"
       - "client/src/components/ExecSummaryCard.tsx"
+      - "script/build-fragility-reference-set.ts"
       - "script/test-revenue-fragility.ts"
       - ".github/workflows/revenue-fragility-test.yml"
   pull_request:
     branches: [main]
     paths:
       - "shared/revenue-fragility.ts"
+      - "shared/fragility-reference-set.json"
       - "shared/schema.ts"
       - "server/analyze-route.ts"
       - "client/src/components/ExecSummaryCard.tsx"
+      - "script/build-fragility-reference-set.ts"
       - "script/test-revenue-fragility.ts"
       - ".github/workflows/revenue-fragility-test.yml"
   workflow_dispatch: {}
