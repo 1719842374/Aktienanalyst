@@ -177,3 +177,45 @@ C2, C1 P2/P3, Valuechain Phase 1–2, P1.1–P1.3, Portfolio F.2, P1/P2/P3 Butto
 2. `script/test-*.ts` grün
 3. Ampel in `WORK_IST_VS_SOLL.md` ziehen
 4. BACKLOG Portfolio-UI nicht wieder öffnen
+
+## Nachtrag 03.12.2026, 08:39 Europe/Madrid: Soll-Ist Segmentauswahl aus Filings (#543)
+
+Prüfung auf `origin/main` [`f49386860e9d9b0d5c6e2bdcfd118ee462ed310f`](https://github.com/1719842374/Aktienanalyst/commit/f49386860e9d9b0d5c6e2bdcfd118ee462ed310f). Squash-Message: `fix(segments): Segmentauswahl aus Geschäftsberichten vor FMP-Produktzeilen (#543)`. GitHub-Titel: [feat(segments): Produktliste aus Filings, Restzeilen und 50-%-Grenze](https://github.com/1719842374/Aktienanalyst/pull/543). Parent `fe941832e63534b30d21cbea11a4c8e226eb350c`. PR-Head vor dem Squash `822e3bc62c612f9ec5bf5252375d3ba4c6f61c5e`. Commit 03.12.2026 08:36:15 +0100. Dieser Block hängt an. Der Kopf oben bleibt der historische Stand `d78c3704`.
+
+**Spec-Status: offen.** Auf `f4938686` gibt es keine Datei mit Prefix `fertig_` oder `Offen_`, deren Gegenstand diese Produktliste ist. Gesucht in `WORK_IMPLEMENTIERUNG_OFFEN.md`, den `Offen_*`-Dateien, `WORK_*.md`, `docs/proposals/` und `docs/memory/`. Der Soll steht im PR #543. `docs/proposals/Offen_SEGMENT_TAM_SOURCE_SELECTION.md` ist eine andere Spec (TAM-Quellenwahl, Zeitfenster, Log-CAGR) und bleibt `Offen_`. Die Umsetzung dieser TAM-Spec nennt der Stabschef nur im Draft [#540](https://github.com/1719842374/Aktienanalyst/pull/540). `fertig_WORK_TAM_SEGMENT_MAPPING.md` und `fertig_WORK_SEGMENT_DEDUP.md` bleiben `fertig_`. Kein Rename, kein Rückdrehen.
+
+**Ampel: 🟡.** Die Auswahl liegt auf main. Vollständig grün ist sie nicht: ein Prod-Smoke auf `f4938686` fehlt (Stabschef 03.12.2026 08:37 Europe/Madrid). In diesem Docs-Lauf ist kein Prod-Smoke und kein `POST /api/analyze` gelaufen.
+
+### Soll
+
+Soll ist PR #543, Titel „Produktliste aus Filings, Restzeilen und 50-%-Grenze“, plus der PR-Body auf Head `822e3bc6`.
+
+- Liegt eine kuratierte Filing-Liste vor und ist der Konzernumsatz positiv, ersetzen diese Zeilen die FMP-Produktzeilen. FMP ist der Fallback und setzt die Quelle auf `fmp`. Bei Umsatz ≤ 0 entsteht keine 0-Dollar-Zeile.
+- `revenue` ist Konzernumsatz mal Anteil. `filingRevenue` trägt den Betrag aus dem Bericht.
+- Die Anzeige nennt bei der Filing-Liste Geschäftsbericht, Bericht-Link und Filing-Betrag. Die Dimension aus dem Bericht (bei TM „Geschäftssegment“) steht am Badge.
+- Restzeilen bleiben in der Anzeigeliste und fallen aus der Segmentauswahl für den Management-Score.
+- Die 50-%-Grenze ist der laufende Modus `hard`: Prio 1 nur, wenn der Anteil unter 0,50 liegt. `leader` bleibt der benannte Modus. Umschalten erst nach Philip-Freigabe.
+- Die Rating-Änderung TM bleibt sichtbar. Philip hat sie laut Stabschef am 03.12.2026 08:29 freigegeben: 4,80 NEUTRAL → 4,11 UNATTRAKTIV. Der PR-Body nennt die Tester-Zeile 4,80 → 4,09. Beide Zahlen stehen so in den Quellen.
+
+### Ist auf `f4938686`
+
+Gelesen auf diesem SHA. Kette UI → API → Server → Schema:
+
+1. `client/src/pages/Dashboard.tsx:237` sendet `POST /api/analyze`. `:718` mountet `Section2`.
+2. `server/index.ts:110` ruft `registerRoutes`. `server/routes-register.ts:8` lädt `server/routes.ts`. `server/routes.ts:129` ruft `registerAnalyzeRoute`. `server/analyze-route.ts:2469` hängt `POST /api/analyze`.
+3. `server/analyze-route.ts:1103` ruft `chooseProductSegments` aus `server/curated-product-segments.ts:232`. Die Funktion nimmt die Filing-Liste, wenn `revenue > 0` und ein Kurat-Eintrag existiert (`:238-240`), sonst die FMP-Zeilen (`:265`), sonst `none` (`:266`). `:258` setzt `filingRevenue`. `:1143` setzt `revenueSegmentsSource` aus dieser Wahl auf `curated` oder `fmp`.
+4. `shared/schema.ts:441` `filingRevenue`, `:444` `segmentDimension`, `:755` `revenueSegmentsSource` (`"fmp" | "sec" | "curated" | "none"`).
+5. `client/src/components/sections/Section2.tsx:635-656` liest die Quelle. Bei `curated` steht „Quelle: Geschäftsbericht“, dazu Geschäftsjahr, Währung, Dimension und der Bericht-Link. `:663` und `:676` zeigen `filingRevenue`, wenn `source === "curated"`. Bei `fmp` steht „Quelle: FMP“.
+6. Dieselben Segmente gehen an den Score. `client/src/components/sections/ManagementScoreSection.tsx:167` mappt `revenueSegments`, `:189` sendet `POST /api/management-score` (`server/routes.ts:319`). `server/management-score.ts:834` setzt `SEGMENT_SELECTION_MODE = "hard"`. `:840` listet die Restzeilen, `:946` nimmt sie aus dem Pool, `:917-918` lässt in `hard` nur Anteile unter `SEGMENT_LEADER_CAP` 0,50 in Prio 1 (`:823`). `:1150` ruft `identifyNewSegment` mit diesem Modus. `ThesisStrengthPanel` sendet dieselben Segmente an `POST /api/thesis-strength` (`server/routes.ts:345`); `:430` ruft `identifyNewSegment` mit `SEGMENT_SELECTION_MODE`.
+
+### Was belegt ist, und was fehlt
+
+| Punkt | Beleg | Lücke |
+| --- | --- | --- |
+| CI auf `f4938686` | Check-Runs `segment-filing-selection`, `tam-section9`, `currency-conversion`, `btc-positioning`, jeweils `conclusion: success` | Combined-Status-API lieferte `state: pending` und eine leere Statusliste. Gewertet sind die vier Check-Runs. |
+| Tester | PASS `dod-543-822e3bc6`, laut Stabschef 03.12.2026 08:37 | Der Bericht liegt in diesem Klon nicht. Hier nicht erneut gelaufen. |
+| Doublecheck | Post-Merge KLAR, laut Stabschef | Der Dispatch liegt in diesem Klon nicht. |
+| TM-Rating | Philip 03.12.2026 08:29: 4,80 NEUTRAL → 4,11 UNATTRAKTIV, laut Stabschef. PR-Body: Tester 4,80 → 4,09 | Dieser Lauf rechnet den Score nicht neu. |
+| Modus | `SEGMENT_SELECTION_MODE` ist `"hard"` | `leader` ist ungeschaltet. Freigabe dafür liegt nicht vor. |
+| Prod | — | Prod-Smoke auf `f4938686` fehlt. Deshalb 🟡, nicht vollständig grün. |
+| TAM-Quellenwahl | `Offen_SEGMENT_TAM_SOURCE_SELECTION.md` bleibt `Offen_`. `Section7.tsx:40` auf diesem SHA: `data.tamAnalysis?.tamCAGR ?? 5` | Die Umsetzung nennt der Stabschef nur im Draft #540. #540 ist offen. Seine Dateiliste berührt auch `curated-product-segments.ts` und `script/test-segment-filing-selection.ts`. |
