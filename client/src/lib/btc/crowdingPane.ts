@@ -176,7 +176,9 @@ export function readoutLine(index: CrowdingIndexSeries): string | null {
 export function bandHint(index: CrowdingIndexSeries): string | null {
   if (index.values == null || lastIndexPoint(index) == null) return index.naReason ?? index.bandsReason;
   if (index.bands) return null;
-  if (index.priorCount < BTC_POSITIONING_PARAMS.minPriorForBands) return "erst ab 250 Vorwerten";
+  if (index.priorCount < BTC_POSITIONING_PARAMS.minPriorForBands) {
+    return `erst ab ${BTC_POSITIONING_PARAMS.minPriorForBands} Vorwerten`;
+  }
   return index.bandsReason;
 }
 
@@ -250,6 +252,8 @@ export interface CotBar {
   date: string;
   value: number | null;
   pending: boolean;
+  /** Fehlende Berichtswoche. Die Fläche zeichnet dafür denselben GapDot wie die Indexreihe. */
+  gap: boolean;
   label: string;
 }
 
@@ -279,17 +283,31 @@ export function cotView(cot: CotField, loading: boolean): CotView {
       tooltip: null,
     };
   }
-  const weeks = (cot.values ?? []).map(week => ({
+  const gapDates = new Set(cot.gaps);
+  const weeks: CotBar[] = (cot.values ?? []).map(week => ({
     date: week.date,
     value: week.value,
     pending: false,
+    gap: gapDates.has(week.date),
     label: `${weekdayDe(week.date)} ${formatDe(week.date)}`,
   }));
+  for (const date of cot.gaps) {
+    if (weeks.some(week => week.date === date)) continue;
+    weeks.push({
+      date,
+      value: null,
+      pending: false,
+      gap: true,
+      label: `${weekdayDe(date)} ${formatDe(date)}`,
+    });
+  }
+  weeks.sort((a, b) => a.date.localeCompare(b.date));
   if (cot.status === "pending" && cot.expectedReportDate && !weeks.some(week => week.date === cot.expectedReportDate)) {
     weeks.push({
       date: cot.expectedReportDate,
       value: null,
       pending: true,
+      gap: false,
       label: `${weekdayDe(cot.expectedReportDate)} ${formatDe(cot.expectedReportDate)}`,
     });
   }

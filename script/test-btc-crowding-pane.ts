@@ -84,7 +84,8 @@ console.log("\n=== Crowding-Pane, Anzeige ===");
     bandsReason: "erst ab 250",
     gapRatio: 0,
   });
-  check("unter 250 kein Perzentil", readoutLine(young) === "Index +0,400" && bandHint(young) === "erst ab 250 Vorwerten");
+  const priorHint = `erst ab ${BTC_POSITIONING_PARAMS.minPriorForBands} Vorwerten`;
+  check("unter der Vorwert-Schwelle kein Perzentil", readoutLine(young) === "Index +0,400" && bandHint(young) === priorHint);
   check("Y-Skala trägt −2 und +2 und wächst mit", crowdYDomain(alignCrowding(["2026-12-03"], mature))[0] < -2 && crowdYDomain([{ date: "a", value: 5, q10: null, q90: null, bandBase: null, bandSpan: null, extBase: null, extSpan: null, gap: false, gapMark: null, percentilePct: null, extreme: false, zCount: 2 }])[1] > 5);
 
   check("Methodenzeile nennt Typ 7 und Tagesmittel ×1095", methodLine().includes("Typ 7") && methodLine().includes(`Tagesmittel ×${fundingAnnualFactor()}`) && fundingAnnualFactor() === 1095);
@@ -158,7 +159,11 @@ console.log("\n=== Karten und COT, unbereinigt ===");
     expectedPublishedDate: "2026-12-07",
     expectedPublishedAtEt: "15:30 ET",
   }, false);
-  check("offene Woche bleibt gestrichelt, der letzte Wert gilt", pending.status === "pending" && pending.weeks.some(bar => bar.pending && bar.date === "2026-12-01") && pending.valueText === "+87");
+  check("offene Woche bleibt gestrichelt, der letzte Wert gilt", pending.status === "pending" && pending.weeks.some(bar => bar.pending && !bar.gap && bar.date === "2026-12-01") && pending.valueText === "+87");
+  const gapped = cotView({ ...cot, gaps: ["2026-11-17"] }, false);
+  const gapBar = gapped.weeks.find(bar => bar.date === "2026-11-17");
+  check("fehlende COT-Woche ist eine Lücke, kein Balkenwert", gapBar?.gap === true && gapBar.value === null && gapBar.pending === false);
+  check("eine vorhandene Woche ohne Lücke bekommt keinen Gap", view.weeks.every(bar => bar.gap === false));
   check("COT-Fehler ist ein eigener Status", cotView({ ...cot, status: "error", values: null, naReason: "CFTC nicht erreichbar" }, false).status === "error");
   check("Laden liegt nur auf dem COT-Feld", cotView(cot, true).status === "loading");
 }
@@ -169,6 +174,9 @@ console.log("\n=== Einbau, ohne Score ===");
   const hook = readFileSync("client/src/hooks/useBtcPositioning.ts", "utf8");
   const pane = readFileSync("client/src/components/btc/CrowdingPositioningPane.tsx", "utf8");
   const shared = readFileSync("shared/btc-positioning.ts", "utf8");
+  const hintSrc = readFileSync("client/src/lib/btc/crowdingPane.ts", "utf8");
+  const hintFn = hintSrc.slice(hintSrc.indexOf("export function bandHint"), hintSrc.indexOf("export function standLine"));
+  const workflow = readFileSync(".github/workflows/btc-positioning-test.yml", "utf8");
   check("Schalter default aus, neben Signale", dash.includes('data-testid="toggle-btc-crowding"') && /const \[showCrowding, setShowCrowding\] = useState\(false\)/.test(dash));
   check("Abruf erst wenn das Pane an ist", dash.includes("useBtcPositioning(showCrowding)"));
   check("Pane liegt nach dem RSI im TaPlotScroll", dash.indexOf('dataKey="rsi14"') < dash.indexOf("<CrowdingChart") && dash.indexOf("<CrowdingChart") < dash.indexOf("</TaPlotScroll>"));
@@ -177,6 +185,9 @@ console.log("\n=== Einbau, ohne Score ===");
   check("Hook nutzt den eigenen Key und die Route", hook.includes('["btc-positioning"]') && hook.includes('"/api/analyze-btc/positioning"'));
   check("UI importiert keine Score-Rechnung", !pane.includes("btcAnalysis") && !pane.includes("researcher") && !hook.includes("btcAnalysis"));
   check("inScore bleibt false in der Datenantwort", shared.includes("inScore: false"));
+  check("bandHint setzt die Schwelle aus minPriorForBands", hintFn.includes("minPriorForBands") && !/\b250\b/.test(hintFn));
+  check("COT-Lücke zeichnet den bestehenden GapDot", pane.includes("payload?.gap") && pane.includes("<GapDot"));
+  check("Workflow bleibt contents: read und nimmt client/** mit", workflow.includes("contents: read") && workflow.includes('"client/**"') && workflow.includes("script/test-btc-crowding-pane.ts") && !/secrets\./.test(workflow));
 }
 
 function series(values: { date: string; value: number }[] | null, naReason: string | null): BtcPositioningResponse["series"]["oiBtc"] {

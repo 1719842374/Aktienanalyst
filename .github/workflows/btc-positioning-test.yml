@@ -18,6 +18,8 @@ on:
       - "server/routes.ts"
       - "script/test-btc-positioning.ts"
       - "script/fixtures/btc-positioning/**"
+      - "script/test-btc-crowding-pane.ts"
+      - "client/**"
       - ".github/workflows/btc-positioning-test.yml"
   pull_request:
     branches: [main]
@@ -29,6 +31,8 @@ on:
       - "server/routes.ts"
       - "script/test-btc-positioning.ts"
       - "script/fixtures/btc-positioning/**"
+      - "script/test-btc-crowding-pane.ts"
+      - "client/**"
       - ".github/workflows/btc-positioning-test.yml"
   workflow_dispatch: {}
 
@@ -51,3 +55,6 @@ jobs:
 
       - name: Run BTC positioning tests
         run: npx tsx script/test-btc-positioning.ts
+
+      - name: Run BTC crowding pane tests
+        run: npx tsx script/test-btc-crowding-pane.ts

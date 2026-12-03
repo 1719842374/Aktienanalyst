@@ -288,7 +288,7 @@ function LastDot({ cx, cy, payload, lastDate, color }: DotProps & { lastDate: st
   );
 }
 
-function GapDot({ cx, cy, payload, color }: DotProps & { color: string }) {
+function GapDot({ cx, cy, payload, color }: { cx?: number; cy?: number; payload?: { gap?: boolean }; color: string }) {
   if (!payload?.gap || cx == null || cy == null) return <g />;
   return <circle cx={cx} cy={cy} r={3} fill="none" stroke={color} strokeDasharray="1 1" />;
 }
@@ -463,7 +463,7 @@ function cotTestId(status: CotView["status"]): string {
 
 function CotChart({ weeks }: { weeks: CotView["weeks"] }) {
   const colors = useCrowdColors();
-  const data = weeks.map(week => ({ ...week, plot: week.pending ? 0 : week.value }));
+  const data = weeks.map(week => ({ ...week, plot: week.pending || week.gap ? 0 : week.value }));
   return (
     <div className="mt-2 h-28 w-full min-w-0" data-testid="crowd-cot-chart">
       <ResponsiveContainer width="100%" height="100%">
@@ -478,7 +478,7 @@ function CotChart({ weeks }: { weeks: CotView["weeks"] }) {
               if (!week) return null;
               return (
                 <div className="max-w-[220px] rounded-md border border-border bg-card p-2 text-[10px]">
-                  <div>{week.pending ? "noch nicht veröffentlicht" : "Δ Netto-Short, unbereinigt"}</div>
+                  <div>{week.gap ? "Lücke" : week.pending ? "noch nicht veröffentlicht" : "Δ Netto-Short, unbereinigt"}</div>
                   <div className="font-mono">{week.value == null ? "n/a" : week.value.toLocaleString("de-DE")}</div>
                   <div>Positionsstand {week.label}</div>
                 </div>
@@ -489,7 +489,7 @@ function CotChart({ weeks }: { weeks: CotView["weeks"] }) {
             dataKey="plot"
             isAnimationActive={false}
             fill={colors.violet}
-            shape={(props: BarShape) => <CotBarShape {...props} color={colors.violet} />}
+            shape={(props: BarShape) => <CotBarShape {...props} color={colors.violet} gapColor={colors.muted} />}
           />
         </ComposedChart>
       </ResponsiveContainer>
@@ -502,10 +502,13 @@ interface BarShape {
   y?: number;
   width?: number;
   height?: number;
-  payload?: { pending?: boolean; value?: number | null };
+  payload?: { pending?: boolean; gap?: boolean; value?: number | null };
 }
 
-function CotBarShape({ x = 0, y = 0, width = 0, height = 0, payload, color }: BarShape & { color: string }) {
+function CotBarShape({ x = 0, y = 0, width = 0, height = 0, payload, color, gapColor }: BarShape & { color: string; gapColor: string }) {
+  if (payload?.gap) {
+    return <GapDot cx={x + Math.max(width, 1) / 2} cy={y} payload={{ gap: true }} color={gapColor} />;
+  }
   if (payload?.pending) {
     return <rect x={x} y={y - 14} width={Math.max(width, 2)} height={14} fill="none" stroke={color} strokeDasharray="2 2" />;
   }
