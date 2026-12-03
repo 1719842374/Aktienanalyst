@@ -1237,3 +1237,20 @@ export type {
 // ─── Sektor-KGV (Anzeige, Researcher) ────────────────────────────────────────
 // GET /api/researcher/sector-pe. Getrennt von pe/pe10y der Sektorrotation.
 export type { SectorPeDisplay, SectorPeResponse } from "./sector-pe-display";
+
+// ─── BTC Crowding / Positionierung (Anzeige) ────────────────────────────────
+// GET /api/analyze-btc/positioning. z und Q10/Q90 liegen in shared/btc-positioning.ts.
+// COT.adjustment ist "unbereinigt": für die CME-Basis gibt es keine Formel.
+// Funding ist das Tagesmittel × 1095. Der Basis-Spot ist Yahoo BTC-USD.
+// Kein GIS, kein GWS, keine 4/4-Ampel, kein Score.
+export type {
+  BtcPositioningResponse,
+  PositioningSeries,
+  PositioningPoint,
+  CrowdingIndexPoint,
+  CrowdingIndexSeries,
+  CotWeek,
+  CotField,
+  CotStatus,
+  PositioningLoadStatus,
+} from "./btc-positioning";

@@ -1,0 +1,53 @@
+name: BTC Positioning Tests
+
+permissions:
+  contents: read
+
+# GET /api/analyze-btc/positioning. Fixtures für HTTP 451, leere Quellen,
+# n < 250, COT noch nicht veröffentlicht und den Normalfall.
+# Keine API-Keys, keine Live-Calls.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "shared/btc-positioning.ts"
+      - "shared/schema.ts"
+      - "server/btc-positioning.ts"
+      - "server/btc-positioning-route.ts"
+      - "server/routes.ts"
+      - "script/test-btc-positioning.ts"
+      - "script/fixtures/btc-positioning/**"
+      - ".github/workflows/btc-positioning-test.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "shared/btc-positioning.ts"
+      - "shared/schema.ts"
+      - "server/btc-positioning.ts"
+      - "server/btc-positioning-route.ts"
+      - "server/routes.ts"
+      - "script/test-btc-positioning.ts"
+      - "script/fixtures/btc-positioning/**"
+      - ".github/workflows/btc-positioning-test.yml"
+  workflow_dispatch: {}
+
+jobs:
+  btc-positioning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run BTC positioning tests
+        run: npx tsx script/test-btc-positioning.ts
