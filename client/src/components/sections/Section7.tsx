@@ -8,6 +8,7 @@ import { calculatedGrowth, growthTitle } from "./SegmentGrowthReadout";
 import { PEER_NA_INCOMPLETE_ERROR, PEER_NA_NOTE, peerFillClosesGap, peersNeeded, type PeerNaFill } from "../../../../shared/peer-na-fill";
 import { formatNumber } from "../../lib/formatters";
 import { isYahooOnly } from "../../../../shared/data-source";
+import { TAM_KI_LABEL } from "../../../../shared/tam-fmp-estimate";
 import { apiRequest } from "../../lib/queryClient";
 import { TrendingUp, TrendingDown, Globe, BarChart3, Sparkles, Loader2 } from "lucide-react";
 import PeerComparison, { PeerOverrideResetNotice } from "./PeerComparison";
@@ -45,14 +46,21 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
     : null;
   const sectorGrowth = factSectorGrowth ?? kiSectorGrowth;
   const sectorGrowthIsKi = factSectorGrowth == null && kiSectorGrowth != null;
+  const formulaLabel = data.tamAnalysis?.kiEstimate?.label || TAM_KI_LABEL;
   const kiSampleNote = sectorGrowthIsKi ? (data.tamAnalysis?.kiEstimate?.sampleNote ?? null) : null;
-  const kiCagrTooltip = factSectorGrowth != null || data.tamAnalysis?.kiEstimate == null
+  const peerBasisLabel = sectorGrowthIsKi && kiSampleNote ? kiSampleNote : "Branche";
+  const catalogEstimate = factSectorGrowth != null && typeof data.tamAnalysis?.kiEstimate?.tamCagrPct === "number"
+    ? data.tamAnalysis.kiEstimate
+    : null;
+  const kiCagrTooltip = data.tamAnalysis?.kiEstimate == null
     ? undefined
-    : sectorGrowthIsKi
-      ? `KI-Schätzung${kiSampleNote ? ` ${kiSampleNote}` : ""}. Quelle: ${data.tamAnalysis.kiEstimate.source}. Formel: ${data.tamAnalysis.kiEstimate.formula}`
-      : data.tamAnalysis.kiEstimate.naReason
-        ? `n/a: ${data.tamAnalysis.kiEstimate.naReason}`
-        : undefined;
+    : catalogEstimate
+      ? `${formulaLabel}: ${catalogEstimate.tamCagrPct}%.${typeof catalogEstimate.deviationPp === "number" ? ` Differenz: ${catalogEstimate.deviationPp > 0 ? "+" : ""}${catalogEstimate.deviationPp} Pp.` : ""}`
+      : sectorGrowthIsKi
+        ? `${formulaLabel}${kiSampleNote ? ` ${kiSampleNote}` : ""}. Quelle: ${data.tamAnalysis.kiEstimate.source}. Formel: ${data.tamAnalysis.kiEstimate.formula}`
+        : data.tamAnalysis.kiEstimate.naReason
+          ? `n/a: ${data.tamAnalysis.kiEstimate.naReason}`
+          : undefined;
   // S9 / Tester SAP.DE, VOW3.DE (Yahoo-only): Yahoo liefert keinen Umsatz. tamAnalysis ist dann der Sektor-Default
   // (companyGrowth 0, companyRevenue 0, marketShare 0, TAM-Default) → Unternehmensseite und TAM n/a statt 0/Default.
   // FMP-Analysen: false, Anzeige unverändert.
@@ -282,7 +290,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
                     {stockInvalid ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.stock >= 0 ? '+' : '') : ''}{formatNumber(m.stock, 1)}{isGrowthRow ? '%' : ''}</>}
                   </td>
                   <td className="py-2 px-2 text-right font-mono tabular-nums text-muted-foreground" title={isGrowthRow ? kiCagrTooltip : undefined}>
-                    {growthSectorNa || typeof m.sector !== "number" ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}{isGrowthRow && sectorGrowthIsKi ? <span className="ml-1 text-[8px]">KI-Schätzung{kiSampleNote ? ` ${kiSampleNote}` : ""}</span> : null}</>}
+                    {growthSectorNa || typeof m.sector !== "number" ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}{isGrowthRow && sectorGrowthIsKi ? <span className="ml-1 text-[8px]">{formulaLabel}{kiSampleNote ? ` ${kiSampleNote}` : ""}</span> : null}</>}
                   </td>
                   <td className={`py-2 px-2 text-right font-mono tabular-nums font-medium ${stockInvalid || growthSectorNa ? 'text-muted-foreground' : premiumColor}`}>
                     {stockInvalid || growthSectorNa ? '—' : <>{m.premium >= 0 ? '+' : ''}{formatNumber(m.premium, 1)}{isGrowthRow ? ' Pkt.' : '%'}</>}
@@ -307,7 +315,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
           <h3 className="text-xs font-semibold text-muted-foreground mb-2 uppercase tracking-wider">Revenue Growth vs. Branche</h3>
           <div className="space-y-2">
             <BarRow label={data.ticker} value={companyNa ? null : companyGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth ?? 0, 1) * 1.5} color={companyGrowth >= (sectorGrowth ?? 0) ? 'bg-emerald-500' : 'bg-red-500'} suffix="%" />
-            <BarRow label="Branche" value={sectorGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth ?? 0, 1) * 1.5} color="bg-muted-foreground/50" suffix="%" title={kiCagrTooltip} />
+            <BarRow label={peerBasisLabel} value={sectorGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth ?? 0, 1) * 1.5} color="bg-muted-foreground/50" suffix="%" title={kiCagrTooltip} />
           </div>
         </div>
       </div>
@@ -334,12 +342,12 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">TAM</div>
                 <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || shownTamTotal == null ? 'n/a' : <>${formatNumber(shownTamTotal, 0)}B</>}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5 leading-tight">{tamTotalIsKi ? "KI-Schätzung" : tam.tamLabel}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5 leading-tight">{tamTotalIsKi ? formulaLabel : tam.tamLabel}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Branchen-CAGR</div>
                 <div className="text-sm font-bold font-mono tabular-nums mt-0.5" title={tamCagrIsKi || (shownTamCagr == null && kiEstimate?.naReason) ? kiCagrTooltip : undefined}>{shownTamCagr != null ? `${shownTamCagr}%` : 'n/a'}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">{tamCagrIsKi ? `KI-Schätzung${kiEstimate?.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}` : "p.a. (5Y Prognose)"}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5">{tamCagrIsKi ? `${formulaLabel}${kiEstimate?.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}` : "p.a. (5Y Prognose)"}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Unternehmens-Wachstum</div>
@@ -356,7 +364,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
                   )}
                 </div>
                 <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || shownShare == null ? 'n/a' : (shownShare < 0.01 ? '<0.01' : formatNumber(shownShare, 2)) + '%'}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">{shareIsKi ? "KI-Schätzung" : (companyNa || tam.companyRevenue == null || tam.tamTotal == null ? 'n/a' : <>${formatNumber(tam.companyRevenue, 1)}B / ${formatNumber(tam.tamTotal, 0)}B</>)}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5">{shareIsKi ? formulaLabel : (companyNa || tam.companyRevenue == null || tam.tamTotal == null ? 'n/a' : <>${formatNumber(tam.companyRevenue, 1)}B / ${formatNumber(tam.tamTotal, 0)}B</>)}</div>
               </div>
             </div>
           )}
@@ -613,7 +621,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
 
           {kiEstimate && tam.tamCAGR == null && (
             <div className="text-[10px] text-muted-foreground mt-2" data-testid="tam-ki-estimate">
-              KI-Schätzung{kiEstimate.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}. Quelle: {kiEstimate.source}. Formel: {kiEstimate.formula}
+              {formulaLabel}{kiEstimate.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}. Quelle: {kiEstimate.source}. Formel: {kiEstimate.formula}
               {kiEstimate.naReason ? ` n/a: ${kiEstimate.naReason}.` : ""}
             </div>
           )}

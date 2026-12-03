@@ -84,11 +84,12 @@ export interface TAMAnalysis {
   companyDataMissing?: 'no-revenue';
   /**
    * Formel aus FMP. Fact-Felder und der DCF lesen das nicht.
-   * label ist „KI-Schätzung“. Quelle und Formel stehen am Wert.
-   * deviationPp ist Schätzung minus Katalog, nur für die API. Die Anzeige bleibt beim Katalogwert.
+   * label ist „Schätzung (Peer-Formel)“. Quelle und Formel stehen am Wert.
+   * deviationPp ist Schätzung minus Katalog. Die Zelle zeigt weiter den Katalogwert,
+   * der Tooltip dazu die Formel-Schätzung und die Differenz in Prozentpunkten.
    */
   kiEstimate?: {
-    label: 'KI-Schätzung';
+    label: 'Schätzung (Peer-Formel)';
     tamCagrPct: number | null;
     tamTotalBn: number | null;
     marketSharePct: number | null;

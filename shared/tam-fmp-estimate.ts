@@ -6,13 +6,19 @@
 import { percentile } from "./segment-growth-calc";
 
 export const TAM_UNSOURCED_REASON = "keine belegte Branchenquelle";
-export const TAM_KI_LABEL = "KI-Schätzung";
+export const TAM_KI_LABEL = "Schätzung (Peer-Formel)";
 
 /** Abstand zwischen Endjahr und Startjahr der Peer-Umsatz-CAGR. */
 export const TAM_ESTIMATE_CAGR_YEARS = 3;
 
-/** Unter dieser Peer-Zahl bleibt der Wert stehen und trägt den Hinweis n=k. Bei 0 bleibt n/a. */
+/** Unter dieser Peer-Zahl bleibt der Wert stehen und trägt „Basis: k Peers“. Bei 0 bleibt n/a. */
 export const TAM_ESTIMATE_MIN_PEERS = 5;
+
+/** Kennzeichnung der dünnen Peer-Basis. null bei 0 und ab TAM_ESTIMATE_MIN_PEERS. */
+export function peerBasisLabel(count: number): string | null {
+  if (!Number.isInteger(count) || count <= 0 || count >= TAM_ESTIMATE_MIN_PEERS) return null;
+  return count === 1 ? "Basis: 1 Peer" : `Basis: ${count} Peers`;
+}
 
 export const TAM_FMP_CAGR_FORMULA = "medianPeerRevenueCagr";
 export const TAM_FMP_POOL_FORMULA = "sumFmpRevenueUsd";
@@ -55,7 +61,7 @@ export interface TamFmpEstimate {
   cagrCount: number;
   /** Schätzung minus Katalog-CAGR in Prozentpunkten. null, wenn eine der beiden Zahlen fehlt. */
   deviationPp: number | null;
-  /** Gesetzt, wenn 0 < cagrCount < TAM_ESTIMATE_MIN_PEERS. Sonst null. */
+  /** „Basis: k Peers“, wenn 0 < cagrCount < TAM_ESTIMATE_MIN_PEERS. Sonst null. */
   sampleNote: string | null;
 }
 
@@ -146,7 +152,7 @@ export function estimateIndustryFromFmp(input: TamFmpEstimateInput): TamFmpEstim
     tamCagrPct = percentileOf(cagrs, 50);
     const p25 = percentileOf(cagrs, 25);
     const p75 = percentileOf(cagrs, 75);
-    if (cagrs.length < TAM_ESTIMATE_MIN_PEERS) sampleNote = `n=${cagrs.length}`;
+    if (cagrs.length < TAM_ESTIMATE_MIN_PEERS) sampleNote = peerBasisLabel(cagrs.length);
     cagrFormula = `${TAM_FMP_CAGR_FORMULA} = Perzentil(50) der Peer-CAGR aus income-statement revenue über ${TAM_ESTIMATE_CAGR_YEARS} Jahre = ${tamCagrPct} (n=${cagrs.length}, P25=${p25}, P75=${p75})`;
   } else {
     reasons.push(`keine FMP-Peer-Umsatz-CAGR über ${TAM_ESTIMATE_CAGR_YEARS} Jahre`);

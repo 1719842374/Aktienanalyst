@@ -96,7 +96,7 @@ console.log("\nAAPL-artig, zwei Segmente, Katalog null");
   check("mindestens zwei Segmente", live.revenueSegments.length >= 2, String(live.revenueSegments.length));
   check("Katalog ist null", live.tamAnalysis.tamCAGR == null, String(live.tamAnalysis.tamCAGR));
   check("Schätzung ist eine Zahl", typeof estimated.kiEstimate?.tamCagrPct === "number", String(estimated.kiEstimate?.tamCagrPct));
-  check("n unter 5 trägt sampleNote", estimated.kiEstimate?.cagrCount === 3 && estimated.kiEstimate?.sampleNote === "n=3", `${estimated.kiEstimate?.cagrCount} ${estimated.kiEstimate?.sampleNote}`);
+  check("n unter 5 trägt Basis: 3 Peers", estimated.kiEstimate?.cagrCount === 3 && estimated.kiEstimate?.sampleNote === "Basis: 3 Peers", `${estimated.kiEstimate?.cagrCount} ${estimated.kiEstimate?.sampleNote}`);
   check("Peer-Cap ist die Subjekt-Cap", seenCap === 200e9, String(seenCap));
   check("Vergleich bekommt das Peer-Set", compared.join(",") === "P1,P2,P3", compared.join(","));
   check("tamCAGR bleibt null", live.tamAnalysis.tamCAGR == null);

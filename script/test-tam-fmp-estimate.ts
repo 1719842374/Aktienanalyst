@@ -77,7 +77,7 @@ console.log("\nFormel");
       { annualRevenueUsd: series(50e9, 16) },
     ],
   });
-  check("Label KI-Schätzung", est.label === TAM_KI_LABEL);
+  check("Label Schätzung (Peer-Formel)", est.label === TAM_KI_LABEL && est.label === "Schätzung (Peer-Formel)");
   check("CAGR ist der Median 10", est.tamCagrPct === 10, String(est.tamCagrPct));
   check("Formel nennt das 3-Jahres-Fenster", est.formula.includes(TAM_FMP_CAGR_FORMULA) && est.formula.includes(`${TAM_ESTIMATE_CAGR_YEARS} Jahre`) && est.formula.includes(TAM_FMP_POOL_FORMULA));
   check("Quelle ist der absolute Umsatz, nicht revenuePerShare", est.source.includes("income-statement revenue") && est.source.includes("convertFmpRowsToUsd") && !est.source.includes("revenuePerShare") && !est.formula.includes("revenuePerShare"));
@@ -106,7 +106,7 @@ console.log("\nFehlende Eingaben");
     peers: [{ annualRevenueUsd: series(10e9, 7) }],
   });
   check("unter dem Mindest-n bleibt die Zahl", belowMin.tamCagrPct === 7 && belowMin.cagrCount === 1, String(belowMin.tamCagrPct));
-  check("Hinweis n=1 statt n/a", belowMin.sampleNote === "n=1" && belowMin.naReason == null, String(belowMin.sampleNote));
+  check("Hinweis Basis: 1 Peer statt n/a", belowMin.sampleNote === "Basis: 1 Peer" && belowMin.naReason == null, String(belowMin.sampleNote));
   const enough = [4, 6, 8, 10, 12].map((cagr) => ({ annualRevenueUsd: series(10e9, cagr) }));
   const atMin = estimateIndustryFromFmp({ companyRevenueUsd: 10e9, peers: enough });
   check(`ab ${TAM_ESTIMATE_MIN_PEERS} Peers kein n-Hinweis`, atMin.tamCagrPct === 8 && atMin.sampleNote == null && atMin.cagrCount === 5, `${atMin.tamCagrPct} ${atMin.sampleNote}`);
@@ -133,7 +133,7 @@ console.log("\nBelegte Katalogzahl bleibt");
   check("Fact-CAGR bleibt 12", kept.tamCAGR === 12);
   check("Schätzung hängt auch bei Katalog an", kept.kiEstimate?.tamCagrPct === 9, String(kept.kiEstimate?.tamCagrPct));
   check("deviationPp ist Schätzung minus Katalog", kept.kiEstimate?.deviationPp === -3, String(kept.kiEstimate?.deviationPp));
-  check("ein Peer bleibt eine Zahl mit n=1", kept.kiEstimate?.sampleNote === "n=1" && kept.kiEstimate?.naReason == null);
+  check("ein Peer bleibt eine Zahl mit Basis: 1 Peer", kept.kiEstimate?.sampleNote === "Basis: 1 Peer" && kept.kiEstimate?.naReason == null);
 
   const open = generateTAMAnalysis("Consumer Goods", "Packaged", "household", 40e9, 9, undefined) as { tamCAGR: number | null; tamSource: string };
   check("Platzhalter bleibt null", open.tamCAGR == null && open.tamSource === TAM_UNSOURCED_REASON);
