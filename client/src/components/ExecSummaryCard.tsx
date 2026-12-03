@@ -9,6 +9,13 @@ import type { StockAnalysis } from "../../../shared/schema";
 import { execEntryLinesFromFazit } from "@/lib/execEntryFromFazit";
 import { buildFazitSignal, prepareFazitMetrics } from "@/lib/fazit-signal";
 import { buildBiasDecision } from "../../../shared/bias-fixes";
+import {
+  fragilityTooltip,
+  formatFragilityNumber,
+  type FragilityColor,
+  type RevenueFragility,
+} from "../../../shared/revenue-fragility";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePublishChatSection } from "@/lib/chatSectionData";
 import type { GBMMonteCarloResult } from "@/lib/calculations";
 import { execLageFromFazit } from "@/lib/execLageFromFazit";
@@ -16,6 +23,62 @@ import { DividendNotableHint } from "@/components/sections/DividendYieldContext"
 import { PodcastPlayer } from "@/components/PodcastPlayer";
 import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
 import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
+
+/** Volle Klassennamen hier, weil tailwind.config.ts nur client/src scannt. */
+function fragilityChrome(color: FragilityColor): { frame: string; dot: string } {
+  switch (color) {
+    case "green":
+      return { frame: "border border-emerald-600 bg-transparent", dot: "bg-emerald-600" };
+    case "yellow":
+      return { frame: "border border-amber-500 bg-transparent", dot: "bg-amber-500" };
+    case "red":
+      return { frame: "border border-red-600 bg-transparent", dot: "bg-red-600" };
+    case "na":
+      return { frame: "border border-zinc-400 bg-transparent", dot: "bg-zinc-400" };
+    default: {
+      const neverColor: never = color;
+      return neverColor;
+    }
+  }
+}
+
+function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
+  const color = fragility?.color ?? "na";
+  const chrome = fragilityChrome(color);
+  const tooltip = fragilityTooltip(fragility);
+  const ready = fragility?.status === "ok" && fragility.f != null && fragility.nEff != null;
+  return (
+    <TooltipProvider delayDuration={200}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="exec-summary-fragility"
+            data-color={color}
+            data-dimension={fragility?.dimension ?? ""}
+            title={tooltip}
+            className={`inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 rounded-md px-2 py-1 text-left text-[11px] font-medium leading-snug text-foreground ${chrome.frame}`}
+          >
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${chrome.dot}`} aria-hidden="true" />
+            <span>Umsatzkonzentration</span>
+            {ready && fragility ? (
+              <>
+                <span className="font-normal text-muted-foreground">{fragility.dimensionLabel}</span>
+                <span className="tabular-nums">F {formatFragilityNumber(fragility.f ?? 0)}</span>
+                <span className="tabular-nums">N_eff {formatFragilityNumber(fragility.nEff ?? 0)}</span>
+              </>
+            ) : (
+              <span className="font-normal text-muted-foreground">n/a</span>
+            )}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-[16rem] whitespace-pre-wrap text-xs leading-snug">
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
 
 export type ExecSummaryView = {
   headline?: string;
@@ -256,6 +319,9 @@ export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, ca
               </ul>
             </div>
           )}
+          <div className="mb-2 flex justify-end">
+            <FragilityBadge fragility={data.revenueFragility} />
+          </div>
           <div className="border-t border-border/30 pt-2 mt-1 text-[10px] text-muted-foreground">
             Signal-Score: {fazit.positive.length} positiv / {fazit.negative.length} negativ / {fazit.neutral.length} neutral = <span className={`font-semibold ${fazit.ratingColor}`}>{fazit.rating}</span>
           </div>

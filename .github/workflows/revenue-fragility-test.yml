@@ -1,0 +1,56 @@
+name: Revenue Fragility Display
+
+# Fragilitäts-Ampel Release 1. Reine Rechnung, kein API-Key, kein Score-Pfad.
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "shared/revenue-fragility.ts"
+      - "shared/fragility-reference-set.json"
+      - "shared/schema.ts"
+      - "server/analyze-route.ts"
+      - "client/src/components/ExecSummaryCard.tsx"
+      - "script/build-fragility-reference-set.ts"
+      - "script/test-revenue-fragility.ts"
+      - ".github/workflows/revenue-fragility-test.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "shared/revenue-fragility.ts"
+      - "shared/fragility-reference-set.json"
+      - "shared/schema.ts"
+      - "server/analyze-route.ts"
+      - "client/src/components/ExecSummaryCard.tsx"
+      - "script/build-fragility-reference-set.ts"
+      - "script/test-revenue-fragility.ts"
+      - ".github/workflows/revenue-fragility-test.yml"
+  workflow_dispatch: {}
+
+jobs:
+  revenue-fragility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch main for the byte-equality check
+        run: git fetch origin main
+
+      - name: Run revenue fragility test
+        run: npx tsx script/test-revenue-fragility.ts
