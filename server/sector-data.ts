@@ -5,6 +5,9 @@
  */
 
 import type { Risk } from "../shared/schema";
+import { TAM_UNSOURCED_REASON } from "../shared/tam-fmp-estimate";
+
+export { TAM_UNSOURCED_REASON };
 
 // === Effective Sector Classification ===
 export function getEffectiveSector(
@@ -457,6 +460,19 @@ export function dcfGrowthCapFromTam(tam: {
   return { useSegmentCagr: true, note: 'g1 ≤ max(companyGrowth, tamCAGR + share-shift Begründung)' };
 }
 
+/** Dieselbe TAM-Zeile wie Sektion 9: effektiver Sektor, gemeldete Branche, Segmente der Analyse. */
+export function section9TamAnalysis(
+  sector: string,
+  industry: string,
+  description: string,
+  revenue: number,
+  revenueGrowth: number,
+  revenueSegments?: any[],
+) {
+  const eff = getEffectiveSector(sector, industry, description);
+  return generateTAMAnalysis(eff.sector, industry, description, revenue, revenueGrowth, revenueSegments);
+}
+
 export function generateTAMAnalysis(
   sector: string, industry: string, description: string,
   revenue: number, revenueGrowth: number,
@@ -476,11 +492,12 @@ export function generateTAMAnalysis(
   const revB = revenue / 1e9;
   // Follow-up #271 (Tester DoD-271 Soft 1): ohne Konzernumsatz gibt es weder Unternehmens-Wachstum noch Marktanteil.
   // Bisher kamen companyGrowth 0, companyRevenue 0, marketShare 0, outperforming false und der Sektor-Default-TAM
-  // (z.B. 5000 „Global Market“) als echte Zahlen in /api/analyze. Jetzt null = n/a. Branchen-CAGR/Label/Quelle
-  // (Branchenseite) und quality 'weak' bleiben wie bisher, damit dcfGrowthCapFromTam unverändert bleibt.
+  // (z.B. 5000 „Global Market“) als echte Zahlen in /api/analyze. Jetzt null = n/a. Belegte Branchen-CAGR/Label/Quelle
+  // bleiben. Der else ohne Sektor-Treffer liefert null und TAM_UNSOURCED_REASON. quality 'weak' auf Pfad A
+  // bleibt, damit dcfGrowthCapFromTam weiter useSegmentCagr false liefert.
   const hasRevenue = Number.isFinite(revenue) && revenue > 0;
 
-  let tamTotal = 0, tamLabel = '', tamCAGR = 0, tamSource = '';
+  let tamTotal: number | null = 0, tamLabel = '', tamCAGR: number | null = 0, tamSource = '';
 
   if (s.includes('tech')) {
     if (desc.includes('cloud') || desc.includes('azure') || desc.includes('aws')) { tamTotal = 1500; tamLabel = 'Global Cloud Computing'; tamCAGR = 16; tamSource = 'Gartner/IDC Cloud Forecast 2025-2030'; }
@@ -524,7 +541,10 @@ export function generateTAMAnalysis(
   } else if (s.includes('material') || s.includes('mining') || s.includes('metal') || s.includes('steel') || s.includes('chemical') || s.includes('basic')) {
     tamTotal = 1200; tamLabel = 'Global Materials & Mining'; tamCAGR = 3; tamSource = 'BloombergNEF / Wood Mackenzie';
   } else {
-    tamTotal = 5000; tamLabel = 'Global Market'; tamCAGR = 5; tamSource = 'IMF / World Bank GDP Growth Estimate';
+    tamTotal = null;
+    tamLabel = 'n/a';
+    tamCAGR = null;
+    tamSource = TAM_UNSOURCED_REASON;
   }
 
   if (hasRevenue && revenueSegments && revenueSegments.length >= 2) {
@@ -682,10 +702,23 @@ export function generateTAMAnalysis(
       companyDataMissing: 'no-revenue',
     } as any;
   }
-  const marketShare = tamTotal > 0 ? (revB / tamTotal) * 100 : 0;
-  // Pfad A (< 2 Segmente): Konzern-Dummy bleibt, aber als quality:'weak' und
+  // Pfad A (< 2 Segmente): belegter Konzern-Dummy bleibt, aber als quality:'weak' und
   // distinctLabels:1 markiert (Spec 3.5, letzter Satz) -- kein Segment-Mix,
   // also kann das Qualitaetstor nie 'ok' sein.
+  // Ohne belegte Quelle: null, nie 0, nie NaN, nie outperforming aus einem Vergleich mit null.
+  if (tamTotal == null || tamCAGR == null) {
+    return {
+      tamTotal: null, tamLabel, tamCAGR: null, companyGrowth: revenueGrowth,
+      companyRevenue: Math.round(revB * 10) / 10,
+      marketShare: null,
+      tamSource, outperforming: null,
+      quality: 'weak' as TamQuality,
+      distinctLabels: 1,
+      coveragePct: 100,
+      shareWarning: false,
+    } as any;
+  }
+  const marketShare = tamTotal > 0 ? (revB / tamTotal) * 100 : 0;
   return {
     tamTotal, tamLabel, tamCAGR, companyGrowth: revenueGrowth,
     companyRevenue: Math.round(revB * 10) / 10,

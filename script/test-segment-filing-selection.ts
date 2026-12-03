@@ -315,12 +315,15 @@ const zeroPrev = sharesFromFiling({
 assert.equal(zeroPrev.find((row) => row.name === "Neu")?.growth, null);
 
 const analyze = readFileSync("server/analyze-route.ts", "utf8");
+const live = readFileSync("server/section9-live-path.ts", "utf8");
 const curatedSrc = readFileSync("server/curated-product-segments.ts", "utf8");
-assert.match(analyze, /\.slice\(0, 8\)/);
-assert.match(analyze, /chooseProductSegments\(/);
-assert.match(analyze, /productChoice\.source === "curated" \? "curated" : "fmp"/);
-assert.doesNotMatch(analyze, /revenueSegments\.length === 0 && revenue > 0/);
+assert.match(analyze, /section9LivePath\(/);
+assert.match(live, /\.slice\(0, 8\)/);
+assert.match(live, /chooseProductSegments\(/);
+assert.match(live, /productChoice\.source === "curated" \? "curated" : "fmp"/);
+assert.doesNotMatch(live, /revenueSegments\.length === 0 && revenue > 0/);
 assert.doesNotMatch(analyze, /const productFallback/);
+assert.doesNotMatch(live, /const productFallback/);
 assert.match(analyze, /impliedGStar \?\? 0/);
 assert.match(curatedSrc, /source: "curated"/);
 assert.match(curatedSrc, /reportedCurrency: filing\.currency/);

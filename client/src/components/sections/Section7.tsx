@@ -8,6 +8,7 @@ import { calculatedGrowth, growthTitle } from "./SegmentGrowthReadout";
 import { PEER_NA_INCOMPLETE_ERROR, PEER_NA_NOTE, peerFillClosesGap, peersNeeded, type PeerNaFill } from "../../../../shared/peer-na-fill";
 import { formatNumber } from "../../lib/formatters";
 import { isYahooOnly } from "../../../../shared/data-source";
+import { TAM_KI_LABEL } from "../../../../shared/tam-fmp-estimate";
 import { apiRequest } from "../../lib/queryClient";
 import { TrendingUp, TrendingDown, Globe, BarChart3, Sparkles, Loader2 } from "lucide-react";
 import PeerComparison, { PeerOverrideResetNotice } from "./PeerComparison";
@@ -35,9 +36,31 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
   const fwdPEPremium = fwdPEValid ? ((data.forwardPE / sectorFwdPE) - 1) * 100 : 0;
   const evEbitdaPremium = data.sectorAvgEVEBITDA > 0 ? ((data.evEbitda / data.sectorAvgEVEBITDA) - 1) * 100 : 0;
 
-  // Revenue growth vs sector (use TAM CAGR as sector growth proxy)
+  // Revenue growth vs sector. Katalog-CAGR, sonst die FMP-Formel. Fehlt beides: n/a, nicht 5.
   const companyGrowth = data.tamAnalysis?.companyGrowth ?? 0;
-  const sectorGrowth = data.tamAnalysis?.tamCAGR ?? 5;
+  const factSectorGrowth = typeof data.tamAnalysis?.tamCAGR === "number" && Number.isFinite(data.tamAnalysis.tamCAGR)
+    ? data.tamAnalysis.tamCAGR
+    : null;
+  const kiSectorGrowth = factSectorGrowth == null && typeof data.tamAnalysis?.kiEstimate?.tamCagrPct === "number" && Number.isFinite(data.tamAnalysis.kiEstimate.tamCagrPct)
+    ? data.tamAnalysis.kiEstimate.tamCagrPct
+    : null;
+  const sectorGrowth = factSectorGrowth ?? kiSectorGrowth;
+  const sectorGrowthIsKi = factSectorGrowth == null && kiSectorGrowth != null;
+  const formulaLabel = data.tamAnalysis?.kiEstimate?.label || TAM_KI_LABEL;
+  const kiSampleNote = sectorGrowthIsKi ? (data.tamAnalysis?.kiEstimate?.sampleNote ?? null) : null;
+  const peerBasisLabel = sectorGrowthIsKi && kiSampleNote ? kiSampleNote : "Branche";
+  const catalogEstimate = factSectorGrowth != null && typeof data.tamAnalysis?.kiEstimate?.tamCagrPct === "number"
+    ? data.tamAnalysis.kiEstimate
+    : null;
+  const kiCagrTooltip = data.tamAnalysis?.kiEstimate == null
+    ? undefined
+    : catalogEstimate
+      ? `${formulaLabel}: ${catalogEstimate.tamCagrPct}%.${typeof catalogEstimate.deviationPp === "number" ? ` Differenz: ${catalogEstimate.deviationPp > 0 ? "+" : ""}${catalogEstimate.deviationPp} Pp.` : ""}`
+      : sectorGrowthIsKi
+        ? `${formulaLabel}${kiSampleNote ? ` ${kiSampleNote}` : ""}. Quelle: ${data.tamAnalysis.kiEstimate.source}. Formel: ${data.tamAnalysis.kiEstimate.formula}`
+        : data.tamAnalysis.kiEstimate.naReason
+          ? `n/a: ${data.tamAnalysis.kiEstimate.naReason}`
+          : undefined;
   // S9 / Tester SAP.DE, VOW3.DE (Yahoo-only): Yahoo liefert keinen Umsatz. tamAnalysis ist dann der Sektor-Default
   // (companyGrowth 0, companyRevenue 0, marketShare 0, TAM-Default) → Unternehmensseite und TAM n/a statt 0/Default.
   // FMP-Analysen: false, Anzeige unverändert.
@@ -57,10 +80,18 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
     { label: "Forward P/E", stock: data.forwardPE, sector: sectorFwdPE, premium: fwdPEPremium, desc: "Erwartet" },
     { label: "EV/EBITDA", stock: data.evEbitda, sector: data.sectorAvgEVEBITDA, premium: evEbitdaPremium, desc: "" },
     { label: "PEG", stock: data.pegRatio, sector: data.sectorAvgPEG, premium: data.sectorAvgPEG > 0 ? ((data.pegRatio / data.sectorAvgPEG) - 1) * 100 : 0, desc: "" },
-    { label: "Revenue Growth", stock: companyGrowth, sector: sectorGrowth, premium: companyGrowth - sectorGrowth, desc: "YoY vs. Branche", isGrowth: true },
+    { label: "Revenue Growth", stock: companyGrowth, sector: sectorGrowth, premium: sectorGrowth == null ? 0 : companyGrowth - sectorGrowth, desc: "YoY vs. Branche", isGrowth: true },
   ] as const;
 
   const tam = data.tamAnalysis;
+  const kiEstimate = tam?.kiEstimate ?? null;
+  const shownTamTotal = tam?.tamTotal != null ? tam.tamTotal : (typeof kiEstimate?.tamTotalBn === "number" ? kiEstimate.tamTotalBn : null);
+  const shownTamCagr = tam?.tamCAGR != null ? tam.tamCAGR : (typeof kiEstimate?.tamCagrPct === "number" ? kiEstimate.tamCagrPct : null);
+  const shownShare = tam?.marketShare != null ? tam.marketShare : (typeof kiEstimate?.marketSharePct === "number" ? kiEstimate.marketSharePct : null);
+  const tamTotalIsKi = tam?.tamTotal == null && shownTamTotal != null;
+  const tamCagrIsKi = (tam?.tamCAGR == null) && shownTamCagr != null;
+  const shareIsKi = (tam?.marketShare == null) && shownShare != null;
+  const showPathAWithoutSource = tam != null && tam.tamCAGR == null && tam.quality !== "unreliable" && !(tam.segments && tam.segments.length > 0);
   const segmentGrowth = useSegmentGrowth(data.ticker, (tam?.segments?.length ?? 0) > 0);
   const [tamAiFills, setTamAiFills] = useState<Record<string, TamNaFill> | null>(null);
   const [tamNaReasons, setTamNaReasons] = useState<TamNaReason[]>([]);
@@ -243,6 +274,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
           <tbody className="divide-y divide-border/50">
             {metrics.map((m, i) => {
               const isGrowthRow = 'isGrowth' in m && m.isGrowth;
+              const growthSectorNa = isGrowthRow && (typeof m.sector !== "number" || !Number.isFinite(m.sector));
               // For valuation metrics with negative stock value (loss-making): premium meaningless
               const stockInvalid = isGrowthRow ? companyNa : m.stock <= 0;
               const premiumColor = isGrowthRow
@@ -257,11 +289,11 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
                   <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold">
                     {stockInvalid ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.stock >= 0 ? '+' : '') : ''}{formatNumber(m.stock, 1)}{isGrowthRow ? '%' : ''}</>}
                   </td>
-                  <td className="py-2 px-2 text-right font-mono tabular-nums text-muted-foreground">
-                    {isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}
+                  <td className="py-2 px-2 text-right font-mono tabular-nums text-muted-foreground" title={isGrowthRow ? kiCagrTooltip : undefined}>
+                    {growthSectorNa || typeof m.sector !== "number" ? <span className="text-muted-foreground">n/a</span> : <>{isGrowthRow ? (m.sector >= 0 ? '+' : '') : ''}{formatNumber(m.sector, 1)}{isGrowthRow ? '%' : ''}{isGrowthRow && sectorGrowthIsKi ? <span className="ml-1 text-[8px]">{formulaLabel}{kiSampleNote ? ` ${kiSampleNote}` : ""}</span> : null}</>}
                   </td>
-                  <td className={`py-2 px-2 text-right font-mono tabular-nums font-medium ${stockInvalid ? 'text-muted-foreground' : premiumColor}`}>
-                    {stockInvalid ? '—' : <>{m.premium >= 0 ? '+' : ''}{formatNumber(m.premium, 1)}{isGrowthRow ? ' Pkt.' : '%'}</>}
+                  <td className={`py-2 px-2 text-right font-mono tabular-nums font-medium ${stockInvalid || growthSectorNa ? 'text-muted-foreground' : premiumColor}`}>
+                    {stockInvalid || growthSectorNa ? '—' : <>{m.premium >= 0 ? '+' : ''}{formatNumber(m.premium, 1)}{isGrowthRow ? ' Pkt.' : '%'}</>}
                   </td>
                 </tr>
               );
@@ -282,14 +314,14 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
         <div>
           <h3 className="text-xs font-semibold text-muted-foreground mb-2 uppercase tracking-wider">Revenue Growth vs. Branche</h3>
           <div className="space-y-2">
-            <BarRow label={data.ticker} value={companyNa ? null : companyGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth, 1) * 1.5} color={companyGrowth >= sectorGrowth ? 'bg-emerald-500' : 'bg-red-500'} suffix="%" />
-            <BarRow label="Branche" value={sectorGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth, 1) * 1.5} color="bg-muted-foreground/50" suffix="%" />
+            <BarRow label={data.ticker} value={companyNa ? null : companyGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth ?? 0, 1) * 1.5} color={companyGrowth >= (sectorGrowth ?? 0) ? 'bg-emerald-500' : 'bg-red-500'} suffix="%" />
+            <BarRow label={peerBasisLabel} value={sectorGrowth} max={Math.max(Math.abs(companyGrowth), sectorGrowth ?? 0, 1) * 1.5} color="bg-muted-foreground/50" suffix="%" title={kiCagrTooltip} />
           </div>
         </div>
       </div>
 
       {/* TAM Analysis */}
-      {tam && (tam.companyDataMissing === 'no-revenue' || (tam.tamTotal !== null && tam.tamTotal !== undefined ? tam.tamTotal > 0 : (tam.segments && tam.segments.length > 0))) && (
+      {tam && (tam.companyDataMissing === 'no-revenue' || showPathAWithoutSource || kiEstimate != null || (tam.tamTotal !== null && tam.tamTotal !== undefined ? tam.tamTotal > 0 : (tam.segments && tam.segments.length > 0))) && (
         <div>
           <h3 className="text-xs font-semibold text-muted-foreground mb-2 uppercase tracking-wider flex items-center gap-1.5">
             <Globe className="w-3 h-3" />
@@ -298,7 +330,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
           {/* A1 Qualitaetstor: bei quality==='unreliable' (Coverage < 70% oder < 2
               unterschiedliche TAM-Labels) zeigen wir KEINE falsche Konzernzahl
               mehr (z.B. den $896B-Bug), sondern einen erklaerenden Banner. */}
-          {tam.companyDataMissing !== 'no-revenue' && (tam.quality === 'unreliable' || tam.tamTotal === null || tam.tamTotal === undefined) ? (
+          {tam.companyDataMissing !== 'no-revenue' && tam.quality === 'unreliable' ? (
             <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-2.5 mb-3 text-[10.5px] text-amber-600 dark:text-amber-400 leading-relaxed">
               Segment-TAM nicht belastbar genug fuer eine Gesamtkennzahl
               {typeof tam.coveragePct === 'number' ? ` (nur ${formatNumber(tam.coveragePct, 0)}% des Umsatzes zuordenbar` : ''}
@@ -309,13 +341,13 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">TAM</div>
-                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || tam.tamTotal == null ? 'n/a' : <>${formatNumber(tam.tamTotal, 0)}B</>}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5 leading-tight">{tam.tamLabel}</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || shownTamTotal == null ? 'n/a' : <>${formatNumber(shownTamTotal, 0)}B</>}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5 leading-tight">{tamTotalIsKi ? formulaLabel : tam.tamLabel}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Branchen-CAGR</div>
-                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{tam.tamCAGR !== null && tam.tamCAGR !== undefined ? `${tam.tamCAGR}%` : 'n/a'}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">p.a. (5Y Prognose)</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-0.5" title={tamCagrIsKi || (shownTamCagr == null && kiEstimate?.naReason) ? kiCagrTooltip : undefined}>{shownTamCagr != null ? `${shownTamCagr}%` : 'n/a'}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5">{tamCagrIsKi ? `${formulaLabel}${kiEstimate?.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}` : "p.a. (5Y Prognose)"}</div>
               </div>
               <div className="bg-muted/20 rounded-md p-2.5 border border-border/30">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Unternehmens-Wachstum</div>
@@ -331,8 +363,8 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
                     <span title="Mindestens ein Segment-Marktanteil > 25% — Wert mit Vorsicht interpretieren" className="text-amber-500">⚠</span>
                   )}
                 </div>
-                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || tam.marketShare === null || tam.marketShare === undefined ? 'n/a' : (tam.marketShare < 0.01 ? '<0.01' : formatNumber(tam.marketShare, 2)) + '%'}</div>
-                <div className="text-[9px] text-muted-foreground mt-0.5">{companyNa || tam.companyRevenue == null || tam.tamTotal == null ? 'n/a' : <>${formatNumber(tam.companyRevenue, 1)}B / ${formatNumber(tam.tamTotal, 0)}B</>}</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{companyNa || shownShare == null ? 'n/a' : (shownShare < 0.01 ? '<0.01' : formatNumber(shownShare, 2)) + '%'}</div>
+                <div className="text-[9px] text-muted-foreground mt-0.5">{shareIsKi ? formulaLabel : (companyNa || tam.companyRevenue == null || tam.tamTotal == null ? 'n/a' : <>${formatNumber(tam.companyRevenue, 1)}B / ${formatNumber(tam.tamTotal, 0)}B</>)}</div>
               </div>
             </div>
           )}
@@ -587,6 +619,12 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
             )
           )}
 
+          {kiEstimate && tam.tamCAGR == null && (
+            <div className="text-[10px] text-muted-foreground mt-2" data-testid="tam-ki-estimate">
+              {formulaLabel}{kiEstimate.sampleNote ? ` ${kiEstimate.sampleNote}` : ""}. Quelle: {kiEstimate.source}. Formel: {kiEstimate.formula}
+              {kiEstimate.naReason ? ` n/a: ${kiEstimate.naReason}.` : ""}
+            </div>
+          )}
           {/* TAM source — dedupliziert (mehrere Segmente koennen dieselbe Quelle teilen) */}
           <div className="text-[9px] text-muted-foreground/50 mt-2 italic">
             TAM-Schätzung: {Array.from(new Set(String(tam.tamSource).split(',').map(s => s.trim()).filter(Boolean))).join(', ')}
@@ -837,7 +875,7 @@ function KiBadge({ testId, title = "Schätzung" }: { testId?: string; title?: st
   );
 }
 
-function BarRow({ label, value, max, color, suffix = '' }: { label: string; value: number | null; max: number; color: string; suffix?: string }) {
+function BarRow({ label, value, max, color, suffix = '', title }: { label: string; value: number | null; max: number; color: string; suffix?: string; title?: string }) {
   // null = Wert fehlt (z. B. KGV bei Yahoo ohne quoteSummary) → leerer Balken + n/a statt 0.0
   const pct = value == null ? 0 : Math.max(0, Math.min(100, (Math.abs(value) / max) * 100));
   return (
@@ -846,7 +884,7 @@ function BarRow({ label, value, max, color, suffix = '' }: { label: string; valu
       <div className="flex-1 h-5 bg-muted/30 rounded overflow-hidden">
         <div className={`h-full ${color} rounded transition-all`} style={{ width: `${pct}%` }} />
       </div>
-      <span className="text-xs font-mono tabular-nums font-semibold w-14 text-right">{value == null ? 'n/a' : <>{value >= 0 && suffix ? '+' : ''}{formatNumber(value, 1)}{suffix}</>}</span>
+      <span className="text-xs font-mono tabular-nums font-semibold w-14 text-right" title={title}>{value == null ? 'n/a' : <>{value >= 0 && suffix ? '+' : ''}{formatNumber(value, 1)}{suffix}</>}</span>
     </div>
   );
 }

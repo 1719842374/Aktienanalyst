@@ -1,6 +1,6 @@
 /**
  * Kuratierte Produktaufteilung, einzige Kopie.
- * analyze-route.ts bevorzugt diese Liste vor FMP-Produktzeilen.
+ * section9LivePath bevorzugt diese Liste vor FMP-Produktzeilen.
  * FMP ist der Fallback, wenn für den Ticker keine Liste vorliegt.
  * segment-growth-route.ts liest nur die Namen.
  *
