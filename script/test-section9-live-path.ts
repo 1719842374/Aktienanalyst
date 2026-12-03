@@ -135,7 +135,7 @@ console.log("\nPeer-Override und ADR-Symbol");
     fetchSecBusinessSegments: async () => null,
     resolveAdaptivePeerTickers: async () => ({ tickers: [], hopCalls: 0, profiles: new Map() }),
   });
-  check("ADR-Symbol trifft die NVO-Aufteilung", adr.revenueSegments.some((segment) => segment.name.includes("Obesity Care")), adr.revenueSegments.map((segment) => segment.name).join("|"));
+  check("ADR-Symbol trifft die NVO-Filing-Liste", adr.revenueSegments.some((segment) => segment.name === "Obesity care"), adr.revenueSegments.map((segment) => segment.name).join("|"));
   check("Quelle ist curated, nicht eine zweite Kopie", adr.revenueSegmentsSource === "curated");
 }
 

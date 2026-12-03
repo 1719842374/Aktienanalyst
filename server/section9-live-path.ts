@@ -2,9 +2,10 @@
  * Der Abschnitt aus /api/analyze, der Segmente, Subjekt-Cap, Peer-Set
  * inklusive Overrides, section9TamAnalysis und withIndustryKiEstimate liefert.
  * Handler und Kalibrier-Script rufen diese Funktion auf.
- * Die kuratierte Aufteilung steht nur hier.
+ * Die kuratierte Aufteilung kommt aus chooseProductSegments.
  */
 import { parseNumber } from "./analyze-helpers";
+import { chooseProductSegments } from "./curated-product-segments";
 import {
   dedupeSegmentsByName,
   fmpPeers,
@@ -45,71 +46,6 @@ export function subjectMarketCapFromQuote(price: number, profile: any, quote: an
   const marketCap = price > 0 && sharesOutstanding > 0 ? price * sharesOutstanding : profileMktCap;
   return { sharesOutstanding, marketCap };
 }
-
-const productFallback: Record<string, Array<{ name: string; pct: number }>> = {
-  // Novo Nordisk FY2024 (annual report): Diabetes & obesity care 91.7%
-  // (GLP-1 Diabetes 43.6%, Obesity care 22.4%, Insulin 8.6%, Other D&O 17.1%),
-  // Rare disease 5.4%, Other 2.9%. Simplified into the 4 major buckets.
-  NVO: [
-    { name: "GLP-1 Diabetes (Ozempic/Rybelsus)", pct: 43.6 },
-    { name: "Obesity Care (Wegovy/Saxenda)", pct: 22.4 },
-    { name: "Insulin & Other Diabetes", pct: 25.7 },
-    { name: "Rare Disease", pct: 5.4 },
-    { name: "Other", pct: 2.9 },
-  ],
-  // ASML FY2024: EUV 40%, ArFi 26%, ArF Dry 4%, KrF 8%, Metrology & Inspection 3%,
-  // Installed Base Mgmt (Service) 19%.
-  ASML: [
-    { name: "EUV Lithography", pct: 40 },
-    { name: "ArFi Immersion", pct: 26 },
-    { name: "Installed Base Mgmt (Service)", pct: 19 },
-    { name: "KrF Lithography", pct: 8 },
-    { name: "ArF Dry", pct: 4 },
-    { name: "Metrology & Inspection", pct: 3 },
-  ],
-  // TSMC FY2024: HPC 51%, Smartphone 35%, IoT 6%, Automotive 5%, DCE 1%, Other 2%.
-  TSM: [
-    { name: "HPC (AI & Data Center)", pct: 51 },
-    { name: "Smartphone", pct: 35 },
-    { name: "IoT", pct: 6 },
-    { name: "Automotive", pct: 5 },
-    { name: "Digital Consumer Electronics", pct: 1 },
-    { name: "Other", pct: 2 },
-  ],
-  // Nestle FY2024: Powdered & Liquid Beverages 26%, PetCare 21%, Nutrition & Health Science 17%,
-  // Prepared Dishes & Cooking 12%, Milk & Ice cream 10%, Confectionery 8%, Water 4%, Other 2%.
-  NSRGY: [
-    { name: "Powdered & Liquid Beverages", pct: 26 },
-    { name: "PetCare", pct: 21 },
-    { name: "Nutrition & Health Science", pct: 17 },
-    { name: "Prepared Dishes & Cooking", pct: 12 },
-    { name: "Milk Products & Ice Cream", pct: 10 },
-    { name: "Confectionery", pct: 8 },
-    { name: "Water", pct: 4 },
-    { name: "Other", pct: 2 },
-  ],
-  // SAP FY2024: Cloud 45%, Software licenses & support 40%, Services 15%.
-  SAP: [
-    { name: "Cloud", pct: 45 },
-    { name: "Software Licenses & Support", pct: 40 },
-    { name: "Services", pct: 15 },
-  ],
-  // LVMH FY2024: Fashion & Leather Goods 48%, Wines & Spirits 8%, Perfumes & Cosmetics 10%,
-  // Watches & Jewelry 13%, Selective Retailing 21%.
-  LVMUY: [
-    { name: "Fashion & Leather Goods", pct: 48 },
-    { name: "Selective Retailing", pct: 21 },
-    { name: "Watches & Jewelry", pct: 13 },
-    { name: "Perfumes & Cosmetics", pct: 10 },
-    { name: "Wines & Spirits", pct: 8 },
-  ],
-  // Toyota FY2024 (Mar 2025 fiscal): Automotive 90%, Financial Services 7%, Other 3%.
-  TM: [
-    { name: "Automotive", pct: 90 },
-    { name: "Financial Services", pct: 7 },
-    { name: "Other", pct: 3 },
-  ],
-};
 
 export interface Section9LiveInput {
   upperTicker: string;
@@ -224,26 +160,20 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
         .slice(0, 8)
     : [];
 
-  // FMP has NO product-segmentation data for many ADRs (NVO, ASML, TSM,
-  // NESN, etc.) — the endpoint returns []. For a curated set of the most
-  // frequently-analysed foreign filers, derive segments proportionally from
-  // their reported total revenue using the split from each company's
-  // latest annual report. Percentages match published FY figures; revenue
-  // is scaled to the current-year total so it stays consistent.
-  //
-  // ONLY used as a fallback when FMP returns 0 rows. NEVER overrides live
-  // FMP data. Extend cautiously — numbers here must be sourced from an
-  // official filing and dated in the comment.
-  if (revenueSegments.length === 0 && revenue > 0) {
-    const fb = productFallback[upperTicker] ?? (adrInfo ? productFallback[fmpSymbol] : undefined);
-    if (fb) {
-      revenueSegments = fb.map(row => ({
-        name: row.name,
-        revenue: Math.round(revenue * row.pct / 100),
-        percentage: row.pct,
-      }));
-      console.log(`[SEGMENTS] Using curated fallback for ${upperTicker} (FMP had no product data)`);
-    }
+  // Liegt für den Ticker eine Filing-Liste vor, hat sie Vorrang vor den
+  // FMP-Produktzeilen. FMP bleibt der Fallback, wenn keine Liste da ist.
+  // revenue bleibt Konzernumsatz × Anteil. filingRevenue trägt den Betrag
+  // aus dem Bericht. Bei revenue <= 0 wird die Liste nicht eingesetzt,
+  // damit keine $0-Zeilen entstehen.
+  const productChoice = chooseProductSegments({
+    ticker: upperTicker,
+    alternateTicker: adrInfo ? fmpSymbol : undefined,
+    fmpRows: revenueSegments,
+    revenue,
+  });
+  if (productChoice.source === "curated") {
+    revenueSegments = productChoice.rows;
+    console.log(`[SEGMENTS] Filing-Liste vor FMP-Produktzeilen für ${upperTicker} (${productChoice.sourceLabel}, FMP-Zeilen ${Array.isArray(segments) ? segments.length : 0})`);
   }
 
   // ── 7b. SEC EDGAR fallback for business segments (Segment-Fallback-Pipeline, 2026-08) ──
@@ -257,9 +187,8 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
   // than "this data source doesn't have it".
   //
   // Fallback order (ticker-agnostic, no IREN special-case):
-  //   (a) FMP fmpSegments() — already tried above, fastest & free
-  //   (b) curated static map — already tried above, covers foreign ADRs
-  //       FMP structurally never reports on
+  //   (a) Filing-Liste, wenn für den Ticker eine vorliegt — schon oben
+  //   (b) FMP fmpSegments() — nur ohne Filing-Liste
   //   (c) THIS BLOCK: SEC EDGAR full-text 10-K/20-F extraction via LLM —
   //       ticker-agnostic, works for any SEC-registered filer (US listing
   //       OR foreign private issuer filing 20-F)
@@ -274,21 +203,13 @@ export async function section9LivePath(input: Section9LiveInput, deps: Section9L
   let secFiscalYearLabel: string | undefined;
 
   if (revenueSegments.length > 0) {
-    // Rows already came from fmpSegments() (step 7 above) or the curated
-    // map. Distinguish which one so the UI can show the right "Quelle:".
-    revenueSegmentsSource = Array.isArray(segments) && segments.length > 0 ? "fmp" : "curated";
+    // Quelle aus der Auswahl. Nicht aus der Rohzahl der FMP-Zeilen,
+    // sonst bliebe das Badge „Quelle: FMP“, obwohl die Zeilen aus dem Bericht kommen.
+    revenueSegmentsSource = productChoice.source === "curated" ? "curated" : "fmp";
 
-    // Auftrag 09.08.2026 ("Segment-Wachstum aus SEC-/Geschäftsberichten
-    // extrahieren"): der curated Fallback (NVO, ASML, TSM, ...) liefert nur
-    // { name, revenue, percentage } -- KEIN growth/prevRevenue, weil er aus
-    // einer statischen Prozent-Aufteilung ohne Vorjahresbezug abgeleitet
-    // wird. Ohne diese Anreicherung zeigt die UI dauerhaft "n/a" und der
-    // Thesis-Score-Segment-Score bleibt bei 0, obwohl echte YoY-Zahlen im
-    // 10-K/20-F stehen. Additiv, ticker-agnostisch: ruft die bestehende
-    // SEC-EDGAR-Pipeline zusaetzlich auf, WENN der curated Fallback aktiv
-    // ist UND kein Segment bereits ein growth-Feld hat -- matched per
-    // normalisiertem Namens-Substring, ueberschreibt NIE die curated
-    // Prozente/Revenue-Werte, ergaenzt nur growth/prevRevenue additiv.
+    // Die kuratierte Zeile trägt growth und prevPercentage aus dem Bericht.
+    // Die SEC-Anreicherung läuft nur, wenn jede Zeile noch ohne Wachstum ist.
+    // Sie überschreibt die Berichtsanteile nicht.
     const needsGrowthEnrichment = revenueSegmentsSource === "curated" && revenueSegments.every(s => s.growth == null);
     if (needsGrowthEnrichment) {
       try {
