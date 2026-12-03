@@ -1,25 +1,29 @@
 /**
  * Schreibt das eingefrorene Fragilitäts-Referenzset.
- * Dieselbe Funktion wie der Handler: computeRevenueFragility.
- * Dieselben Eingaben wie analyze-route nach der bestehenden Segmentwahl:
- * FMP-Produktzeilen, auf 8 gekürzt und nach Namen dedupliziert,
- * Geografie nach denselben Dedup-Helfern, Konzernumsatz aus der Income-Zeile.
- * Die Segmentauswahl wird hier nicht neu gebaut.
+ * Produktsegmente kommen aus chooseProductSegments, wie im Handler.
+ * Die Ampel-Grenzen sind P50 und P75 von 100·F*, nicht vom rohen HHI.
+ * Kuratierte Filing-Segmente zählen. Die SEC-LLM-Suche des Handlers
+ * ist nicht Teil dieses Laufs.
  *
- * Ohne mindestens 20 gemessene F-Werte wird keine Datei geschrieben.
+ * Ohne mindestens 20 gemessene Maße wird keine Datei geschrieben.
  * Druckt keine Schlüssel. Bei FMP 401: Abbruch, nichts erfinden.
  *
- * Ausführen: npx tsx script/build-fragility-reference-set.ts
+ * Ausführen, im Repo-Wurzelverzeichnis, FMP_API_KEY muss gesetzt sein:
+ * npx tsx script/build-fragility-reference-set.ts
  */
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { chooseProductSegments } from "../server/curated-product-segments";
 import {
+  FRAGILITY_MEASURE_ID,
   FRAGILITY_RED_PCTL,
   FRAGILITY_REFERENCE_MIN,
+  FRAGILITY_THRESHOLDS_V1,
   FRAGILITY_YELLOW_PCTL,
   computeRevenueFragility,
-  fragilityFStar,
-  thresholdsFromReferenceF,
+  fragilityColorForF,
+  resolveFragilityThresholds,
 } from "../shared/revenue-fragility";
 
 const OUT = "shared/fragility-reference-set.json";
@@ -73,6 +77,29 @@ function companyRevenueOf(income: unknown): number | null {
   return Number.isFinite(revenue) && revenue > 0 ? revenue : null;
 }
 
+/** Stehen in der PR-Tabelle, LVMUY aber nicht in der Perzentilreihe. */
+const FOCUS = ["AAPL", "MSFT", "NVO", "ASML", "TSM", "TM", "NSRGY", "LVMUY"] as const;
+
+interface BuiltRow {
+  ticker: string;
+  sector: string;
+  region: string;
+  status: "ok" | "na";
+  f: number | null;
+  fStar: number | null;
+  measure: number | null;
+  dimension: string | null;
+  productF: number | null;
+  regionF: number | null;
+  productFStar: number | null;
+  regionFStar: number | null;
+  source: string;
+  regionCount: number | null;
+  largestSharePct: number | null;
+  singleSegmentRed: boolean;
+  reason: string | null;
+}
+
 async function main(): Promise<void> {
   const key = process.env.FMP_API_KEY || process.env.FMP_API_key || "";
   if (!key) {
@@ -89,23 +116,30 @@ async function main(): Promise<void> {
     return;
   }
 
-  const rows: Array<Record<string, unknown>> = [];
-  for (const entry of UNIVERSE) {
+  async function measureEntry(entry: { ticker: string; sector: string; region: string }): Promise<BuiltRow> {
     const [productRaw, regionRaw, income] = await Promise.all([
       fmp.fmpSegments(entry.ticker),
       fmp.fmpGeoSegments(entry.ticker),
       fmp.fmpIncomeStatement(entry.ticker, 1).catch(() => null),
     ]);
-    const product = fmp.dedupeSegmentsByName(productRaw).slice(0, 8);
+    const fmpProduct = fmp.dedupeSegmentsByName(productRaw).slice(0, 8);
+    const companyRevenue = companyRevenueOf(income);
+    const choice = chooseProductSegments({
+      ticker: entry.ticker,
+      fmpRows: fmpProduct,
+      revenue: companyRevenue ?? 0,
+    });
+    const product = fmp.dedupeSegmentsByName(choice.rows);
     const geoClean = fmp.dedupeSegmentsByName(regionRaw);
     const spec = fmp.filterGeographicDuplicates(product, geoClean);
     const alias = fmp.dropAliasRevenueDuplicates(product, spec.geographic);
-    const companyRevenue = companyRevenueOf(income);
+    const productSource = choice.source === "none" ? "none" : choice.source;
     const view = computeRevenueFragility({
+      ticker: entry.ticker,
       product: {
         segments: product,
         companyRevenue,
-        source: product.length > 0 ? "fmp" : "none",
+        source: productSource,
       },
       region: {
         segments: alias.geographic,
@@ -114,43 +148,104 @@ async function main(): Promise<void> {
         emptyReason: "Keine Regionalsegmente",
       },
     });
-    const fStar = view.status === "ok" && view.f != null && view.segmentCount != null
-      ? fragilityFStar(view.f, view.segmentCount)
-      : null;
-    rows.push({
+    return {
       ticker: entry.ticker,
       sector: entry.sector,
       region: entry.region,
       status: view.status,
       f: view.f ?? null,
+      fStar: view.fStar ?? null,
+      measure: view.measure ?? null,
       dimension: view.dimension ?? null,
-      color: view.color,
+      productF: view.product.f ?? null,
+      regionF: view.region.f ?? null,
+      productFStar: view.product.fStar ?? null,
+      regionFStar: view.region.fStar ?? null,
+      source: productSource,
       regionCount: view.region.segmentCount ?? null,
-      fStar,
+      largestSharePct: view.largestSharePct ?? null,
+      singleSegmentRed: view.singleSegmentRed === true,
       reason: view.reason ?? null,
-    });
-    console.log(`${entry.ticker} ${view.status} ${view.f ?? "n/a"} ${view.dimension ?? ""}`);
+    };
   }
 
-  const measured = rows.filter((row) => row.status === "ok" && typeof row.f === "number");
+  const rows: BuiltRow[] = [];
+  for (const entry of UNIVERSE) {
+    const row = await measureEntry(entry);
+    rows.push(row);
+    console.log(`${row.ticker} ${row.status} F=${row.f ?? "n/a"} Maß=${row.measure ?? "n/a"} ${row.dimension ?? ""} ${row.source}`);
+  }
+
+  const measured = rows.filter((row) => row.status === "ok" && typeof row.measure === "number");
   if (measured.length < FRAGILITY_REFERENCE_MIN) {
-    console.error(`Referenzset nicht geschrieben: ${measured.length} gemessene F-Werte, mindestens ${FRAGILITY_REFERENCE_MIN}`);
+    console.error(`Referenzset nicht geschrieben: ${measured.length} gemessene Maße, mindestens ${FRAGILITY_REFERENCE_MIN}`);
     process.exitCode = 2;
     return;
   }
-  const limits = thresholdsFromReferenceF(measured.map((row) => row.f as number));
+  const limits = resolveFragilityThresholds(measured.map((row) => row.measure as number));
   const mainSha = execSync("git rev-parse origin/main", { encoding: "utf8" }).trim();
   const payload = {
     createdAt: new Date().toISOString().slice(0, 10),
     mainSha,
+    measure: FRAGILITY_MEASURE_ID,
     yellowPctl: FRAGILITY_YELLOW_PCTL,
     redPctl: FRAGILITY_RED_PCTL,
     yellow: limits.yellow,
     red: limits.red,
     rows,
   };
-  writeFileSync(OUT, `${JSON.stringify(payload, null, 2)}\n`);
+  const body = `${JSON.stringify(payload, null, 2)}\n`;
+  writeFileSync(OUT, body);
+  const sha = createHash("sha256").update(body).digest("hex");
   console.log(`geschrieben ${OUT} n=${measured.length} gelb=${limits.yellow} rot=${limits.red}`);
+  console.log(`sha256 ${sha}`);
+
+  const focusRows: BuiltRow[] = [];
+  for (const ticker of FOCUS) {
+    const known = rows.find((row) => row.ticker === ticker);
+    if (known) {
+      focusRows.push(known);
+      continue;
+    }
+    focusRows.push(await measureEntry({ ticker, sector: "", region: "" }));
+  }
+  printDistribution(measured, limits);
+  printFocus(focusRows, measured);
+}
+
+function percentileColor(measure: number, limits: { yellow: number; red: number; fromSet: boolean }): string {
+  const thresholds = limits.fromSet ? limits : FRAGILITY_THRESHOLDS_V1;
+  return fragilityColorForF(measure, thresholds);
+}
+
+function printDistribution(
+  measured: readonly BuiltRow[],
+  limits: { yellow: number; red: number; fromSet: boolean },
+): void {
+  const only = { green: 0, yellow: 0, red: 0 };
+  const withRule = { green: 0, yellow: 0, red: 0 };
+  for (const row of measured) {
+    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.measure as number);
+    const own = resolveFragilityThresholds(series);
+    const base = percentileColor(row.measure as number, own);
+    only[base] += 1;
+    const finalColor = row.singleSegmentRed ? "red" : base;
+    withRule[finalColor] += 1;
+  }
+  console.log(`Verteilung nur Perzentil, Leave-one-out: grün ${only.green}, gelb ${only.yellow}, rot ${only.red}`);
+  console.log(`Verteilung mit Einzelregel >50 %: grün ${withRule.green}, gelb ${withRule.yellow}, rot ${withRule.red}`);
+  console.log(`Grenzen des vollen Sets, ohne Leave-one-out: gelb ${limits.yellow}, rot ${limits.red}`);
+}
+
+function printFocus(focusRows: readonly BuiltRow[], measured: readonly BuiltRow[]): void {
+  console.log("Fokus AAPL MSFT NVO ASML TSM TM NSRGY LVMUY");
+  for (const row of focusRows) {
+    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.measure as number);
+    const own = resolveFragilityThresholds(series);
+    const base = row.status === "ok" && typeof row.measure === "number" ? percentileColor(row.measure, own) : "na";
+    const color = row.singleSegmentRed ? "red" : base;
+    console.log(`${row.ticker} F=${row.f ?? "n/a"} F*=${row.fStar ?? "n/a"} Produkt-F=${row.productF ?? "n/a"} Regions-F=${row.regionF ?? "n/a"} Quelle=${row.source} Perzentil=${base} mitRegel=${color} ${row.reason ?? ""}`);
+  }
 }
 
 main().catch((err: unknown) => {

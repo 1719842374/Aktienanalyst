@@ -34,7 +34,7 @@ const view = computeRevenueFragility({
 });
 
 const missing = computeRevenueFragility({
-  product: { source: "curated", companyRevenue: 100, segments: [{ name: "A", revenue: 60, percentage: 60 }, { name: "B", revenue: 40, percentage: 40 }] },
+  product: { source: "none", companyRevenue: 100, segments: [{ name: "A", revenue: 60, percentage: 60 }, { name: "B", revenue: 40, percentage: 40 }] },
   region: { source: "none", segments: [], emptyReason: "Keine Regionalsegmente" },
 });
 

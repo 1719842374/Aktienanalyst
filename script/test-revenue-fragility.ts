@@ -8,18 +8,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { calculateDCF } from "../shared/valuation-signal";
 import { computeOverallScore } from "../shared/bias-fixes";
+import { chooseProductSegments, CURATED_PRODUCT_FILINGS } from "../server/curated-product-segments";
 import {
   FRAGILITY_BASIS_NOTE,
+  FRAGILITY_MEASURE_ID,
   FRAGILITY_MIN_COVERAGE_V1,
   FRAGILITY_RED_PCTL,
   FRAGILITY_REFERENCE_MIN,
   FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1,
   FRAGILITY_THRESHOLDS_V1,
   FRAGILITY_YELLOW_PCTL,
-  ACTIVE_FRAGILITY_THRESHOLDS,
   computeRevenueFragility,
   fragilityColorForF,
+  fragilityMeasurePoints,
   fragilityReferenceBasis,
+  fragilityThresholdsForTicker,
+  measuresExcludingTicker,
   percentileInclusive,
   resolveFragilityThresholds,
   thresholdsFromReferenceF,
@@ -48,13 +52,52 @@ check("Fallback-Konstanten bleiben 25/50", FRAGILITY_THRESHOLDS_V1.yellow === 25
 check("ohne Set gelten die Startwerte", resolveFragilityThresholds(null).fromSet === false && resolveFragilityThresholds([1, 2, 3]).yellow === 25 && resolveFragilityThresholds([1, 2, 3]).red === 50);
 {
   const basis = fragilityReferenceBasis();
-  check("Grenzen kommen aus dem Set, n=27", basis.fromSet && basis.n === 27 && basis.createdAt === "2026-12-03", `${basis.n} ${basis.yellow} ${basis.red}`);
-  check("P50 gelb aus dem Set", Math.abs(ACTIVE_FRAGILITY_THRESHOLDS.yellow - 50.043155414590366) < 1e-9);
-  check("P75 rot aus dem Set", Math.abs(ACTIVE_FRAGILITY_THRESHOLDS.red - 62.09542357124991) < 1e-9);
-  check("F gleich P50 ist gelb", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.yellow) === "yellow");
-  check("F knapp unter P50 ist grün", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.yellow - 1e-9) === "green");
-  check("F gleich P75 ist rot", fragilityColorForF(ACTIVE_FRAGILITY_THRESHOLDS.red) === "red");
-  check("26,79 liegt unter P50 und ist grün", fragilityColorForF(26.79) === "green");
+  const stored = JSON.parse(readFileSync(new URL("../shared/fragility-reference-set.json", import.meta.url), "utf8")) as {
+    measure?: string;
+    rows: Array<{ ticker?: string; status?: string; measure?: number | null; singleSegmentRed?: boolean; color?: string }>;
+  };
+  const loader = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
+  const builder = readFileSync(new URL("./build-fragility-reference-set.ts", import.meta.url), "utf8");
+  check("Set speichert keine Farbe", stored.rows.every((row) => !Object.prototype.hasOwnProperty.call(row, "color")));
+  check("Loader liest die gespeicherte Farbe nicht", !loader.includes("row.color") && !loader.includes(".color"));
+  check("Builder schreibt keine Farbe", !builder.includes("color:"));
+  check("Maß heißt fStarPoints", FRAGILITY_MEASURE_ID === "fStarPoints");
+  if (stored.measure !== FRAGILITY_MEASURE_ID) {
+    check("ohne fStarPoints gelten die Startwerte", basis.fromSet === false && basis.yellow === 25 && basis.red === 50, `${basis.fromSet} ${basis.yellow} ${basis.red}`);
+  } else {
+    const full = measuresExcludingTicker(stored.rows, stored.measure, null);
+    const limits = resolveFragilityThresholds(full.values);
+    check("Grenzen sind P50/P75 der gespeicherten Maße", limits.fromSet && basis.fromSet && close(basis.yellow, limits.yellow) && close(basis.red, limits.red) && basis.n === full.values.length, `${basis.n} ${basis.yellow} ${basis.red}`);
+    const colorsMatch = stored.rows.every((row) => {
+      if (!Object.prototype.hasOwnProperty.call(row, "color")) return true;
+      const series = measuresExcludingTicker(stored.rows, stored.measure, row.ticker);
+      const own = resolveFragilityThresholds(series.values);
+      const expected = row.status !== "ok" || typeof row.measure !== "number"
+        ? "na"
+        : row.singleSegmentRed ? "red" : fragilityColorForF(row.measure, own);
+      return row.color === expected;
+    });
+    check("gespeicherte Farbe gleicht der Laufzeit", colorsMatch);
+  }
+  check("Maß gleich der gelben Grenze ist gelb", fragilityColorForF(basis.yellow, basis) === "yellow");
+  check("Maß knapp unter der gelben Grenze ist grün", fragilityColorForF(basis.yellow - 1e-9, basis) === "green");
+  check("Maß gleich der roten Grenze ist rot", fragilityColorForF(basis.red, basis) === "red");
+}
+{
+  const withMsft = Array.from({ length: 22 }, (_, index) => ({
+    ticker: index === 10 ? "MSFT" : `T${index}`,
+    status: "ok",
+    measure: index + 1,
+  }));
+  const full = measuresExcludingTicker(withMsft, FRAGILITY_MEASURE_ID, null);
+  const without = measuresExcludingTicker(withMsft, FRAGILITY_MEASURE_ID, "MSFT");
+  const fullLimits = resolveFragilityThresholds(full.values);
+  const ownLimits = resolveFragilityThresholds(without.values);
+  check("Leave-one-out nimmt MSFT aus der Reihe", without.excludedTicker === "MSFT" && without.values.length === 21 && !without.values.includes(11));
+  check("MSFT setzt nicht die eigene gelbe Grenze", ownLimits.fromSet && fullLimits.yellow !== ownLimits.yellow, `${fullLimits.yellow} ${ownLimits.yellow}`);
+  const bare = Array.from({ length: 20 }, (_, index) => ({ ticker: index === 0 ? "MSFT" : `T${index}`, status: "ok", measure: index + 1 }));
+  check("unter 20 verbleibenden Werten gelten die Startwerte", resolveFragilityThresholds(measuresExcludingTicker(bare, FRAGILITY_MEASURE_ID, "MSFT").values).fromSet === false);
+  check("fremder Ticker bleibt in der vollen Reihe", measuresExcludingTicker(withMsft, FRAGILITY_MEASURE_ID, "AAPL").values.length === 22);
 }
 check("Perzentile sind benannt", FRAGILITY_YELLOW_PCTL === 50 && FRAGILITY_RED_PCTL === 75 && FRAGILITY_REFERENCE_MIN === 20);
 {
@@ -116,7 +159,8 @@ console.log("\n=== HHI, roh, nicht normiert ===");
   check("50/50 liegt unter P50, Einzelregel greift nicht, grün", half.color === "green" && half.status === "ok");
   check("50/50 löst die Einzelregel nicht aus (Anteil nicht über 50)", half.singleSegmentRed === false);
   check("50/50: N_eff = 2", close(half.nEff, 2));
-  check("50/50: F* = 0, nur Messgröße, Farbe kommt von den Grenzen", close(fragilityFStar(50, 2) ?? NaN, 0) && half.color === "green");
+  check("50/50: F* = 0, Farbe kommt vom Maß 100·F*", close(fragilityFStar(50, 2) ?? NaN, 0) && half.measure === 0 && half.color === fragilityColorForF(0, fragilityThresholdsForTicker(null)));
+  check("rohes F 50 wäre an den Startwerten rot", fragilityColorForF(50, FRAGILITY_THRESHOLDS_V1) === "red" && half.color === "green");
   check("grobe Berichtsstruktur bei 2 Segmenten", half.coarseReporting === true);
   const tip = fragilityTooltip(half);
   check("Tooltip nennt Abhängigkeit, Basis, Dimension und Segmentzahl", tip.includes("hohe Abhängigkeit, kein Verkaufssignal") && tip.includes(FRAGILITY_BASIS_NOTE) && tip.includes("Dimension: Produkt") && tip.includes("Segmentzahl 2") && tip.includes("grobe Berichtsstruktur"));
@@ -174,8 +218,8 @@ console.log("\n=== n/a, grau, nie grün ===");
     },
     region: { source: "none", segments: [] },
   });
-  check("kuratierte Liste: n/a ohne Zahl", curated.status === "na" && curated.f == null && (curated.reason ?? "").includes("kuratierter Liste"));
-  check("kuratiert ist grau", curated.color === "na");
+  check("kuratierte Filing-Segmente zählen", curated.status === "ok" && curated.color !== "na" && curated.f != null, `${curated.status} ${curated.reason ?? ""}`);
+  check("kuratiert ist nicht die alte Ablehnung", !(curated.reason ?? "").includes("kuratierter Liste"));
 }
 
 console.log("\n=== Restzeilen und 50-%-Regel ===");
@@ -418,7 +462,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     },
   });
   check("Fixture 10-K-Kategorien, nicht Live-Pfad: MSFT Produkt-F 36,38 und Region-F 50,03", close(msft10k.product.f, 36.38, 2) && close(msft10k.region.f, 50.03, 2), `${msft10k.product.f} ${msft10k.region.f}`);
-  check("MSFT zwei Regionen, Anzeige Region, rot schon über F", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.color === "red" && (msft10k.f ?? 0) >= 50);
+  check("MSFT zwei Regionen, Anzeige Region, rot über die Einzelregel", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.color === "red" && msft10k.singleSegmentRed === true && (msft10k.region.largestSharePct ?? 0) > 50);
 }
 
 console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
@@ -441,8 +485,8 @@ console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
       ],
     },
   });
-  check("kuratiertes Produkt bleibt n/a, Region aus dem Filing zählt", regionWins.product.status === "na" && regionWins.dimension === "region" && regionWins.dimensionLabel === "Region");
-  check("SEC ist eine Filing-Quelle", regionWins.status === "ok" && regionWins.color === "red");
+  check("kuratiertes Produkt zählt, Region mit höherem F wird angezeigt", regionWins.product.status === "ok" && regionWins.dimension === "region" && regionWins.dimensionLabel === "Region");
+  check("SEC ist eine Filing-Quelle und der Anteil über 50 % bleibt rot", regionWins.status === "ok" && regionWins.color === "red" && regionWins.singleSegmentRed === true);
 
   const moduleSource = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
   check("keine Ticker-Sonderfälle in der Rechnung", !/\b(AAPL|MSFT|NVO|ASML|TSM)\b/.test(moduleSource));
@@ -474,6 +518,37 @@ console.log("\n=== Farbe nur Rahmen und Punkt, Klassen im Client-Scan ===");
   );
   const css = built.status === 0 ? readFileSync(cssPath, "utf8") : "";
   check("gebautes CSS enthält rot, gelb und grün", built.status === 0 && css.includes("border-red-600") && css.includes("bg-red-600") && css.includes("border-amber-500") && css.includes("bg-amber-500") && css.includes("border-emerald-600") && css.includes("bg-emerald-600"), built.stderr?.slice(0, 240));
+}
+
+console.log("\n=== Filing-Listen über chooseProductSegments ===");
+{
+  function filingView(ticker: string) {
+    const filing = CURATED_PRODUCT_FILINGS[ticker];
+    const revenue = filing.segments.reduce((sum, row) => sum + row.revenue, 0);
+    const choice = chooseProductSegments({ ticker, fmpRows: [], revenue });
+    return {
+      choice,
+      view: computeRevenueFragility({
+        ticker,
+        product: { segments: choice.rows, companyRevenue: revenue, source: choice.source },
+        region: { source: "none", segments: [], emptyReason: "Keine Regionalsegmente" },
+      }),
+    };
+  }
+  const nvo = filingView("NVO");
+  const nsgy = filingView("NSRGY");
+  check("NVO kommt aus der Filing-Liste und bleibt nicht wegen curated grau", nvo.choice.source === "curated" && nvo.view.status === "ok" && nvo.view.product.segmentCount === 5, `${nvo.view.status} ${nvo.view.reason ?? ""} ${nvo.view.product.segmentCount}`);
+  check("NSRGY kommt aus der Filing-Liste und bleibt nicht wegen curated grau", nsgy.choice.source === "curated" && nsgy.view.status === "ok" && nsgy.view.product.segmentCount === 7, `${nsgy.view.status} ${nsgy.view.reason ?? ""}`);
+  check("Other Diabetes care bleibt im NVO-Produkt", nvo.view.product.status === "ok");
+  const tsm = filingView("TSM");
+  check("TSM Others fällt als Restzeile, der Rest zählt", tsm.view.status === "ok" && tsm.view.product.segmentCount === 5, `${tsm.view.status} ${tsm.view.product.segmentCount} ${tsm.view.reason ?? ""}`);
+  const tm = filingView("TM");
+  check("TM All Other fällt, Automotive über 50 % bleibt rot", tm.view.status === "ok" && tm.view.color === "red" && tm.view.singleSegmentRed === true && (tm.view.largestSharePct ?? 0) > 50, `${tm.view.color} ${tm.view.largestSharePct} ${tm.view.reason ?? ""}`);
+  const route = readFileSync(new URL("../server/analyze-route.ts", import.meta.url), "utf8");
+  check("Handler gibt den Ticker an die Ampel", route.includes("ticker: upperTicker") && route.includes("ticker: analysis.ticker"));
+  const builder = readFileSync(new URL("./build-fragility-reference-set.ts", import.meta.url), "utf8");
+  check("Set-Script misst über chooseProductSegments", builder.includes("chooseProductSegments({"));
+  check("100·F* ist das benannte Maß", fragilityMeasurePoints(50, 2) === 0 && close(fragilityMeasurePoints(82, 2) ?? NaN, 64));
 }
 
 console.log("\n=== Score, Rating, DCF byte-gleich ===");

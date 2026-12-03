@@ -1,9 +1,20 @@
 /**
  * Fragilitäts-Ampel Release 1. Nur Anzeige.
- * F = 100 · Σ s_i² ist das rohe HHI der gewerteten Segmente, nicht der normierte Index.
+ * F = 100 · Σ s_i² ist das rohe HHI der gewerteten Segmente.
+ * Farbe und Perzentile laufen auf 100·F*, nicht auf F.
  * Score, Rating und DCF lesen dieses Modul nicht.
  */
-import referenceSet from "./fragility-reference-set.json";
+import referenceSetJson from "./fragility-reference-set.json";
+
+const referenceSet = referenceSetJson as {
+  measure?: string;
+  createdAt?: string;
+  rows?: Array<{
+    ticker?: string;
+    status?: string;
+    measure?: number | null;
+  }>;
+};
 
 /** Gelb ab diesem Perzentil des eingefrorenen Referenzsets. */
 export const FRAGILITY_YELLOW_PCTL = 50;
@@ -27,9 +38,12 @@ export const FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 = 50;
 
 export const FRAGILITY_MIN_COVERAGE_V1 = 0.7;
 
-/** Steht im Tooltip. F und die 50-%-Regel haben verschiedene Nenner. */
+/** Steht im Tooltip. Roh-F, das Ampel-Maß und die 50-%-Regel haben verschiedene Nenner. */
 export const FRAGILITY_BASIS_NOTE =
-  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau), 50-%-Regel auf Konzernumsatz.";
+  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau). Farbe und Perzentile auf 100·F*, der nach Segmentzahl normierten Größe. 50-%-Regel auf Konzernumsatz.";
+
+/** Bezeichnung des Maßes, das die Grenzen trägt. Das Set gilt nur mit diesem Wert. */
+export const FRAGILITY_MEASURE_ID = "fStarPoints" as const;
 
 const RESIDUAL_SEGMENT_NAME_PATTERNS: readonly RegExp[] = [
   /^others?$/i,
@@ -70,6 +84,10 @@ export interface RevenueFragilityDimension {
   status: "ok" | "na";
   reason?: string;
   f?: number;
+  /** F* = (HHI − 1/N) / (1 − 1/N), Skala 0–1. */
+  fStar?: number;
+  /** 100·F*. Darauf laufen Farbe und Perzentile. */
+  measure?: number;
   nEff?: number;
   segmentCount?: number;
   largestName?: string;
@@ -93,12 +111,16 @@ export interface RevenueFragility {
   dimension?: FragilityDimensionId;
   dimensionLabel?: "Produkt" | "Region";
   f?: number;
+  fStar?: number;
+  measure?: number;
   nEff?: number;
   segmentCount?: number;
   largestName?: string;
   largestSharePct?: number;
   coarseReporting?: boolean;
   singleSegmentRed?: boolean;
+  /** Für Leave-one-out. Fehlt bei Aufrufen ohne Ticker. */
+  ticker?: string;
   /** Jede Dimension mit Konzernanteil über 50 %. Unabhängig vom angezeigten F. */
   singleSegmentTriggers?: FragilitySingleSegmentTrigger[];
   product: RevenueFragilityDimension;
@@ -116,7 +138,7 @@ export function isResidualSegmentName(name: string): boolean {
   return RESIDUAL_SEGMENT_NAME_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
-/** Vergleichsgröße F*. Nicht Bestandteil der Ampel und nicht der Analyse-Antwort. */
+/** F* = (HHI − 1/N) / (1 − 1/N). Skala 0–1. */
 export function fragilityFStar(f: number, segmentCount: number): number | null {
   if (!Number.isFinite(f) || segmentCount <= 1) return null;
   const hhi = f / 100;
@@ -124,6 +146,13 @@ export function fragilityFStar(f: number, segmentCount: number): number | null {
   const span = 1 - inverseN;
   if (span === 0) return null;
   return (hhi - inverseN) / span;
+}
+
+/** Ampel-Maß: 100·F*. Gleiche Skala wie die Startwerte 25/50. */
+export function fragilityMeasurePoints(f: number, segmentCount: number): number | null {
+  const star = fragilityFStar(f, segmentCount);
+  if (star == null || !Number.isFinite(star)) return null;
+  return 100 * star;
 }
 
 export function formatFragilityShare(pct: number): string {
@@ -139,15 +168,28 @@ export function formatFragilityNumber(value: number): string {
   return text.endsWith(",") ? text.slice(0, -1) : text;
 }
 
-type ReferenceRow = { status?: string; f?: number | null };
+type ReferenceRow = { ticker?: string; status?: string; measure?: number | null };
 
-function measuredReferenceF(rows: readonly ReferenceRow[] | undefined): number[] {
-  if (!rows) return [];
-  const out: number[] = [];
+/** Gemessene 100·F*-Werte. Ein Ticker im Set fällt bei seiner eigenen Bewertung heraus. */
+export function measuresExcludingTicker(
+  rows: readonly ReferenceRow[] | undefined,
+  measureId: string | undefined,
+  excludeTicker?: string | null,
+): { values: number[]; excludedTicker: string | null } {
+  if (measureId !== FRAGILITY_MEASURE_ID || !rows) return { values: [], excludedTicker: null };
+  const exclude = excludeTicker?.trim().toUpperCase() || null;
+  const values: number[] = [];
+  let excludedTicker: string | null = null;
   for (const row of rows) {
-    if (row.status === "ok" && typeof row.f === "number" && Number.isFinite(row.f)) out.push(row.f);
+    const ticker = typeof row.ticker === "string" ? row.ticker.trim().toUpperCase() : "";
+    const usable = row.status === "ok" && typeof row.measure === "number" && Number.isFinite(row.measure);
+    if (exclude && ticker === exclude && usable) {
+      excludedTicker = ticker;
+      continue;
+    }
+    if (usable && typeof row.measure === "number") values.push(row.measure);
   }
-  return out;
+  return { values, excludedTicker };
 }
 
 export function resolveFragilityThresholds(values: readonly number[] | null): {
@@ -161,11 +203,31 @@ export function resolveFragilityThresholds(values: readonly number[] | null): {
   return { ...thresholdsFromReferenceF(values), fromSet: true };
 }
 
-const REFERENCE_F = measuredReferenceF(referenceSet.rows);
 const REFERENCE_CREATED_AT = typeof referenceSet.createdAt === "string" ? referenceSet.createdAt : null;
+const REFERENCE_FULL = measuresExcludingTicker(referenceSet.rows, referenceSet.measure, null);
 
-/** Grenzen der Ampel: aus dem Set, sonst die Startwerte 25/50. */
-export const ACTIVE_FRAGILITY_THRESHOLDS = resolveFragilityThresholds(REFERENCE_F);
+/** Grenzen der Ampel ohne Leave-one-out: aus dem Set, sonst die Startwerte 25/50. */
+export const ACTIVE_FRAGILITY_THRESHOLDS = resolveFragilityThresholds(REFERENCE_FULL.values);
+
+export function fragilityThresholdsForTicker(ticker?: string | null): {
+  yellow: number;
+  red: number;
+  fromSet: boolean;
+  n: number;
+  excludedTicker: string | null;
+  createdAt: string | null;
+} {
+  const series = measuresExcludingTicker(referenceSet.rows, referenceSet.measure, ticker);
+  const resolved = resolveFragilityThresholds(series.values);
+  return {
+    yellow: resolved.yellow,
+    red: resolved.red,
+    fromSet: resolved.fromSet,
+    n: series.values.length,
+    excludedTicker: resolved.fromSet ? series.excludedTicker : null,
+    createdAt: resolved.fromSet ? REFERENCE_CREATED_AT : null,
+  };
+}
 
 export function fragilityReferenceBasis(): {
   n: number;
@@ -174,19 +236,21 @@ export function fragilityReferenceBasis(): {
   yellow: number;
   red: number;
 } {
+  const limits = fragilityThresholdsForTicker(null);
   return {
-    n: REFERENCE_F.length,
-    createdAt: REFERENCE_CREATED_AT,
-    fromSet: ACTIVE_FRAGILITY_THRESHOLDS.fromSet,
-    yellow: ACTIVE_FRAGILITY_THRESHOLDS.yellow,
-    red: ACTIVE_FRAGILITY_THRESHOLDS.red,
+    n: limits.n,
+    createdAt: limits.createdAt,
+    fromSet: limits.fromSet,
+    yellow: limits.yellow,
+    red: limits.red,
   };
 }
 
 export function fragilityTooltip(view: RevenueFragility | null | undefined): string {
-  const basis = fragilityReferenceBasis();
+  const basis = fragilityThresholdsForTicker(view?.ticker);
+  const without = basis.excludedTicker ? ` ohne ${basis.excludedTicker}` : "";
   const referenceLine = basis.fromSet && basis.createdAt
-    ? `Referenz: ${basis.n} Aktien, ${basis.createdAt}, gelb ab P${FRAGILITY_YELLOW_PCTL}, rot ab P${FRAGILITY_RED_PCTL}`
+    ? `Referenz: ${basis.n} Aktien${without}, ${basis.createdAt}, gelb ab P${FRAGILITY_YELLOW_PCTL}, rot ab P${FRAGILITY_RED_PCTL}, Maß 100·F*`
     : `Referenz: Startwerte gelb ${FRAGILITY_THRESHOLDS_V1.yellow}, rot ${FRAGILITY_THRESHOLDS_V1.red}`;
   const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE, referenceLine];
   if (!view || view.status !== "ok" || view.largestName == null || view.largestSharePct == null || view.segmentCount == null || view.nEff == null) {
@@ -221,7 +285,6 @@ function finiteList(values: readonly (number | null)[]): number[] | null {
 
 function isResidualRow(segment: FragilitySegmentInput): boolean {
   if (segment.residual) return true;
-  if (segment.source === "curated") return false;
   if (typeof segment.revenue === "number" && Number.isFinite(segment.revenue) && segment.revenue < 0) return true;
   if (typeof segment.percentage === "number" && Number.isFinite(segment.percentage) && segment.percentage < 0) return true;
   return isResidualSegmentName(segment.name);
@@ -256,10 +319,7 @@ function measureDimension(
   input: FragilityDimensionInput,
 ): MeasuredDimension {
   const rows = Array.isArray(input.segments) ? input.segments : [];
-  if (input.source === "curated" || rows.some((segment) => segment.source === "curated")) {
-    return naDimension(id, label, "Werte aus kuratierter Liste");
-  }
-  if (input.source !== "fmp" && input.source !== "sec") {
+  if (input.source !== "fmp" && input.source !== "sec" && input.source !== "curated") {
     return naDimension(id, label, input.emptyReason ?? "Keine Filing-Segmente");
   }
   const kept = rows.filter((segment) => !isResidualRow(segment));
@@ -313,11 +373,15 @@ function measureDimension(
   });
 
   const f = 100 * squareSum;
+  const fStar = fragilityFStar(f, kept.length);
+  const measure = fragilityMeasurePoints(f, kept.length);
   return {
     id,
     label,
     status: "ok",
     f,
+    ...(fStar != null ? { fStar } : {}),
+    ...(measure != null ? { measure } : {}),
     nEff: f > 0 ? 100 / f : undefined,
     segmentCount: kept.length,
     largestName,
@@ -356,9 +420,12 @@ function singleSegmentRed(sharePct: number): boolean {
   return sharePct > FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1;
 }
 
-export function fragilityColorForF(f: number): Exclude<FragilityColor, "na"> {
-  if (f >= ACTIVE_FRAGILITY_THRESHOLDS.red) return "red";
-  if (f >= ACTIVE_FRAGILITY_THRESHOLDS.yellow) return "yellow";
+export function fragilityColorForF(
+  measure: number,
+  thresholds: { yellow: number; red: number } = ACTIVE_FRAGILITY_THRESHOLDS,
+): Exclude<FragilityColor, "na"> {
+  if (measure >= thresholds.red) return "red";
+  if (measure >= thresholds.yellow) return "yellow";
   return "green";
 }
 
@@ -367,6 +434,8 @@ function publish(dimension: MeasuredDimension): RevenueFragilityDimension {
     status: dimension.status,
     ...(dimension.reason ? { reason: dimension.reason } : {}),
     ...(dimension.f != null ? { f: dimension.f } : {}),
+    ...(dimension.fStar != null ? { fStar: dimension.fStar } : {}),
+    ...(dimension.measure != null ? { measure: dimension.measure } : {}),
     ...(dimension.nEff != null ? { nEff: dimension.nEff } : {}),
     ...(dimension.segmentCount != null ? { segmentCount: dimension.segmentCount } : {}),
     ...(dimension.largestName ? { largestName: dimension.largestName } : {}),
@@ -376,6 +445,7 @@ function publish(dimension: MeasuredDimension): RevenueFragilityDimension {
 }
 
 export function computeRevenueFragility(input: {
+  ticker?: string | null;
   product: FragilityDimensionInput;
   region: FragilityDimensionInput;
 }): RevenueFragility {
@@ -407,13 +477,18 @@ export function computeRevenueFragility(input: {
       sharePct: dimension.largestSharePct ?? 0,
     }));
   const f = chosen.f ?? 0;
+  const thresholds = fragilityThresholdsForTicker(input.ticker);
+  const ticker = input.ticker?.trim() ? input.ticker.trim().toUpperCase() : undefined;
   return {
     ...base,
     status: "ok",
-    color: triggers.length > 0 ? "red" : fragilityColorForF(f),
+    color: triggers.length > 0 ? "red" : fragilityColorForF(chosen.measure ?? 0, thresholds),
     dimension: chosen.id,
     dimensionLabel: chosen.label,
     f,
+    ...(chosen.fStar != null ? { fStar: chosen.fStar } : {}),
+    ...(chosen.measure != null ? { measure: chosen.measure } : {}),
+    ...(ticker ? { ticker } : {}),
     nEff: f > 0 ? 100 / f : undefined,
     segmentCount: chosen.segmentCount,
     largestName: chosen.largestName,

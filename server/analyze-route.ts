@@ -218,6 +218,7 @@ function attachRevenueFragility(analysis: StockAnalysis): StockAnalysis {
   if (analysis.revenueFragility) return analysis;
   const geo = Array.isArray(analysis.geoSegments) ? analysis.geoSegments : [];
   analysis.revenueFragility = computeRevenueFragility({
+    ticker: analysis.ticker,
     product: {
       segments: Array.isArray(analysis.revenueSegments) ? analysis.revenueSegments : [],
       companyRevenue: analysis.revenue,
@@ -1988,6 +1989,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const alternativesNote = alternativesMetricsNote(description, effectiveSector, effectiveIndustry);
       // Fragilitäts-Ampel Release 1: nur Anzeige. Kein Eingang in Score, Rating oder DCF.
       const revenueFragility = computeRevenueFragility({
+        ticker: upperTicker,
         product: {
           segments: revenueSegments,
           companyRevenue: revenue,
