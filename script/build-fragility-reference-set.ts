@@ -48,6 +48,14 @@ const UNIVERSE: ReadonlyArray<{ ticker: string; sector: string; region: string }
   { ticker: "TSM", sector: "Technology", region: "Taiwan" },
   { ticker: "BHP", sector: "Materials", region: "Australia" },
   { ticker: "UL", sector: "Consumer", region: "Europe" },
+  { ticker: "PG", sector: "Consumer", region: "US" },
+  { ticker: "PEP", sector: "Consumer", region: "US" },
+  { ticker: "HD", sector: "Consumer", region: "US" },
+  { ticker: "ORCL", sector: "Technology", region: "US" },
+  { ticker: "MCD", sector: "Consumer", region: "US" },
+  { ticker: "NKE", sector: "Consumer", region: "US" },
+  { ticker: "UNH", sector: "Health", region: "US" },
+  { ticker: "LIN", sector: "Materials", region: "US" },
 ];
 
 function failureReason(err: unknown): string {
