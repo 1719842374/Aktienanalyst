@@ -153,3 +153,37 @@ export function parsePodcastCard(data: unknown): PodcastCardValuation | null {
   if (!allowedCurrency(currency)) return null;
   return { analystPt, price, totalDamagePct, currency };
 }
+
+/**
+ * Sichtbare Karte 10, sobald ein Analyst-PT vorliegt (median > 0).
+ * totalDamagePct ist die Summe der Karte (`reduce` mit `+`): ein nicht endlicher
+ * Einzelposten macht die Summe NaN, genau wie Section8. Ohne PT: null.
+ * currency ist targetCcy der Karte (bei PT die Listing-Währung).
+ */
+export interface ShownCardTarget {
+  analystPt: number;
+  totalDamagePct: number;
+  price: number;
+  currency: string | null | undefined;
+}
+
+export function shownCardTarget(
+  analystPt: number | null | undefined,
+  totalDamagePct: number,
+  price: number,
+  currency: string | null | undefined,
+): ShownCardTarget | null {
+  const pt = typeof analystPt === "number" ? analystPt : 0;
+  if (!(pt > 0)) return null;
+  return { analystPt: pt, totalDamagePct, price, currency };
+}
+
+export function shownCardTargetFromAnalysis(data: {
+  analystPT?: { median?: number | null } | null;
+  risks?: ReadonlyArray<{ expectedDamage: number }> | null;
+  currentPrice: number;
+  currency?: string | null;
+}): ShownCardTarget | null {
+  const totalDamagePct = (data.risks ?? []).reduce((sum, risk) => sum + risk.expectedDamage, 0);
+  return shownCardTarget(data.analystPT?.median, totalDamagePct, data.currentPrice, data.currency);
+}

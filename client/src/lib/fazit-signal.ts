@@ -26,6 +26,12 @@ import {
 } from "./calculations";
 import { formatCurrency, formatNumber, formatPercentNoSign, statementCurrency, targetUpsidePct } from "./formatters";
 import { buildBiasDecision, type BiasFixPayload } from "../../../shared/bias-fixes";
+import {
+  cardMoneyLabel,
+  riskAdjustedTarget,
+  shownCardTargetFromAnalysis,
+  type ShownCardTarget,
+} from "../../../shared/risk-adjusted-target";
 
 export type FazitSignalMetrics = {
   conservativeDCF: FCFFDCFResult;
@@ -45,6 +51,11 @@ export type FazitSignalMetrics = {
 
 export type FazitSignalInput = FazitSignalMetrics & {
   data: StockAnalysis;
+  /**
+   * Risk-Adjusted Target, den Karte 10 gerade zeigt.
+   * undefined: aus data rechnen (Karte noch nicht gemeldet). null: Karte ohne PT.
+   */
+  cardTarget?: ShownCardTarget | null;
 };
 
 export type FazitSignal = {
@@ -386,6 +397,15 @@ export function buildFazitSignal(input: FazitSignalInput): FazitSignal {
   }
   // CRV-Haerte-Guard: Divergenz-Hinweis additiv anhaengen, damit der
   // Rating-Downgrade auch textuell nachvollziehbar ist.
+  // Karte 10 nur zusätzlich, und nur mit Analyst-PT. DCF-Basis, Unadjusted und
+  // „Basis: valuationBaseLabel“ bleiben. Ohne PT kein neuer Satz.
+  // Upside, CRV und Max-Entry bleiben die bestehende Rechnung.
+  const shown = input.cardTarget === undefined ? shownCardTargetFromAnalysis(data) : input.cardTarget;
+  if (shown) {
+    const ra = riskAdjustedTarget(shown.analystPt, shown.totalDamagePct, shown.price);
+    const money = (n: number) => cardMoneyLabel(n, shown.currency);
+    fazitSatz += ` Entscheidungsbasis: Risk-Adjusted Target (${money(ra.target)}) = Analyst PT (${money(shown.analystPt)}) × (1 − ${shown.totalDamagePct.toFixed(1)}% Risikoabschlag) = ${money(shown.analystPt)} × ${ra.factor.toFixed(4)}.`;
+  }
   if (bias?.switched) {
     fazitSatz += ` Entscheidungsbasis: ${bias.valuationBaseLabel} (${formatCurrency(bias.decisionPerShare, 2, dcfCcy)}). Unadjusted / Extrapolative: ${formatCurrency(bias.unadjustedPerShare, 2, dcfCcy)}. ${bias.modeLabel}.`;
   } else if (bias?.modeLabel) {
