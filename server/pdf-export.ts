@@ -4,7 +4,8 @@
  * Flow: Analysis data → Claude generates structured HTML → Playwright renders to PDF
  */
 import { chromium } from 'playwright-core';
-import { sumUpsideGb } from '../shared/bias-fixes';
+import { buildBiasDecision, sumUpsideGb } from '../shared/bias-fixes';
+import { DCF_CALIBRATION, calibrationLineText, calibrationSumText, tvExtrapolationHint } from '../shared/dcf-calibration';
 import { conflictMatrixHtmlForAnalysis } from './pdf-conflict-matrix';
 import { reverseDcfFromAnalysis, isEtfOrFund } from '../shared/conflict-matrix';
 import { companyDcfWaccPct, safeCompanyDcfWaccPct, waccSuffix } from '../shared/valuation-signal';
@@ -160,6 +161,21 @@ export function pdfCatalystTarget(data: any, fe: FazitEntryExport | null, totalG
   return { target, base: info.base, baseLabel, label: formatCurrency(target, 2, ccy) + ` (${baseLabel} ${formatCurrency(info.base, 2, ccy)} × (1 + ${f(totalGB,2)}%))` };
 }
 
+/** S5-Zeile der Bilanz-Kalibrierung. Leer, solange das Flag aus ist oder die Analyse keine Basis hat. */
+export function pdfCalibrationRows(data: any): string {
+  if (!DCF_CALIBRATION.enabled) return "";
+  try {
+    const view = buildBiasDecision(data).calibration;
+    if (!view) return "";
+    const hint = tvExtrapolationHint(view.tvSharePct);
+    return `<div class="row" data-testid="pdf-s5-calibration"><span class="row-label">Bilanz-Kalibrierung</span><span class="row-val">${esc(calibrationLineText(view))}</span></div>`
+      + `<div class="para">${esc(calibrationSumText(view))}</div>`
+      + (hint ? `<div class="para" data-testid="pdf-s5-tv-warn">${esc(hint)}</div>` : "");
+  } catch {
+    return "";
+  }
+}
+
 // ===== Normalize data (fill computed fields the frontend calculates) =====
 function normalizeData(data: any): any {
   const d = { ...data };
@@ -251,7 +267,7 @@ KERNDATEN:
 - P/E: ${data.peRatio?.toFixed(1) ?? 'n/a'} | PEG: ${data.pegRatio?.toFixed(2)} | EV/EBITDA: ${data.evEbitda?.toFixed(1)}
 - FCF-Marge: ${data.fcfMargin?.toFixed(1)}% | FCF: ${cS}${data.fcfTTM ? (data.fcfTTM/1e9).toFixed(1) + 'B' : '?'}
 - Revenue: ${cS}${data.revenue ? (data.revenue/1e9).toFixed(1) + 'B' : '?'} | Gross Margin: ${data.financialStatements?.incomeStatement?.grossMargin?.toFixed(1)}%
-- Moat: ${data.moatRating} | Beta: ${data.beta5Y?.toFixed(2)} | Gov. Exposure: ${data.governmentExposure}%
+- Moat: ${data.moatRating} | Beta: ${data.betaLive == null ? "n/a" : data.betaLive.toFixed(2)} (1J vs. SPY) | Gov. Exposure: ${data.governmentExposure}%
 - Sektor: ${data.sector} / ${data.industry}
 - Analysten PT: Median ${cL}${data.analystPT?.median} (${fazit.ptUp > 0 ? '+' : ''}${fazit.ptUp?.toFixed(0)}% Upside)
 
@@ -320,7 +336,8 @@ export function generateYahooOnlyHTML(data: any): string {
   const num = (v: any, d = 2) => typeof v === 'number' && isFinite(v) && v !== 0 ? v.toFixed(d) : 'n/a';
   const big = (v: any) => typeof v === 'number' && isFinite(v) && v > 0 ? (v >= 1e12 ? `${(v/1e12).toFixed(2)}T` : v >= 1e9 ? `${(v/1e9).toFixed(2)}B` : `${(v/1e6).toFixed(0)}M`) + ` ${esc(ccy)}` : 'n/a';
   const notice = esc(String(data.valuationNotice || YAHOO_NO_VALUATION_NOTICE));
-  const na = ['Forward P/E', 'PEG', 'EV/EBITDA', 'Beta (5Y)', 'FCF TTM', 'FCF Margin', 'Financial Statements', 'DCF / Fair Value', 'Reverse DCF (g*)', 'CRV', 'Score / Rating', 'Management-Score', 'Fazit'];
+  const na = ['Forward P/E', 'PEG', 'EV/EBITDA', 'FCF TTM', 'FCF Margin', 'Financial Statements', 'DCF / Fair Value', 'Reverse DCF (g*)', 'CRV', 'Score / Rating', 'Management-Score', 'Fazit'];
+  const betaTxt = typeof data.betaLive === "number" && Number.isFinite(data.betaLive) ? data.betaLive.toFixed(2) : "n/a";
   return `<!DOCTYPE html>
 <html lang="de">
 <head>
@@ -346,6 +363,7 @@ export function generateYahooOnlyHTML(data: any): string {
 <tr><td class="row-label">Market Cap</td><td class="row-val">${big(data.marketCap)}</td></tr>
 <tr><td class="row-label">P/E (TTM)</td><td class="row-val">${num(data.peRatio, 1)}</td></tr>
 <tr><td class="row-label">EPS TTM</td><td class="row-val">${num(data.epsTTM)}${num(data.epsTTM) === 'n/a' ? '' : ' ' + esc(ccy)}</td></tr>
+<tr><td class="row-label">Beta</td><td class="row-val">${betaTxt} · 1J vs. SPY</td></tr>
 ${na.map(l => `<tr><td class="row-label">${esc(l)}</td><td class="row-val">n/a</td></tr>`).join('\n')}
 </table>
 <div class="footer"><div>Stock Analyst Pro — ${notice}</div><div style="float:right">Generiert: ${new Date().toLocaleString('de-DE')}</div></div>
@@ -471,7 +489,7 @@ ${narrative.execSummary ? `
 <tr><td class="row-label">Kurs</td><td class="row-val">${cL}${data.currentPrice?.toFixed(2)||'—'}</td><td class="row-label">Market Cap</td><td class="row-val">${fB(data.marketCap, cL)}</td></tr>
 <tr><td class="row-label">P/E (TTM)</td><td class="row-val">${f(data.peRatio)}</td><td class="row-label">Forward P/E</td><td class="row-val">${f(data.forwardPE)}</td></tr>
 <tr><td class="row-label">PEG</td><td class="row-val">${f(data.pegRatio,2)}</td><td class="row-label">EV/EBITDA</td><td class="row-val">${f(data.evEbitda)}</td></tr>
-<tr><td class="row-label">Beta (5Y)</td><td class="row-val">${f(data.beta5Y,2)}</td><td class="row-label">FCF TTM</td><td class="row-val">${fB(data.fcfTTM, cS)}</td></tr>
+<tr><td class="row-label">Beta</td><td class="row-val">${data.betaLive == null ? "n/a" : f(data.betaLive,2)}</td><td class="row-label">FCF TTM</td><td class="row-val">${fB(data.fcfTTM, cS)}</td></tr>
 <tr><td class="row-label">FCF Margin</td><td class="row-val">${f(data.fcfMargin)}%</td><td class="row-label">EPS Growth 5Y</td><td class="row-val">${f(data.epsGrowth5Y)}%</td></tr>
 </table>
 <div class="row"><span class="row-label">Analysten-Konsens</span><span class="row-val">Median ${cL}${data.analystPT?.median?.toFixed(2)||'—'} | High ${cL}${data.analystPT?.high?.toFixed(2)||'—'} | Low ${cL}${data.analystPT?.low?.toFixed(2)||'—'} | Upside ${pct(ptUp)}</span></div>
@@ -538,7 +556,7 @@ ${wS ? `<div class="sub">DCF-Szenarien (5Y → Gordon Growth Terminal Value)</di
 <table><tr><th>Szenario</th><th>WACC</th><th>Wachstum</th><th>Fair Value/Aktie</th><th>vs. Kurs</th></tr>
 ${([['Konservativ', wS.kons, g*0.7, konsFV], ['Base Case', wS.avg, g, baseFV], ['Optimistisch', wS.opt, g*1.2, optFV]] as Array<[string, number, number, number]>).map(([n, w, gr, fv]) => { const na = pdfDcfNa(data, fv); return `<tr data-testid="pdf-s5-scen"><td>${n}</td><td>${w}%</td><td>${f(gr)}%</td><td>${na ? esc(na) : `${cS}${f(fv,2)}`}</td><td>${na ? 'n/a' : pct(data.currentPrice ? (fv/data.currentPrice-1)*100 : null)}</td></tr>`; }).join('\n')}
 </table>
-<div class="row" data-testid="pdf-s5-cat-target"><span class="row-label">Katalysatoren-adj. Zielwert</span><span class="row-val">${catTarget ? esc(catTarget.label) : 'n/a — Fazit-Wert nicht berechenbar'}</span></div>
+<div class="row" data-testid="pdf-s5-cat-target"><span class="row-label">Katalysatoren-adj. Zielwert</span><span class="row-val">${catTarget ? esc(catTarget.label) : 'n/a — Fazit-Wert nicht berechenbar'}</span></div>${pdfCalibrationRows(data)}
 <div class="row" data-testid="pdf-s5-dcf-vs-kurs"><span class="row-label">DCF vs Kurs</span><span class="row-val">${pdfDcfNa(data, konsFV) ? esc(pdfDcfNa(data, konsFV)!) : `${pct(data.currentPrice ? (konsFV/data.currentPrice-1)*100 : null)} ${data.currentPrice && konsFV < data.currentPrice * 0.9 ? '→ Überbewertet' : data.currentPrice && konsFV > data.currentPrice * 1.1 ? '→ Unterbewertet' : '→ Fair'}`}</span></div>` : ''}
 
 <!-- S6: CRV -->

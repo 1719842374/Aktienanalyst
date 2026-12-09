@@ -22,6 +22,7 @@ import {
   QUARTER_ANNUALIZATION_FACTOR,
   QUARTER_ANNUALIZED_BADGE,
   TTM_INCOMPLETE_BADGE,
+  quarterAnnualizedFormula,
   TTM_QUARTER_COUNT,
   annualizedRoicSeries,
   derivedQuarterWindow,
@@ -179,6 +180,52 @@ const residual = oneGap.find(q => (q.source ?? "").includes("Schätzung"));
 check("ein fehlendes Quartal wird aus Jahres-EPS minus bekannten Quartalen gefüllt", oneGap.length === 4 && residual != null && residual.eps === 2 && residual.asOf === "2024-12-31", JSON.stringify(oneGap));
 const twoGaps = fillSingleGapFromAnnual(vowQuarters, [{ asOf: "2025-12-31", eps: 13.29, currency: "EUR", source: "Yahoo" }], "2026-09-30");
 check("zwei fehlende Quartale werden nicht aufgeteilt", twoGaps.length === vowQuarters.length, String(twoGaps.length));
+const singleNegative = joinFundamentalsOntoPrices(["2026-09-30"], {
+  earningsYield: null,
+  epsQuarters: [{ periodEnd: "2026-09-30", asOf: "2026-09-30", eps: -2, currency: "USD", source: "FMP" }],
+  ttmPrints: [{ asOf: "2026-06-30", eps: 3, currency: "USD", source: "FMP" }],
+  annualEps: [],
+  priceCurrency: "USD",
+  roic: null,
+  peerRoic: null,
+  peerBars: null,
+  subjectCloses: [50],
+  showEarningsYield: true,
+  showRoic: false,
+  showPeerRoic: false,
+  showPeerPrice: false,
+});
+const singleNegativeYield = (-2 * QUARTER_ANNUALIZATION_FACTOR / 50) * 100;
+check(
+  "ein negatives Quartal bleibt negativ und ein annualisiertes Quartal bekommt das Badge",
+  singleNegative[0].earningsYieldPct != null && singleNegative[0].earningsYieldPct < 0 && Math.abs((singleNegative[0].earningsYieldPct ?? 0) - singleNegativeYield) < 1e-9 && singleNegative[0].earningsYieldEps === -2 && singleNegative[0].earningsYieldBadge === QUARTER_ANNUALIZED_BADGE && singleNegative[0].earningsYieldNote?.includes(quarterAnnualizedFormula()) === true && singleNegative[0].earningsYieldNote?.includes("Quelle: FMP") === true,
+  `${singleNegative[0].earningsYieldPct} ${singleNegative[0].earningsYieldNote}`,
+);
+const fourNegative = joinFundamentalsOntoPrices(["2026-10-20"], {
+  earningsYield: null,
+  epsQuarters: [
+    { periodEnd: "2025-12-31", asOf: "2026-01-20", eps: -1, currency: "USD", source: "FMP" },
+    { periodEnd: "2026-03-31", asOf: "2026-04-20", eps: -1, currency: "USD", source: "FMP" },
+    { periodEnd: "2026-06-30", asOf: "2026-07-20", eps: -1, currency: "USD", source: "FMP" },
+    { periodEnd: "2026-09-30", asOf: "2026-10-20", eps: -1, currency: "USD", source: "FMP" },
+  ],
+  ttmPrints: [],
+  annualEps: [],
+  priceCurrency: "USD",
+  roic: null,
+  peerRoic: null,
+  peerBars: null,
+  subjectCloses: [50],
+  showEarningsYield: true,
+  showRoic: false,
+  showPeerRoic: false,
+  showPeerPrice: false,
+});
+check(
+  "vier negative Quartale bleiben die Summe unter 0 % und ohne Annualisierungs-Badge",
+  fourNegative[0].earningsYieldPct === -8 && fourNegative[0].earningsYieldBadge == null && fourNegative[0].earningsYieldNote?.includes(QUARTER_ANNUALIZED_BADGE) !== true,
+  `${fourNegative[0].earningsYieldPct} ${fourNegative[0].earningsYieldNote}`,
+);
 
 const roicTtm = annualizedRoicSeries(
   [
@@ -267,6 +314,8 @@ check("Chart lädt Peer-ROIC mit dem Peer, nicht nur im ROIC-Modus", chart.inclu
 check("Tooltip nennt Formel und Grund", chart.includes("fmtPctOrNote") && chart.includes("EARNINGS_YIELD_FORMULA") && chart.includes("_peerRoicKnown"));
 check("Tooltip nennt EPS, Datum und Quelle", chart.includes('data-testid="earnings-yield-eps"') && chart.includes('data-testid="earnings-yield-source"') && chart.includes("TTM_INCOMPLETE_BADGE") && TTM_INCOMPLETE_BADGE === "Schätzung / TTM unvollständig");
 check("negativer Earnings Yield ist rot und hat eine Nulllinie", chart.includes('dataKey="_eyNeg"') && chart.includes('stroke="#ef4444"') && chart.includes('yAxisId="fund" y={0}'));
+check("percentAxisDomain und der Lade-Text bleiben", chart.includes("const fundDomain = percentAxisDomain(") && chart.includes('eyLoading ? "wird geladen …"') && chart.includes("_eyKnown"));
+check("Real10Y DFII10 bleibt im Chart", chart.includes('dataKey="_real10y"') && chart.includes("DFII10"));
 check("Peer-Kurs geht über /api/chart/peer-price, nicht über den 5-Jahres-OHLCV-Clamp", hook.includes("/api/chart/peer-price/") && !hook.includes("/api/ohlcv?tickers="));
 const routeSrc = readFileSync("server/earnings-yield-roic-route.ts", "utf8") + readFileSync("server/chart-peer-price-route.ts", "utf8");
 check("analyze-route wird von der Overlay-Route nicht importiert", !/from ["'][^"']*analyze-route["']/.test(routeSrc));

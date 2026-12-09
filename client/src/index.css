@@ -272,3 +272,56 @@
     display: none;             /* Chrome, Safari, Opera */
   }
 }
+
+/* #/recession, nur unter 768px: Trefferfläche mindestens 44×44.
+   Unlayered, damit es die Utility-Höhen (h-7, min-h-9, p-1.5) in diesem Breakpoint schlägt.
+   Ab 768px greift die Regel nicht; die Desktop-Optik bleibt. Geteilte Bausteine
+   (SectionCard, Chat, Sprachumschalter, TechnicalChart) ändern sich auf anderen Seiten nicht,
+   weil die Klasse nur hängt, solange das Rezessions-Dashboard montiert ist.
+   Textlinks ohne flex/inline-flex werden inline-flex, damit die Mindesthöhe greift. Der Linktext bleibt.
+   Sichtbare Eingaben (auch type=date in der TA) bekommen dieselbe Mindesthöhe.
+   hidden, checkbox und radio bleiben aus, ihre Kästchen sind keine 44-px-Zeile. */
+@media (max-width: 767px) {
+  html.recession-tap-scope :is(button, select, a) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  html.recession-tap-scope input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
+    min-height: 44px;
+  }
+
+  html.recession-tap-scope a:not(.flex):not(.inline-flex) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  html.recession-tap-scope [data-testid="chat-titlebar"] {
+    height: auto;
+    min-height: 44px;
+  }
+
+  html.recession-tap-scope [data-testid="chat-window"] {
+    min-height: 44px;
+  }
+}
+
+/* BTC Sektion 11, nur die beiden Chipreihen, nur unter 768px: Tap-Höhe mindestens 44px.
+   Unlayered, damit es min-h-9 und zwischen 640 und 767px auch sm:min-h-0 / sm:min-h-8 schlägt.
+   Ab 768px greift die Regel nicht; die Desktop-Klassen bleiben.
+   Die Klasse hängt an den Chip-Containern, nicht an html, damit Gold, Rezession,
+   das Aktien-Dashboard und die übrigen BTC-Sektionen nicht mitwachsen.
+   Keine Mindestbreite: die Reihe umbricht wie bisher, ohne die Abstände zu ändern.
+   Preset-Knöpfe sind keine inline-flex-Chips; inline-flex zentriert ihre Beschriftung
+   in der höheren Fläche. Span-Chips (QE/QT n/a, Dividende) tragen dieselbe CHIP-Klasse. */
+@media (max-width: 767px) {
+  .btc-s11-chip-row :is(button, span.inline-flex) {
+    min-height: 44px;
+  }
+
+  .btc-s11-chip-row button:not(.inline-flex) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}

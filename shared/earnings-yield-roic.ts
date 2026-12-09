@@ -112,9 +112,21 @@ export interface RoicPeriod {
 
 export interface FundJoinPoint {
   date: string;
+  /** Gezeichnet, wenn der Earnings-Yield-Chip an ist. */
   earningsYieldPct: number | null;
+  /** Wert für den Tooltip, auch wenn die Linie aus ist. */
+  earningsYieldKnown: number | null;
   earningsYieldNote: string | null;
+  /** Zähler an dieser Kerze. Roh-EPS, wenn der Yield annualisiert ist. */
+  earningsYieldEps: number | null;
+  earningsYieldEpsDate: string | null;
+  earningsYieldSource: string | null;
+  /** Gesetzt, wenn das TTM unvollständig oder ein Quartal annualisiert ist. */
+  earningsYieldBadge: string | null;
+  /** Gezeichnet, wenn der ROIC-Chip an ist. */
   roicPct: number | null;
+  /** Wert für den Tooltip, auch wenn die Linie aus ist. */
+  roicKnown: number | null;
   roicNote: string | null;
   /** Gezeichnet, wenn der Peer-ROIC-Modus an ist. */
   peerRoicPct: number | null;
@@ -125,12 +137,6 @@ export interface FundJoinPoint {
   peerPriceIndexed: number | null;
   peerPriceRaw: number | null;
   peerPriceNote: string | null;
-  /** Zähler des Earnings Yield an dieser Kerze. */
-  earningsYieldEps: number | null;
-  earningsYieldEpsDate: string | null;
-  earningsYieldSource: string | null;
-  /** Gesetzt, wenn das TTM unvollständig oder geschätzt ist. */
-  earningsYieldBadge: string | null;
 }
 
 export function finiteNumber(v: unknown): number | null {
@@ -431,6 +437,7 @@ function numeratorFrom(eps: number | null, currency: string | null, asOf: string
 /**
  * Zähler je Kerze. Zuerst ein aufgefülltes Quartalsfenster, sonst das jüngste vollständige Fenster.
  * Ein positives trailing EPS verdeckt kein jüngeres negatives Quartal: das jüngere Datum hat Vorrang.
+ * Fehlt danach immer noch das Fenster, trägt ein einzelnes negatives Quartal das Annualisierungs-Badge.
  */
 export function epsNumeratorAt(
   quarters: EpsQuarter[],
@@ -441,7 +448,6 @@ export function epsNumeratorAt(
   const filled = fillSingleGapFromAnnual(quarters, annual, asOf);
   const complete = latestCompleteQuarterSum(filled, asOf);
   const trail = ttmPrintAt(trailing, asOf);
-  const trailPrint = trailing.filter(row => row && row.asOf <= asOf && Number.isFinite(row.eps)).sort((a, b) => a.asOf.localeCompare(b.asOf)).pop() ?? null;
   const latest = latestQuarterAt(quarters, asOf);
   const reported = ttmEpsAt(quarters, asOf);
   const agrees = complete == null || trail.eps == null || Math.abs(complete.eps - trail.eps) <= complete.maxAbs;
@@ -475,13 +481,12 @@ export function epsNumeratorAt(
     const why = reported.eps != null
       ? `Quartalssumme ${reported.eps} weicht vom berichteten TTM ab`
       : (reported.note ?? "Quartalsfenster nicht gebildet");
-    return numeratorFrom(trail.eps, trail.currency, trailPrint?.asOf ?? null, trail.source, EARNINGS_YIELD_FORMULA, false, `Fallback: ${trailingEpsLabel(trail.source)} (${why})`);
+    return numeratorFrom(trail.eps, trail.currency, trail.asOf, trail.source, EARNINGS_YIELD_FORMULA, false, `Fallback: ${trailingEpsLabel(trail.source)} (${why})`);
   }
   const year = ttmPrintAt(annual, asOf);
-  const yearPrint = annual.filter(row => row && row.asOf <= asOf && Number.isFinite(row.eps)).sort((a, b) => a.asOf.localeCompare(b.asOf)).pop() ?? null;
   if (year.eps != null) {
     const base = `Fallback: Jahres-EPS (${reported.note ?? "Quartalsfenster nicht gebildet"})`;
-    return numeratorFrom(year.eps, year.currency, yearPrint?.asOf ?? null, year.source, EARNINGS_YIELD_FORMULA, false, year.source ? `${base} · Quelle: ${year.source}` : base);
+    return numeratorFrom(year.eps, year.currency, year.asOf, year.source, EARNINGS_YIELD_FORMULA, false, year.source ? `${base} · Quelle: ${year.source}` : base);
   }
   return numeratorFrom(null, null, null, null, EARNINGS_YIELD_FORMULA, false, reported.note);
 }
@@ -748,13 +753,22 @@ export function joinFundamentalsOntoPrices(
     showRoic: boolean;
     showPeerRoic: boolean;
     showPeerPrice: boolean;
+    /**
+     * Tooltip des Haupttitels. Standard = die Zeichen-Flags.
+     * Der Peer-Vergleich setzt das auf true, damit EY und ROIC im Tooltip stehen,
+     * auch wenn die eigene Linie aus ist.
+     */
+    resolveEarningsYield?: boolean;
+    resolveRoic?: boolean;
   },
 ): FundJoinPoint[] {
   const rows = priceDates.map((date, i) => ({ date, close: args.subjectCloses[i] ?? NaN }));
   rows.sort((a, b) => a.date.localeCompare(b.date));
-  const useQuarters = args.showEarningsYield && args.epsQuarters != null;
-  const ey = (!useQuarters && args.showEarningsYield ? args.earningsYield ?? [] : []).filter(p => p.date).sort((a, b) => a.date.localeCompare(b.date));
-  const roic = (args.showRoic ? args.roic ?? [] : []).filter(p => p.date && p.value != null).sort((a, b) => a.date.localeCompare(b.date));
+  const resolveEy = args.resolveEarningsYield ?? args.showEarningsYield;
+  const resolveRoic = args.resolveRoic ?? args.showRoic;
+  const useQuarters = resolveEy && args.epsQuarters != null;
+  const ey = (!useQuarters && resolveEy ? args.earningsYield ?? [] : []).filter(p => p.date).sort((a, b) => a.date.localeCompare(b.date));
+  const roic = (resolveRoic ? args.roic ?? [] : []).filter(p => p.date && p.value != null).sort((a, b) => a.date.localeCompare(b.date));
   const peerRoic = (args.showPeerRoic ? args.peerRoic ?? [] : []).filter(p => p.date && p.value != null).sort((a, b) => a.date.localeCompare(b.date));
   const bars = (args.showPeerPrice ? args.peerBars ?? [] : [])
     .filter(b => b.date && Number.isFinite(b.close) && b.close > 0)
@@ -772,7 +786,7 @@ export function joinFundamentalsOntoPrices(
     let earningsYieldEpsDate: string | null = null;
     let earningsYieldSource: string | null = null;
     let earningsYieldBadge: string | null = null;
-    if (args.showEarningsYield) {
+    if (resolveEy) {
       if (useQuarters) {
         const numerator = epsNumeratorAt(args.epsQuarters ?? [], args.ttmPrints ?? [], args.annualEps ?? [], row.date);
         const yieldHit = numerator.eps == null
@@ -793,7 +807,7 @@ export function joinFundamentalsOntoPrices(
       }
     }
     const roicHit = asofLatest(roic, row.date, cRoic);
-    const roicResolved = args.showRoic
+    const roicResolved = resolveRoic
       ? finitePointNote(roicHit, roic.length > 0, args.roicSeriesNote ?? "n/a — keine ROIC-Punkte", "n/a — noch kein ROIC-Filing bis zu diesem Tag")
       : { value: null, note: null };
     const peerKnown = args.showPeerRoic
@@ -811,14 +825,16 @@ export function joinFundamentalsOntoPrices(
     const indexed = pxHit && scale.scale != null ? pxHit.close * scale.scale : null;
     return {
       date: row.date,
-      earningsYieldPct,
-      earningsYieldNote,
-      earningsYieldEps,
-      earningsYieldEpsDate,
-      earningsYieldSource,
-      earningsYieldBadge,
-      roicPct: roicResolved.value,
-      roicNote: roicResolved.note,
+      earningsYieldPct: args.showEarningsYield ? earningsYieldPct : null,
+      earningsYieldKnown: resolveEy ? earningsYieldPct : null,
+      earningsYieldNote: resolveEy ? earningsYieldNote : null,
+      earningsYieldEps: resolveEy ? earningsYieldEps : null,
+      earningsYieldEpsDate: resolveEy ? earningsYieldEpsDate : null,
+      earningsYieldSource: resolveEy ? earningsYieldSource : null,
+      earningsYieldBadge: resolveEy ? earningsYieldBadge : null,
+      roicPct: args.showRoic ? roicResolved.value : null,
+      roicKnown: resolveRoic ? roicResolved.value : null,
+      roicNote: resolveRoic ? roicResolved.note : null,
       peerRoicPct: peerKnown.value,
       peerRoicKnown: peerKnown.value,
       peerRoicNote: peerKnown.note,
@@ -827,6 +843,12 @@ export function joinFundamentalsOntoPrices(
       peerPriceNote,
     };
   });
+}
+
+/** Badge nur, wenn der Hinweis eine Schätzung kennzeichnet. Berichtete Fallbacks bleiben ohne Badge. */
+export function estimateBadge(note: string | null | undefined): string | null {
+  if (!note || !note.includes("Schätzung")) return null;
+  return "Schätzung";
 }
 
 export function latestFinite(points: FundamentalPoint[] | null | undefined): { value: number | null; note: string | null } {

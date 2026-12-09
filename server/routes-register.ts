@@ -58,7 +58,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // GET /api/watchlist + GET /api/cache from the disk cache (lost in 57189dd, see watchlist-route.ts)
   const { registerWatchlistRoutes } = await import("./watchlist-route");
   registerWatchlistRoutes(app);
-  // GET /api/gold-silver-ratio (JOB 17, nur Anzeige auf /gold, kein Score)
+  // GET /api/gold-silver-ratio und /api/gold-silver-ratio/history (nur Anzeige auf /gold, kein Score)
   const { registerGoldSilverRatioRoute } = await import("./gold-silver-ratio");
   registerGoldSilverRatioRoute(app);
   // POST /api/chat (KI-Chatbot, WORK_DASHBOARD_FEATURES §4/§4c; nur Kontext lesen, kein Score)
@@ -67,11 +67,24 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // POST /api/podcast/brief — Key Driver und Skript, kein Score.
   const { registerPodcastRoute } = await import("./podcast-route");
   registerPodcastRoute(app);
+  // POST /api/podcast/script — Aktien-Podcast je Ticker. Die Markt-Route bleibt unverändert.
+  const { registerStockPodcastRoute } = await import("./stock-podcast-route");
+  registerStockPodcastRoute(app);
   const { registerPodcastTranscriptRoute } = await import("./podcast-transcript-route");
   registerPodcastTranscriptRoute(app);
   const { registerAttraktivNotifyRoute } = await import("./attraktiv-notify-route");
   registerAttraktivNotifyRoute(app);
+  // GET /api/earnings-markers/:ticker (WORK_DASHBOARD_FEATURES §2, nur Anzeige, kein Score)
+  const { registerEarningsMarkersRoute } = await import("./earnings-markers-route");
+  registerEarningsMarkersRoute(app);
   // POST /api/balance-screen (FW-27, CSV im Body, nur Anzeige, kein Score)
   const { registerBalanceScreenRoute } = await import("./balance-screen-route");
   registerBalanceScreenRoute(app);
+  // GET /api/financial-history/:ticker und POST /api/segment-supplement.
+  // Nur Anzeige. Der Unterposten-Provider bleibt leer. Kein Score, kein LLM.
+  // Der Hype-Hunk von #466 steht weiter oben, direkt nach registerValueChainRoutes, und wird hier nicht angefasst.
+  const { registerFinancialHistoryRoute } = await import("./financial-history-route");
+  registerFinancialHistoryRoute(app);
+  const { registerSegmentSupplementRoute } = await import("./segment-supplement-route");
+  registerSegmentSupplementRoute(app);
 }
