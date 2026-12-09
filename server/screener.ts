@@ -8,12 +8,15 @@ import {
   fmpAnalystEstimates,
   fmpCashFlow,
   fmpIncomeStatement,
+  fmpKeyMetrics,
   fmpPriceTarget,
   fmpProfile,
   fmpRatios,
   fmpStockList,
   wouldExceedBudget,
 } from "./fmp";
+import { extractRoicPercentFromRow } from "./news-peers";
+import { peerForwardPe } from "../shared/peer-forward-pe";
 import { STAR_INVESTORS, type StarInvestor } from "./star-investors";
 
 const SCREENER_CACHE_KEY = "screener_star_investors";
@@ -32,10 +35,16 @@ export interface ScreenedStock {
   ticker: string;
   name: string;
   price: number;
-  marketCap: number;
+  marketCap: number | null;
   pe: number;
-  forwardPE: number;
+  forwardPE: number | null;
   sector: string;
+  /** FMP profile.industry. null, wenn das Profil keins liefert. */
+  industry: string | null;
+  /** FMP profile.country, meist der ISO-Code. null, wenn das Profil keins liefert. */
+  country: string | null;
+  /** ROIC in %, dieselbe Umrechnung wie extractRoicPercentFromRow. null, wenn key-metrics fehlt. */
+  roic: number | null;
   beta: number;
   investorCount: number;
   investors: string[];
@@ -71,10 +80,13 @@ export interface InvestorHoldings {
 interface FmpScreenerData {
   name: string;
   price: number;
-  marketCap: number;
+  marketCap: number | null;
   pe: number;
-  forwardPE: number;
+  forwardPE: number | null;
   sector: string;
+  industry: string | null;
+  country: string | null;
+  roic: number | null;
   beta: number;
   targetPrice: number;
   yearHigh: number;
@@ -298,8 +310,61 @@ async function getFmpStockList(): Promise<StockListRow[]> {
   return stockListPromise;
 }
 
+function textOrNull(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** Profil, Ratios, Schätzungen und key-metrics → Screener-Felder. Fehlendes bleibt null, nie 0. */
+export function mapFmpScreenerData(
+  ticker: string,
+  profile: any,
+  ratios: any,
+  priceTarget: any,
+  cashFlow: any,
+  income: any,
+  estimates: any,
+  keyMetrics: any,
+  todayIso: string,
+): FmpScreenerData | null {
+  if (!profile || !(finiteNumber(profile.price) > 0)) return null;
+  const range = parseYearRange(profile.range);
+  const latestRatio = Array.isArray(ratios) ? ratios[0] : null;
+  const latestCashFlow = Array.isArray(cashFlow) ? cashFlow[0] : null;
+  const latestIncome = Array.isArray(income) ? income[0] : null;
+  const revenue = finiteNumber(latestIncome?.revenue);
+  const fcf = finiteNumber(latestCashFlow?.freeCashFlow);
+  const price = finiteNumber(profile.price);
+  const marketCap = finiteNumber(profile.marketCap);
+  const metricRow = Array.isArray(keyMetrics) ? keyMetrics[0] : keyMetrics;
+  return {
+    name: String(profile.companyName || ticker),
+    price,
+    marketCap: marketCap > 0 ? marketCap : null,
+    pe: finiteNumber(latestRatio?.priceToEarningsRatio ?? latestRatio?.priceEarningsRatio),
+    forwardPE: peerForwardPe({
+      ticker,
+      price,
+      reportedCurrency: profile.currency,
+      estimates: Array.isArray(estimates) ? estimates : [],
+      todayIso,
+    }),
+    sector: String(profile.sector || ""),
+    industry: textOrNull(profile.industry),
+    country: textOrNull(profile.country),
+    roic: extractRoicPercentFromRow(metricRow),
+    beta: finiteNumber(profile.beta),
+    targetPrice: finiteNumber(priceTarget?.targetConsensus),
+    yearHigh: range.yearHigh,
+    yearLow: range.yearLow,
+    fcfMargin: revenue > 0 ? (fcf / revenue) * 100 : 0,
+  };
+}
+
 async function fetchFmpScreenerData(ticker: string): Promise<FmpScreenerData | null> {
-  if (wouldExceedBudget(6)) {
+  // profile, ratios, price target, cash flow, income, estimates, key-metrics.
+  if (wouldExceedBudget(7)) {
     console.warn(`[SCREENER] FMP budget too low; leaving ${ticker} numerics neutral`);
     return null;
   }
@@ -312,27 +377,18 @@ async function fetchFmpScreenerData(ticker: string): Promise<FmpScreenerData | n
     const cashFlow = await fmpCashFlow(ticker, 1);
     const income = await fmpIncomeStatement(ticker, 1);
     const estimates = await fmpAnalystEstimates(ticker, 1);
-    if (!profile || !(finiteNumber(profile.price) > 0)) return null;
-    const range = parseYearRange(profile.range);
-    const latestRatio = Array.isArray(ratios) ? ratios[0] : null;
-    const latestCashFlow = Array.isArray(cashFlow) ? cashFlow[0] : null;
-    const latestIncome = Array.isArray(income) ? income[0] : null;
-    const latestEstimate = Array.isArray(estimates) ? estimates[0] : null;
-    const revenue = finiteNumber(latestIncome?.revenue);
-    const fcf = finiteNumber(latestCashFlow?.freeCashFlow);
-    return {
-      name: String(profile.companyName || ticker),
-      price: finiteNumber(profile.price),
-      marketCap: finiteNumber(profile.marketCap),
-      pe: finiteNumber(latestRatio?.priceToEarningsRatio ?? latestRatio?.priceEarningsRatio),
-      forwardPE: finiteNumber(latestEstimate?.epsAvg) > 0 ? finiteNumber(profile.price) / finiteNumber(latestEstimate?.epsAvg) : 0,
-      sector: String(profile.sector || ""),
-      beta: finiteNumber(profile.beta),
-      targetPrice: finiteNumber(priceTarget?.targetConsensus),
-      yearHigh: range.yearHigh,
-      yearLow: range.yearLow,
-      fcfMargin: revenue > 0 ? (fcf / revenue) * 100 : 0,
-    };
+    const keyMetrics = await fmpKeyMetrics(ticker, 1).catch(() => null);
+    return mapFmpScreenerData(
+      ticker,
+      profile,
+      ratios,
+      priceTarget,
+      cashFlow,
+      income,
+      estimates,
+      keyMetrics,
+      new Date().toISOString().slice(0, 10),
+    );
   } catch (error: any) {
     console.warn(`[SCREENER] FMP enrichment failed for ${ticker}: ${error?.message}`);
     return null;
@@ -366,7 +422,7 @@ function neutralStock(holding: AggregatedHolding): ScreenedStock {
   return {
     ticker: holding.ticker,
     name: holding.name,
-    price: 0, marketCap: 0, pe: 0, forwardPE: 0, sector: "", beta: 0,
+    price: 0, marketCap: null, pe: 0, forwardPE: null, sector: "", industry: null, country: null, roic: null, beta: 0,
     investorCount: holding.investors.length, investors: holding.investors,
     totalValue: holding.totalValue, targetPrice: 0, upside: 0, downside: 0,
     crv: 0, crvPass: false, yearHigh: 0, yearLow: 0, fcfMargin: 0,
@@ -398,6 +454,9 @@ export async function buildScreenerDataFromResults(
       pe: enrichment.pe,
       forwardPE: enrichment.forwardPE,
       sector: enrichment.sector,
+      industry: enrichment.industry ?? null,
+      country: enrichment.country ?? null,
+      roic: enrichment.roic ?? null,
       beta: enrichment.beta,
       investorCount: holding.investors.length,
       investors: holding.investors,
@@ -453,7 +512,7 @@ function validCachedData(value: any): value is ScreenerData {
 }
 
 // A full 14-investor / ~100-ticker build takes several minutes (sequential
-// SEC rate-limiting + 6 sequential FMP calls per de-duplicated ticker).
+// SEC rate-limiting + 7 sequential FMP calls per de-duplicated ticker).
 // Render's gateway kills any single request around ~75s with a 502, which
 // looked identical to the original "route missing" bug from the client's
 // point of view. Holding the HTTP request open for the whole build is
