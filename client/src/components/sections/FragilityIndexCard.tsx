@@ -172,7 +172,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
   const near = nearThreshold(fragility.value, fragility.reference.thresholds);
   const pct = coveragePct(fragility);
   const minPct = Math.round(FRAGILITY_MIN_COVERAGE * 100);
-  const levelHelp = levelTooltipText(fragility.reference.thresholds);
+  const levelHelp = levelTooltipText(fragility);
   const [help, setHelp] = useState(false);
   return (
     <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)_190px] gap-3.5 sm:gap-5 items-center">

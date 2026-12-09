@@ -9,7 +9,7 @@ import type { FragilityComponent, FragilityIndex } from "../shared/schema";
 import { buildFragilityShell } from "../server/fragility-attach";
 import { FRAGILITY_REFERENCE_MISSING } from "../shared/fragility-contract";
 import { FragilityIndexCard } from "../client/src/components/sections/FragilityIndexCard";
-import { fragilityPhase, levelTooltipText } from "../client/src/lib/fragility/fragilityView";
+import { fragilityPhase, levelTooltipText, naBand } from "../client/src/lib/fragility/fragilityView";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -123,9 +123,26 @@ console.log("\n=== Karte, Zustände ===");
   check("Hülle: n/a Referenzset und K4 sichtbar", stateOf(shellHtml) === "na" && shellHtml.includes("n/a – Referenzset v1 fehlt") && shellHtml.includes("Porter-Avg.") && shellHtml.includes('data-testid="fragility-coverage"'));
   check("Hülle zeigt keine erfundene Indexzahl", !shellHtml.includes(">63<") && shellHtml.includes(">n/a<"));
   check("Nur-Anzeige-Zeile", shellHtml.includes("kein Einfluss auf Score, Rating, Entry oder Peers"));
-  const naTip = levelTooltipText(shell.reference.thresholds);
-  check("Tooltip Erklärung der Stufe ohne Set ist die Konstante", naTip === FRAGILITY_REFERENCE_MISSING && naTip === "n/a – Referenzset v1 fehlt" && !naTip.includes("roten Schwelle"));
-  check("Tooltip mit Set behält den Stufentext", levelTooltipText({ yellow: 45, red: 60 }).includes("roten Schwelle") && levelTooltipText({ yellow: 45, red: 60 }).includes("P50"));
+  const ohneSchwellen = levelTooltipText(shell);
+  check("(a) ohne Schwellen: Konstante, kein P75", ohneSchwellen === FRAGILITY_REFERENCE_MISSING && ohneSchwellen === naBand(shell).detail && !ohneSchwellen.includes("P75"));
+  const mitSchwellenOhneWert = index({
+    status: "na",
+    value: null,
+    coverage: 0.5,
+    naReason: undefined,
+    reference: { version: "v1", asOf: "2026-01-01", n: 200, thresholds: { yellow: 45, red: 60 } },
+    components: {
+      k1: component({ status: "ok", percentile: 10, source: "fmp" }),
+      k2: component({ status: "ok", percentile: 20, source: "fmp" }),
+      k3: component({ status: "na", percentile: null, reason: "Filing nicht lesbar" }),
+      k4: component({ status: "na", percentile: null, reason: "Porter-Score fehlt" }),
+    },
+  });
+  const tipB = levelTooltipText(mitSchwellenOhneWert);
+  check("(b) Schwellen da, value null: n/a-Grund, kein P75", tipB === naBand(mitSchwellenOhneWert).detail && tipB.includes("Abdeckung") && !tipB.includes("P75"));
+  const mitWert = index({ status: "ok", value: 63.3, level: "high" });
+  const tipC = levelTooltipText(mitWert);
+  check("(c) Wert und Schwellen: Stufentext", tipC.includes("roten Schwelle") && tipC.includes("P75") && !tipC.startsWith("n/a"));
 }
 
 console.log("\n=== Quelltext ===");
@@ -134,6 +151,8 @@ console.log("\n=== Quelltext ===");
   check("kein window", !src.includes("window"));
   check("kein Score-Import", !/bias-fixes|fazit-signal|fazit-entry|management-score|execEntryFromFazit/.test(src));
   check("kein apiRequest", !src.includes("apiRequest"));
+  const helpUses = src.match(/\{levelHelp\}/g) ?? [];
+  check("Desktop-Tooltip und mobiler Absatz nutzen levelHelp", helpUses.length === 2 && src.includes("const levelHelp = levelTooltipText(fragility)"));
 }
 
 if (failed > 0) {
