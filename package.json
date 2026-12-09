@@ -9,6 +9,7 @@
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
     "test:segment-children": "tsx --tsconfig script/tsconfig.jsx.json script/test-segment-children.ts",
+    "test:fragility-view": "tsx script/test-fragility-view.ts",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
