@@ -3,6 +3,7 @@
  * Keeps analyze-route surgical (import + one call before res.json).
  * Spec: WORK_EXEC_SUMMARY.md
  */
+import { buildBiasDecision } from "../shared/bias-fixes";
 import { safeCompanyDcfWaccPct } from "../shared/valuation-signal";
 import { isMinorUnitListingTicker } from "../shared/listing-units";
 import { buildExecSummary, type ExecSummary, type ExecSummaryInput } from "./exec-summary";
@@ -106,7 +107,7 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     maxEntryCrv3: entry,
     scoreCapped: finite(scoring?.scoreCapped) ? scoring.scoreCapped : finite(a?.scoreCapped) ? a.scoreCapped : null,
     scoreGate: scoring?.gate ?? a?.scoreGate ?? null,
-    s17Verdict: a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null,
+    s17Verdict: s17VerdictFromAnalysis(a),
     nextEarningsDate: a?.nextEarningsDate ?? null,
     lastReportedQuarter: a?.lastReportedQuarter ?? null,
     ma50AboveMA200: typeof status.ma50AboveMA200 === "boolean" ? status.ma50AboveMA200 : null,
@@ -145,6 +146,40 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     porterHighForces: highForces,
     pestel: pestelFactors,
   };
+}
+
+/**
+ * Dieselbe Rechnung wie das linke Badge in SummarySection: buildBiasDecision(data).overallRating.
+ * Das gespeicherte biasFix.overallRating bleibt der Stand vom Analyze-Lauf. Management- und
+ * These-Score kommen danach in dasselbe Objekt (Dashboard setData) und können die Stufe wechseln.
+ * emptyPayload (NEUTRAL bei fehlender Historie oder fehlendem FX) ist kein Gesamtrating.
+ */
+function badgeGesamtrating(a: any): string | null {
+  if (a?.dcfNaReason === "FX-Kurs nicht verfügbar") return null;
+  if (!a?.sectorProfile?.growthAssumptions || !Array.isArray(a?.historicalPrices)) return null;
+  try {
+    const rating = buildBiasDecision(a).overallRating;
+    if (typeof rating === "string" && rating.trim()) return rating.trim();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Lage-Satz und Podcast-Ampel lesen beide dieses Feld.
+ * Quelle ist das linke Badge. Fehlt eine echte Rechnung, gilt das gespeicherte
+ * biasFix.overallRating, danach ein gesetztes s17Verdict, sonst n/a.
+ */
+export function s17VerdictFromAnalysis(a: any): string {
+  const live = badgeGesamtrating(a);
+  if (live) return live;
+  const stored = a?.biasFix?.overallRating;
+  if (typeof stored === "string" && stored.trim()) return stored.trim();
+  const scoring = a?.scoring;
+  const explicit = a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null;
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
+  return "n/a";
 }
 
 /** Mutates analysis with execSummary field; returns same object for res.json. */
