@@ -1972,8 +1972,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           health,
           moatRating,
           // Trend-Booleans liegen in currentStatus (TechnicalStatus), nicht am
-          // TechnicalIndicators-Objekt selbst. Die Heimatbörsen-Kursreihe
-          // ersetzt nur den Chart; der Score bleibt auf der Primärreihe.
+          // TechnicalIndicators-Objekt selbst. Die Reihe ist die eine gefüllte
+          // Kurshistorie; eine saubere Füllung darf den Score ändern.
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
           price,
