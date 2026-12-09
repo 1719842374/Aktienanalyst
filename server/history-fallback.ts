@@ -765,6 +765,26 @@ function carriedRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
   return isFlatOhlcRepeat(prev, bar);
 }
 
+/**
+ * Rank inside the reference book's own absolute daily returns.
+ * 1 is that book's largest one-day move, not a chosen market percentage.
+ */
+export const REFERENCE_RETURN_PERCENTILE = 1;
+
+/** How far a primary close may sit from that day's reference close. Null when the reference has no return. */
+export function referenceMoveLimit(homeUsd: DailyBar[]): number | null {
+  const sorted = homeUsd.filter((b) => b.close > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const moves: number[] = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const step = Math.abs(sorted[i].close / sorted[i - 1].close - 1);
+    if (Number.isFinite(step)) moves.push(step);
+  }
+  if (moves.length === 0) return null;
+  moves.sort((a, b) => a - b);
+  const rank = Math.min(moves.length - 1, Math.max(0, Math.ceil(REFERENCE_RETURN_PERCENTILE * moves.length) - 1));
+  return moves[rank];
+}
+
 function sameShareScale(a: number, b: number): boolean {
   if (!(a > 0 && b > 0)) return false;
   const ratio = a / b;
@@ -776,6 +796,8 @@ export interface GapFillStats {
   kept: number;
   replaced: number;
   inserted: number;
+  /** Primary prints replaced because they sat further from that day's reference than the reference itself moves in a day. */
+  outliers: number;
   /** Largest day-to-day close ratio, folded above 1. The existing seam band is 2. */
   maxAdjacentRatio: number;
 }
@@ -793,8 +815,10 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
   }
   const sorted = primary.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
   const byDate = new Map<string, DailyBar>();
+  const moveLimit = referenceMoveLimit(homeUsd);
   let kept = 0;
   let replaced = 0;
+  let outliers = 0;
   let prevRaw: DailyBar | undefined;
   for (const bar of sorted) {
     const carried = carriedRepeat(prevRaw, bar);
@@ -805,6 +829,13 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
         byDate.set(bar.date, { ...homeBar, date: bar.date });
         replaced++;
       }
+      continue;
+    }
+    const deviation = homeBar && homeBar.close > 0 ? Math.abs(bar.close / homeBar.close - 1) : null;
+    if (homeBar && moveLimit != null && deviation != null && deviation > moveLimit) {
+      byDate.set(bar.date, { ...homeBar, date: bar.date });
+      replaced++;
+      outliers++;
       continue;
     }
     if (homeBar && !sameShareScale(bar.close, homeBar.close)) {
@@ -829,7 +860,7 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
     const jump = ratio >= 1 ? ratio : 1 / ratio;
     if (jump > maxAdjacentRatio) maxAdjacentRatio = jump;
   }
-  return { bars, kept, replaced, inserted, maxAdjacentRatio };
+  return { bars, kept, replaced, inserted, outliers, maxAdjacentRatio };
 }
 
 async function dailyFxToUsd(currency: string, from: string, to: string, loadFmp?: HomeBookLoader): Promise<Map<string, number>> {
@@ -856,6 +887,7 @@ export interface HomeChartHistory {
   kept: number;
   replaced: number;
   inserted: number;
+  outliers: number;
   maxAdjacentRatio: number;
 }
 
@@ -966,10 +998,11 @@ export async function homeExchangeChartHistory(opts: {
   const visibleFrom = fromDateForTimeframe("10Y");
   const truncated = !filled.bars[0] || filled.bars[0].date > visibleFrom;
   const provider = best.priceSource === "fmp" ? "FMP" : "Yahoo";
-  const note = best.currency === "USD"
+  const marked = filled.outliers > 0 ? `, ${filled.outliers} OTC-Drucke durch Referenzschluss ersetzt` : "";
+  const note = (best.currency === "USD"
     ? `${provider} ${best.symbol} (USD)`
-    : `${provider} ${best.symbol} (${best.currency}→USD täglich)`;
-  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} wiederholt ersetzt, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
+    : `${provider} ${best.symbol} (${best.currency}→USD täglich)`) + marked;
+  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} ersetzt, ${filled.outliers} abweichend, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
   return {
     bars: filled.bars,
     note,
@@ -979,6 +1012,7 @@ export async function homeExchangeChartHistory(opts: {
     kept: filled.kept,
     replaced: filled.replaced,
     inserted: filled.inserted,
+    outliers: filled.outliers,
     maxAdjacentRatio: filled.maxAdjacentRatio,
   };
 }

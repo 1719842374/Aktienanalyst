@@ -12,6 +12,7 @@ import {
   homeListingCandidates,
   isLondonSymbol,
   listingHistoryIsThin,
+  referenceMoveLimit,
   shareScaleAgrees,
   tradedSessions,
   yahooChart,
@@ -97,6 +98,10 @@ const real = weekdays("2024-01-02", 5, (i) => 80 + i);
 const repeats = carriedRun("2024-01-09", 15, real[real.length - 1].close, 0);
 const primaryBook = [...real, ...repeats];
 const homeUsd = weekdays("2023-06-01", 200, (i) => 90 + Math.sin(i / 9));
+for (const point of real) {
+  const hit = homeUsd.find((b) => b.date === point.date);
+  if (hit) { hit.open = point.close; hit.high = point.close; hit.low = point.close; hit.close = point.close; }
+}
 const filled = fillCarriedAndGaps(primaryBook, homeUsd);
 const keptDates = new Set(real.map((b) => b.date));
 check("echte Handelstage bleiben", real.every((b) => filled.bars.some((x) => x.date === b.date && x.close === b.close)));
@@ -123,8 +128,38 @@ occasional[10] = { ...occasional[9], date: occasional[10].date, volume: 500 };
 occasional[11] = { ...occasional[9], date: occasional[11].date, volume: 500 };
 check("vereinzelte flache Tage einer liquiden Reihe lösen nicht aus", listingHistoryIsThin(occasional) === false);
 
+console.log("\n=== OTC-Druck neben der Referenz, neuer Schluss ===");
+const outliers = JSON.parse(readFileSync("script/fixtures/scotf-outlier-days.json", "utf8")) as { date: string; primary: number; reference: number }[];
+const quiet = weekdays("2025-08-01", 40, (i) => 100 * (1 + i * 0.002));
+const limit = referenceMoveLimit(quiet);
+check("Referenzgrenze ist die größte eigene Tagesrendite", limit != null && limit < 0.01, String(limit));
+const spikePrimary = outliers.map((row) => bar(row.date, row.primary, 100));
+const spikeHome = outliers.map((row) => bar(row.date, row.reference, 1000));
+const bridge: DailyBar[] = [];
+for (let i = 1; i < spikeHome.length; i++) {
+  const prev = new Date(`${spikeHome[i - 1].date}T00:00:00Z`);
+  const next = new Date(`${spikeHome[i].date}T00:00:00Z`);
+  const days = Math.round((next.getTime() - prev.getTime()) / 86400000);
+  for (let step = 1; step < days; step++) {
+    const d = new Date(prev);
+    d.setUTCDate(d.getUTCDate() + step);
+    if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue;
+    const close = spikeHome[i - 1].close + (spikeHome[i].close - spikeHome[i - 1].close) * (step / days);
+    bridge.push(bar(d.toISOString().slice(0, 10), close, 1000));
+  }
+}
+const spiked = fillCarriedAndGaps(spikePrimary, [...bridge, ...spikeHome]);
+for (const row of outliers) {
+  const got = spiked.bars.find((b) => b.date === row.date);
+  check(`${row.date} ${row.primary} wird Referenz ${row.reference}`, got != null && got.close === row.reference, String(got?.close));
+}
+check("Abweichungen sind gezählt", spiked.outliers === outliers.length);
+const nearPrimary = bar("2025-08-01", quiet[0].close * 1.002, 50);
+const nearFill = fillCarriedAndGaps([nearPrimary], quiet);
+check("Druck innerhalb der Referenz-Tagesrendite bleibt", nearFill.bars[0]?.close === nearPrimary.close && nearFill.outliers === 0);
+
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
-const noLondon = await homeExchangeChartHistory({ symbol: "SHEL.L", companyName: "Shell", bars: flats });
+const noLondon = await homeExchangeChartHistory({ symbol: "VOD.L", companyName: "Vodafone", bars: flats });
 const noEtf = await homeExchangeChartHistory({ symbol: "SPY", companyName: "Example", bars: flats, isEtf: true });
 const noDense = await homeExchangeChartHistory({ symbol: "AAPL", companyName: "Apple", bars: daily });
 check("keine zweite .L-Quelle", noLondon === null);

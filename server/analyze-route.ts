@@ -713,9 +713,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
               });
               if (home) {
                 const pts = home.bars.slice(-TA_OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
-                const px = Number(served.currentPrice) || pts[pts.length - 1]?.close || 0;
+                const px = pts[pts.length - 1]?.close || Number(served.currentPrice) || 0;
                 served = {
                   ...served,
+                  currentPrice: px,
                   ohlcvData: pts,
                   historicalPrices: pts.map((pt) => ({ date: pt.date, close: pt.close })),
                   technicalIndicators: buildTechnicalIndicators(pts, px),
@@ -982,14 +983,18 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             historyDataSource = home.priceSource === "fmp" ? "fmp-home" : "yahoo-home";
             historySourceNote = home.note;
             historyTruncated = home.truncated;
-            console.log(`[HISTORY-HOME] ${upperTicker}: ${ohlcvPoints.length} pts, ${home.note}, kept=${home.kept}, replaced=${home.replaced}, inserted=${home.inserted}, seam=${home.maxAdjacentRatio.toFixed(3)}`);
+            console.log(`[HISTORY-HOME] ${upperTicker}: ${ohlcvPoints.length} pts, ${home.note}, kept=${home.kept}, replaced=${home.replaced}, outliers=${home.outliers}, inserted=${home.inserted}, seam=${home.maxAdjacentRatio.toFixed(3)}`);
           }
         } catch (err) {
           console.warn(`[HISTORY-HOME] ${upperTicker}: ${(err as Error)?.message ?? err}`);
         }
       }
 
-      const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, price);
+      const seriesClose = ohlcvPoints[ohlcvPoints.length - 1]?.close;
+      const seriesPrice = (historyDataSource === "fmp-home" || historyDataSource === "yahoo-home") && seriesClose > 0
+        ? seriesClose
+        : price;
+      const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, seriesPrice);
 
       console.log(`[ANALYZE] Technical: ${ohlcvPoints.length} OHLCV pts, ${technicalIndicators.signals.length} signals, buySignal=${technicalIndicators.currentStatus.buySignal}`);
 
@@ -1976,7 +1981,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           // Kurshistorie; eine saubere Füllung darf den Score ändern.
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
-          price,
+          price: seriesPrice,
           asOfDate: new Date().toISOString().slice(0, 10),
         });
       } catch (scErr: any) {
@@ -2073,7 +2078,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         isEtf: profile?.isEtf === true,
         isFund: profile?.isFund === true,
         description,
-        currentPrice: price,
+        currentPrice: seriesPrice,
         priceTimestamp: new Date().toISOString(),
         currency: reportedCurrency || "USD",
         // Tester #252-Prod (VOW3.DE): Yahoo ohne quoteSummary liefert keine Market Cap → null (UI n/a), nicht 0.
@@ -2510,7 +2515,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           moatRating,
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
-          price,
+          price: seriesPrice,
           fcfTTM: fcfAvailable ? fcfTTM : null,
           sector: effectiveSector,
           industry: effectiveIndustry,
