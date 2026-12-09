@@ -175,6 +175,54 @@ export interface GrowthChartPoint {
   yoyPct: number | null;
 }
 
+/**
+ * Zusätzliche Index-Datei neben der Schätzung.
+ * role "referenz": der letzte Indexmonat ist älter als die Schätzung oder älter als ein Jahr.
+ * Daraus wird kein Growth Gap gebildet.
+ */
+export type IndexReference =
+  | {
+      available: true;
+      asOf: string;
+      yoyPct: number;
+      role: "aktuell" | "referenz";
+      source: string;
+      formula: string;
+      note: string;
+    }
+  | NaReading;
+
+export function indexReferenceReading(
+  last: GrowthPrint | null,
+  formatOk: boolean,
+  estimateAsOf: string | null,
+  today: string,
+  source: string,
+  formula: string,
+): IndexReference {
+  if (!formatOk || !last || !/^\d{4}-\d{2}-\d{2}$/.test(last.date) || !Number.isFinite(last.yoyPct)) {
+    return { available: false, reason: "n/a — Shiller-Datei: Formatbruch (Dezember-EPS nicht als zusammenhängende Reihe lesbar)" };
+  }
+  const asOf = last.date.slice(0, 7);
+  const olderThanEstimate = !!estimateAsOf && /^\d{4}-\d{2}/.test(estimateAsOf) && asOf < estimateAsOf.slice(0, 7);
+  const olderThanYear = asOf < monthShift(today, -12);
+  const role = olderThanEstimate || olderThanYear ? "referenz" : "aktuell";
+  const note = role === "referenz"
+    ? "Referenz mit Datum, nicht der aktuelle Wert. Growth Gap wird daraus nicht gebildet."
+    : "Zusätzliche Index-Referenz neben der Schätzung. g_t und Growth Gap bleiben die Holdings-Schätzung.";
+  return { available: true, asOf, yoyPct: last.yoyPct, role, source, formula, note };
+}
+
+function monthShift(iso: string, months: number): string {
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
+  if (!year || !month) return iso.slice(0, 7);
+  const abs = year * 12 + (month - 1) + months;
+  const nextYear = Math.floor(abs / 12);
+  const nextMonth = (abs % 12 + 12) % 12;
+  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth + 1).padStart(2, "0")}`;
+}
+
 export interface RecessionGrowthBody {
   index: GrowthIndex | null;
   label: string;
@@ -182,6 +230,10 @@ export interface RecessionGrowthBody {
   priceSource: string | null;
   priceError: string | null;
   realizedSource: string;
+  /** Kurzlablel der Holdings-Schätzung. null, wenn g_t nicht aus Top-Holdings kommt. */
+  estimateLabel: string | null;
+  /** S&P-500-Indexdatei neben der Schätzung. null, wenn der Index keine solche Datei hat. */
+  indexReference: IndexReference | null;
   realizedError: string | null;
   realizedFrequency: GrowthFrequency | null;
   realized: GrowthPrint[];
@@ -746,7 +798,7 @@ export function weightedHoldingsForward(rows: HoldingGrowthRow[]): WeightedForwa
 }
 
 export type WeightedRealized =
-  | { available: true; prints: GrowthPrint[]; used: string[]; formula: string; note: string }
+  | { available: true; prints: GrowthPrint[]; used: string[]; formula: string; label: string; note: string }
   | { available: false; reason: string };
 
 /** Anteil des Fonds, den die genannten Gewichte decken. null ohne positives Gewicht. */
@@ -785,6 +837,7 @@ export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf 
   }
   const prints: GrowthPrint[] = [];
   const used = new Set<string>();
+  const yearFractions: number[] = [];
   for (const year of Array.from(byYear.keys()).sort()) {
     const bucket = byYear.get(year) ?? [];
     if (!bucket.length) continue;
@@ -794,24 +847,44 @@ export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf 
     const date = bucket.reduce((d, r) => (r.date > d ? r.date : d), bucket[0].date);
     for (const row of bucket) used.add(row.symbol);
     prints.push({ date, yoyPct });
+    const fraction = holdingsFundFraction(bucket);
+    if (fraction != null) yearFractions.push(fraction);
   }
   if (!prints.length) {
     return { available: false, reason: "n/a — kein Holding mit Jahres-EPS-YoY" };
   }
   const lastYear = prints[prints.length - 1].date.slice(0, 4);
   const lastBucket = byYear.get(lastYear) ?? [];
-  const fraction = holdingsFundFraction(lastBucket);
+  const fraction = yearFractions.length ? yearFractions[yearFractions.length - 1] : holdingsFundFraction(lastBucket);
   const coverageLabel = fraction != null && fraction <= 1.05
     ? `Abdeckung ${deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1)} %`
     : "Abdeckung der gelisteten Gewichte";
-  const note = `${coverageLabel} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
+  const label = `Schätzung · Top-Holdings · ${coverageLabel} · ${lastBucket.length} Namen${lowCoverageMark(yearFractions)}`;
+  const note = `${label} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
   return {
     available: true,
     prints,
     used: Array.from(used),
     formula: REALIZED_FORMULA_HOLDINGS,
+    label,
     note,
   };
+}
+
+/**
+ * Die letzte Jahresabdeckung gegen die eigene Reihe. Dieselbe nearZeroSigma wie der EPS-z,
+ * keine feste Prozent-Schwelle. Stabil niedrige Abdeckung bleibt im Label stehen und wird nicht zusätzlich markiert.
+ */
+function lowCoverageMark(fractions: number[]): string {
+  if (fractions.length < 3) return "";
+  const latest = fractions[fractions.length - 1];
+  const mid = median(fractions);
+  const mean = fractions.reduce((s, v) => s + v, 0) / fractions.length;
+  const std = sampleStd(fractions, mean);
+  if (!(std > GROWTH_GAP_PARAMS.minStd)) return "";
+  const z = (latest - mid) / std;
+  if (z > -GROWTH_GAP_PARAMS.nearZeroSigma) return "";
+  return " · auffällig niedrig gegenüber der eigenen Historie";
 }
 
 export function sigmaBand(absZ: number): SigmaBand {
@@ -884,6 +957,8 @@ export interface GrowthBuildInput {
   priceError: string | null;
   realized: GrowthPrint[];
   realizedSource: string;
+  estimateLabel?: string | null;
+  indexReference?: IndexReference | null;
   realizedError: string | null;
   realizedFrequency: GrowthFrequency | null;
   forward: ForwardReading;
@@ -920,6 +995,8 @@ export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
     priceSource: input.priceSource,
     priceError: input.priceError,
     realizedSource: input.realizedSource,
+    estimateLabel: input.estimateLabel ?? null,
+    indexReference: input.indexReference ?? null,
     realizedError: input.realizedError,
     realizedFrequency: input.realizedFrequency,
     realized: input.realized,
@@ -946,6 +1023,8 @@ export function emptyGrowthBody(reason: string): RecessionGrowthBody {
     priceSource: null,
     priceError: reason,
     realizedSource: "",
+    estimateLabel: null,
+    indexReference: null,
     realizedError: reason,
     realizedFrequency: null,
     realized: [],

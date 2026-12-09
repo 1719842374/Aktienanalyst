@@ -22,6 +22,7 @@ import {
   growthChartPoints,
   growthFazit,
   holdingsFromYahooHtml,
+  indexReferenceReading,
   multplGrowthPrints,
   nextConsensusEps,
   realizedStats,
@@ -480,9 +481,11 @@ await ok("Abdeckung ist Label, ein einzelner Name bleibt, ein fehlender Druck wi
   assert.equal(thin.available, true);
   if (thin.available) {
     assert.equal(thin.prints[0].yoyPct, 10);
+    assert.match(thin.label, /^Schätzung · Top-Holdings · Abdeckung 20,0 % · 1 Namen$/);
     assert.match(thin.note, /Abdeckung 20,0 %/);
     assert.match(thin.note, /2026-12-09/);
     assert.match(thin.note, /umbasiert/);
+    assert.equal(thin.label.includes("auffällig"), false);
   }
   const none = weightedHoldingsRealized([
     { symbol: "AAA", weight: 20, prints: [] },
@@ -563,14 +566,143 @@ await ok("Holdings unter der Mehrheit liefern YoY mit Abdeckung, g* bleibt aus",
   assert.equal(body.stats.available, true);
   if (body.stats.available) assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
   assert.match(body.realizedSource, /Abdeckung/);
+  assert.match(body.estimateLabel ?? "", /^Schätzung · Top-Holdings · Abdeckung .+ · \d+ Namen$/);
   assert.match(body.realizedSource, /2026-12-09/);
   assert.match(body.realizedSource, /umbasiert/);
+  assert.equal(body.indexReference, null);
   assert.match(body.consensusTrace, /statt ASML\.AS/);
   assert.equal(body.forward.available, true);
   assert.equal(body.growthGap.available, true);
   assert.equal(body.gStar.available, false);
   if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
   assert.equal(body.impliedGap.available, false);
+});
+
+function yoyYears(from: number, to: number, yoyPct: number): { date: string; yoyPct: number }[] {
+  const out: { date: string; yoyPct: number }[] = [];
+  for (let year = from; year <= to; year++) out.push({ date: `${year}-12-31`, yoyPct });
+  return out;
+}
+
+await ok("stabil niedrige Abdeckung bleibt sichtbar, ein Einbruch gegen die eigene Historie wird markiert", () => {
+  const steady = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: yoyYears(2014, 2024, 8) },
+  ], "2026-12-09");
+  assert.equal(steady.available, true);
+  if (steady.available) assert.equal(steady.label.includes("auffällig"), false);
+  const dropped = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 50, prints: yoyYears(2014, 2024, 10) },
+    { symbol: "BBB", weight: 40, prints: yoyYears(2014, 2023, 12) },
+  ], "2026-12-09");
+  assert.equal(dropped.available, true);
+  if (dropped.available) {
+    assert.match(dropped.label, /auffällig niedrig gegenüber der eigenen Historie/);
+    assert.match(dropped.prints[dropped.prints.length - 1].yoyPct.toString(), /10/);
+  }
+});
+
+await ok("Shiller-Strom liest Dezember-EPS, ein Bruch bleibt leer", async () => {
+  const { decemberEarningsFromStream, decemberEarningsFromXls, shillerMonth } = await import("../server/shiller-ie");
+  assert.deepEqual(shillerMonth(2022.12), { year: 2022, month: 12 });
+  assert.equal(shillerMonth(2022.9583), null);
+  const rk = (row: number, col: number, value: number) => {
+    const body = Buffer.alloc(10);
+    body.writeUInt16LE(row, 0);
+    body.writeUInt16LE(col, 2);
+    body.writeUInt32LE((Math.round(value * 100) << 2) | 0b11, 6);
+    const head = Buffer.alloc(4);
+    head.writeUInt16LE(0x027E, 0);
+    head.writeUInt16LE(body.length, 2);
+    return Buffer.concat([head, body]);
+  };
+  const mulrk = (row: number, col: number, value: number) => {
+    const body = Buffer.alloc(12);
+    body.writeUInt16LE(row, 0);
+    body.writeUInt16LE(col, 2);
+    body.writeUInt32LE((Math.round(value * 100) << 2) | 0b11, 6);
+    body.writeUInt16LE(col, 10);
+    const head = Buffer.alloc(4);
+    head.writeUInt16LE(0x00BD, 0);
+    head.writeUInt16LE(body.length, 2);
+    return Buffer.concat([head, body]);
+  };
+  const stream = Buffer.concat([
+    rk(1, 0, 2021.12), mulrk(1, 3, 197.87),
+    rk(2, 0, 2022.12), mulrk(2, 3, 172.75),
+  ]);
+  const rows = decemberEarningsFromStream(stream);
+  assert.deepEqual(rows.map(r => r.year), [2021, 2022]);
+  assert.ok(Math.abs(rows[1].eps - 172.75) < 1e-6);
+  assert.equal(decemberEarningsFromXls(Buffer.from("kein ole")).length, 0);
+});
+
+await ok("veralteter Indexwert bleibt Referenz und bildet den Growth Gap nicht", () => {
+  const realized = yoyYears(2015, 2025, 37.3).map((row, i) => ({ ...row, yoyPct: 20 + (i % 5) }));
+  const reference = indexReferenceReading(
+    { date: "2022-12-31", yoyPct: -12.7 },
+    true,
+    "2026-09-26",
+    "2026-12-09",
+    "Shiller ie_data.xls Spalte E",
+    "g_t = E_Dez,t / E_Dez,t−1 − 1",
+  );
+  assert.equal(reference.available, true);
+  if (reference.available) {
+    assert.equal(reference.role, "referenz");
+    assert.equal(reference.asOf, "2022-12");
+    assert.match(reference.note, /nicht der aktuelle Wert/);
+    assert.match(reference.note, /Growth Gap wird daraus nicht gebildet/);
+  }
+  const fresh = indexReferenceReading(
+    { date: "2026-12-31", yoyPct: 4 },
+    true,
+    "2026-09-26",
+    "2026-12-09",
+    "Shiller",
+    "g",
+  );
+  assert.equal(fresh.available && fresh.role, "aktuell");
+  const broken = indexReferenceReading(null, false, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(broken.available, false);
+  const body = buildGrowthBody({
+    index: "SPY",
+    price: [{ date: "2026-09-26", close: 500 }],
+    priceSource: "yahoo",
+    priceError: null,
+    realized,
+    realizedSource: "Schätzung · Top-Holdings",
+    estimateLabel: "Schätzung · Top-Holdings · Abdeckung 19,7 % · 3 Namen",
+    indexReference: reference,
+    realizedError: null,
+    realizedFrequency: "annual",
+    forward: { available: true, gFwdPct: 15.8, epsConsensus: 11, epsTtm: 10, asOf: "2026-12-09", source: "FMP", formula: "g_fwd = EPS_consensus / EPS_TTM − 1" },
+    vixPoints: [],
+    vixSource: "FRED VIXCLS",
+    vixError: null,
+  });
+  assert.equal(body.stats.available, true);
+  assert.equal(body.growthGap.available, true);
+  if (body.stats.available && body.growthGap.available) {
+    assert.ok(Math.abs(body.growthGap.gapPp - (15.8 - body.stats.realizedPct)) < 1e-9);
+    assert.ok(Math.abs(body.stats.realizedPct - (-12.7)) > 1);
+  }
+  assert.equal(body.indexReference, reference);
+});
+
+await ok("aktuelle Shiller-Datei wird gelesen, ein Formatbruch bliebe n/a", async () => {
+  const { decemberEarningsFromXls, shillerDecemberYoy, shillerSeriesValid } = await import("../server/shiller-ie");
+  const resp = await fetch("http://www.econ.yale.edu/~shiller/data/ie_data.xls", { signal: AbortSignal.timeout(20000) });
+  assert.equal(resp.status, 200);
+  const rows = decemberEarningsFromXls(Buffer.from(await resp.arrayBuffer()));
+  assert.equal(shillerSeriesValid(rows), true, "Formatbruch");
+  const yoy = shillerDecemberYoy(rows);
+  const last = yoy[yoy.length - 1];
+  const ref = indexReferenceReading(last, true, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(ref.available, true);
+  if (ref.available) {
+    assert.match(ref.asOf, /^\d{4}-\d{2}$/);
+    console.log(`  Shiller Stand ${ref.asOf} YoY ${ref.yoyPct.toFixed(1)} Rolle ${ref.role}`);
+  }
 });
 
 await ok("Pins und Score-Pfade bleiben", () => {

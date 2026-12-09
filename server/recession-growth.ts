@@ -1,7 +1,8 @@
 /**
- * Lädt Kurs, FMP-YoY, optional Multpl-Fallback, Forward und VIX für die Growth-Karte.
- * FMP-Abschluss des ETF zuerst. Top-Holdings nur ab Mehrheit des Fondsgewichts, sonst n/a.
- * Multpl nur für SPY, wenn FMP keine ausreichende Reihe liefert.
+ * Lädt Kurs, FMP-YoY, Holdings-Schätzung, optional Shiller-Referenz, Forward und VIX.
+ * FMP-Abschluss des ETF zuerst. Reicht der nicht, ist die umbasierte Top-Holdings-Schätzung g_t.
+ * Shiller (S&P 500) bleibt daneben und bildet den Growth Gap nicht.
+ * Multpl nur für SPY, wenn weder der ETF noch die Holdings eine Reihe liefern.
  * Nur Anzeige. Fehlende Quelle → n/a mit Grund, kein Ersatzwert.
  */
 import { isFmpAvailable, fmpIncomeStatement, fmpObserved } from "./fmp";
@@ -11,6 +12,14 @@ import { fetchFredVolSeries } from "./recession-markets";
 import { loadEtfBars } from "./recession-ta-route";
 import { fetchYahooQuoteSummaryResult, type YahooCallDiag } from "./yahoo-fetcher";
 import { ttmEpsFromRatiosTtmRow, epsPrintFromRow } from "../shared/recession-market-charts";
+import {
+  SHILLER_EPS_FORMULA,
+  SHILLER_EPS_SOURCE,
+  SHILLER_IE_URL,
+  decemberEarningsFromXls,
+  shillerDecemberYoy,
+  shillerSeriesValid,
+} from "./shiller-ie";
 import {
   FMP_LEGACY_NOTE,
   FORWARD_FORMULA_YAHOO_GROWTH,
@@ -25,6 +34,7 @@ import {
   epsPairFromYahooHtml,
   forwardFromYahooQuoteSummary,
   holdingsFromYahooHtml,
+  indexReferenceReading,
   multplGrowthPrints,
   nextConsensusEps,
   weightsFromHoldingsPayload,
@@ -39,6 +49,7 @@ import {
   type GrowthPrint,
   type HoldingGrowthRow,
   type HoldingRealizedRow,
+  type IndexReference,
   type RecessionGrowthBody,
 } from "../shared/recession-growth";
 
@@ -59,6 +70,8 @@ export interface GrowthDeps {
   loadYahooSummary: (symbol: string, modules: readonly string[], sink?: YahooCallDiag[]) => Promise<unknown | null>;
   loadYahooHtml: (symbol: string) => Promise<{ status: number | null; html: string | null; error: string | null }>;
   loadVix: (cosd: string) => Promise<{ date: string; value: number }[]>;
+  /** Nur gesetzt, wenn die S&P-Datei geladen werden soll. Tests ohne dieses Feld bleiben offline. */
+  fetchShiller?: () => Promise<Buffer>;
   fmpAvailable: boolean;
   today: string;
 }
@@ -107,6 +120,12 @@ async function defaultFetchMultpl(): Promise<string | null> {
   }
 }
 
+async function defaultFetchShiller(): Promise<Buffer> {
+  const resp = await fetch(SHILLER_IE_URL, { signal: AbortSignal.timeout(20000) });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return Buffer.from(await resp.arrayBuffer());
+}
+
 let yahooHtmlEnabled = true;
 
 /** Der Stub-HTTP-Lauf bleibt offline. Die Preview lässt den Loader an. */
@@ -126,6 +145,7 @@ export function defaultGrowthDeps(today = new Date().toISOString().slice(0, 10))
       return fetchYahooQuoteHtml(symbol);
     },
     loadVix: cosd => fetchFredVolSeries("VIXCLS", cosd),
+    fetchShiller: defaultFetchShiller,
     fmpAvailable: isFmpAvailable(),
     today,
   };
@@ -142,6 +162,7 @@ interface RealizedLoad {
   error: string | null;
   frequency: GrowthFrequency | null;
   trace: string;
+  estimateLabel: string | null;
 }
 
 const NOT_CONFIGURED = "n/a — keine Multpl-Reihe für diesen Index und FMP nicht konfiguriert";
@@ -168,7 +189,7 @@ async function fmpRealized(
   deps: GrowthDeps,
 ): Promise<RealizedLoad> {
   if (!deps.fmpAvailable) {
-    return { prints: [], source: "FMP", error: NOT_CONFIGURED, frequency: null, trace: "" };
+    return { prints: [], source: "FMP", error: NOT_CONFIGURED, frequency: null, trace: "", estimateLabel: null };
   }
   const notes: string[] = [];
   let best: GrowthPrint[] = [];
@@ -193,9 +214,10 @@ async function fmpRealized(
       error: null,
       frequency: "annual",
       trace: notes.join("; "),
+      estimateLabel: null,
     };
   }
-  return { prints: [], source: "FMP", error: `n/a — ${notes.join("; ")}`, frequency: null, trace: notes.join("; ") };
+  return { prints: [], source: "FMP", error: `n/a — ${notes.join("; ")}`, frequency: null, trace: notes.join("; "), estimateLabel: null };
 }
 
 async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]): Promise<GrowthPrint[]> {
@@ -231,7 +253,7 @@ async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]):
 
 async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<RealizedLoad> {
   if (!deps.fmpAvailable) {
-    return { prints: [], source: "FMP Holdings", error: NOT_CONFIGURED, frequency: null, trace: "" };
+    return { prints: [], source: "FMP Holdings", error: NOT_CONFIGURED, frequency: null, trace: "", estimateLabel: null };
   }
   const book = await weightsFor(index, deps);
   const trace = book.notes.join("; ");
@@ -242,6 +264,7 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
       error: `n/a — keine Holdings-Gewichte. ${trace}`.trim(),
       frequency: null,
       trace,
+      estimateLabel: null,
     };
   }
   const incomeNotes: string[] = [];
@@ -254,7 +277,7 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
   const weighted = weightedHoldingsRealized(rows, deps.today);
   const incomeTrace = incomeNotes.join("; ");
   if (!weighted.available) {
-    return { prints: [], source: "FMP Holdings", error: `${weighted.reason}. ${incomeTrace}`.trim(), frequency: null, trace: incomeTrace };
+    return { prints: [], source: "FMP Holdings", error: `${weighted.reason}. ${incomeTrace}`.trim(), frequency: null, trace: incomeTrace, estimateLabel: null };
   }
   return {
     prints: weighted.prints,
@@ -262,6 +285,7 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
     error: null,
     frequency: "annual",
     trace: [trace, incomeTrace].filter(part => part.length > 0).join(" || "),
+    estimateLabel: weighted.label,
   };
 }
 
@@ -276,9 +300,10 @@ async function multplRealized(deps: GrowthDeps, prior: string): Promise<Realized
         error: null,
         frequency: "quarterly",
         trace: prior,
+        estimateLabel: null,
       };
     }
-    return { prints: [], source: MULTPL_GROWTH_SOURCE, error: "Multpl S&P-500-Gewinnwachstum leer", frequency: null, trace: prior };
+    return { prints: [], source: MULTPL_GROWTH_SOURCE, error: "Multpl S&P-500-Gewinnwachstum leer", frequency: null, trace: prior, estimateLabel: null };
   } catch (err) {
     return {
       prints: [],
@@ -286,6 +311,7 @@ async function multplRealized(deps: GrowthDeps, prior: string): Promise<Realized
       error: `Multpl nicht erreichbar (${clip(err)})`,
       frequency: null,
       trace: prior,
+      estimateLabel: null,
     };
   }
 }
@@ -302,6 +328,7 @@ function preferRealized(candidates: RealizedLoad[]): RealizedLoad {
     error: reasons.length ? reasons.join(" ") : "n/a — kein Gewinnwachstums-Druck",
     frequency: null,
     trace: candidates.map(item => item.trace).filter(Boolean).join(" || "),
+    estimateLabel: null,
   };
 }
 
@@ -620,6 +647,33 @@ function shortForwardReason(notes: string[]): string {
   return `n/a — Forward-Konsens: ${body}`;
 }
 
+function latestPrintDate(prints: GrowthPrint[]): string | null {
+  let latest: string | null = null;
+  for (const print of prints) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(print.date)) continue;
+    if (!latest || print.date > latest) latest = print.date;
+  }
+  return latest;
+}
+
+async function loadIndexReference(index: GrowthIndex, deps: GrowthDeps, estimateAsOf: string | null): Promise<IndexReference | null> {
+  if (index !== "SPY" || !deps.fetchShiller) return null;
+  try {
+    const rows = decemberEarningsFromXls(await deps.fetchShiller());
+    const yoy = shillerSeriesValid(rows) ? shillerDecemberYoy(rows) : [];
+    return indexReferenceReading(
+      yoy.length ? yoy[yoy.length - 1] : null,
+      shillerSeriesValid(rows),
+      estimateAsOf,
+      deps.today,
+      SHILLER_EPS_SOURCE,
+      SHILLER_EPS_FORMULA,
+    );
+  } catch (err) {
+    return { available: false, reason: `n/a — Shiller-Datei: ${clip(err)}` };
+  }
+}
+
 export async function loadRecessionGrowth(index: GrowthIndex, deps: GrowthDeps = defaultGrowthDeps()): Promise<RecessionGrowthBody> {
   const book = GROWTH_BOOKS[index];
   const shared: GrowthDeps = { ...deps, probeFmp: memoProbe(deps.probeFmp) };
@@ -651,6 +705,8 @@ export async function loadRecessionGrowth(index: GrowthIndex, deps: GrowthDeps =
     vixPoints: vix.points,
     vixSource: "FRED VIXCLS",
     vixError: vix.error,
+    estimateLabel: realized.estimateLabel,
+    indexReference: await loadIndexReference(index, deps, latestPrintDate(realized.prints)),
   };
   return buildGrowthBody(input);
 }
