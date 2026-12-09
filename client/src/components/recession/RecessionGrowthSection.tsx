@@ -297,7 +297,10 @@ export function RecessionGrowthSection({ number }: { number: number }) {
         )}
 
         {gaps?.consensusTrace && (
-          <p className="break-words text-[10px] text-muted-foreground" data-testid="recession-growth-trace">{gaps.consensusTrace}</p>
+          <details className="text-[10px] text-muted-foreground" data-testid="recession-growth-trace-toggle">
+            <summary className="cursor-pointer select-none hover:text-foreground transition-colors">Quellen-Log</summary>
+            <p className="mt-1 break-words" data-testid="recession-growth-trace">{gaps.consensusTrace}</p>
+          </details>
         )}
 
         <p className="text-[10px] text-muted-foreground" data-testid="recession-growth-sources">

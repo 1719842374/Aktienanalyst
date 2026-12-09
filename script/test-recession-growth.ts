@@ -733,6 +733,51 @@ await ok("Shiller-Datei bleibt einen Tag im Arbeitsspeicher, ein Fehlschlag nich
   resetShillerFileCache();
 });
 
+await ok("CN-A-Aktie nur über dieselbe Firma aus FMP search-symbol", async () => {
+  const { cnSecondListings, loadRecessionGrowth, resetCnGateNote } = await import("../server/recession-growth");
+  const search = [
+    { symbol: "601318.SS", name: "Ping An Insurance Group", exchangeShortName: "SHH" },
+    { symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" },
+    { symbol: "PNGAY", name: "Other Bank", exchangeShortName: "OTC" },
+  ];
+  assert.deepEqual(cnSecondListings("601318.SS", search).map(row => row.symbol), ["2318.HK"]);
+  assert.deepEqual(cnSecondListings("601318.SS", [{ symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" }]), []);
+  resetCnGateNote();
+  const body = await loadRecessionGrowth("ASHR", {
+    loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 30 }], source: "yahoo" as const, error: null }),
+    fetchMultpl: async () => { throw new Error("fetch failed"); },
+    probeFmp: async (path, params) => {
+      if (path === "/income-statement" && params.symbol === "601318.SS") return { status: 402, json: null, detail: "Premium Query Parameter: Special Endpoint" };
+      if (path === "/income-statement" && params.symbol === "601318") return { status: 200, json: [], detail: "" };
+      if (path === "/income-statement" && params.symbol === "2318.HK") return { status: 200, json: annualIncome(4), detail: "" };
+      if (path === "/search-symbol" && params.query === "601318") return { status: 200, json: search, detail: "" };
+      if (path === "/etf/holdings") return { status: 402, json: null, detail: "Restricted Endpoint" };
+      if (params.symbol === "601318.SS") return { status: 402, json: null, detail: "Premium Query Parameter: Special Endpoint" };
+      return { status: 404, json: null, detail: "leer" };
+    },
+    loadIncome: async () => [],
+    loadYahooSummary: async (_symbol: string, modules: readonly string[]) => {
+      if (modules.includes("topHoldings")) {
+        return { topHoldings: { holdings: [{ symbol: "601318.SS", holdingPercent: { raw: 9.4 } }] } };
+      }
+      return null;
+    },
+    loadYahooHtml: async () => ({ status: null, html: null, error: "im Test aus" }),
+    loadVix: async () => [],
+    fmpAvailable: true,
+    today: "2026-12-09",
+  });
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  assert.match(body.realizedSource, /2318\.HK/);
+  assert.match(body.realizedSource, /Ping An Insurance Group/);
+  assert.match(body.realizedSource, /nicht erfüllt/);
+  assert.match(body.consensusTrace, /financial-growth/);
+  assert.match(body.consensusTrace, /key-metrics/);
+  assert.match(body.consensusTrace, /HTTP 402/);
+  assert.equal(body.gStar.available, false);
+});
+
 await ok("Pins und Score-Pfade bleiben", () => {
   const head = JSON.parse(readFileSync("script/fixtures/prod-analyze-dcf-2026-10-25.json", "utf8")).expectOldHead;
   const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
@@ -750,6 +795,8 @@ await ok("Pins und Score-Pfade bleiben", () => {
   assert.match(readFileSync("client/src/pages/RecessionDashboard.tsx", "utf8"), /RecessionGrowthSection/);
   assert.match(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8"), /\/api\/recession\/earnings-growth/);
   assert.match(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8"), /\/api\/recession\/growth-gap/);
+  const card = readFileSync("client/src/components/recession/RecessionGrowthSection.tsx", "utf8");
+  assert.match(card, /<details[\s\S]*Quellen-Log[\s\S]*recession-growth-trace/);
   assert.equal(/queryFn\s*:/.test(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8")), false);
 });
 

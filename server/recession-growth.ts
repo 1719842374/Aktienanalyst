@@ -242,6 +242,147 @@ async function fmpRealized(
   return { prints: [], source: "FMP", error: `n/a — ${notes.join("; ")}`, frequency: null, trace: notes.join("; "), estimateLabel: null };
 }
 
+const CN_A_SHARE = /^(\d+)\.(SS|SZ)$/i;
+let cnGateNoted = false;
+
+export function resetCnGateNote(): void {
+  cnGateNoted = false;
+}
+
+function firmKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/\b(ltd|limited|inc|incorporated|corp|corporation|co|company|group|holdings|holding|plc|sa|ag|nv|se)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface CnSearchRow { symbol: string; name: string; exchange: string }
+
+function cnSearchRows(json: unknown): CnSearchRow[] {
+  if (!Array.isArray(json)) return [];
+  const out: CnSearchRow[] = [];
+  for (const row of json) {
+    if (!row || typeof row !== "object") continue;
+    const rec = row as Record<string, unknown>;
+    const symbol = typeof rec.symbol === "string" ? rec.symbol.trim().toUpperCase() : "";
+    const name = typeof rec.name === "string" && rec.name.trim()
+      ? rec.name.trim()
+      : typeof rec.companyName === "string" ? rec.companyName.trim() : "";
+    const exchange = typeof rec.exchangeShortName === "string" && rec.exchangeShortName.trim()
+      ? rec.exchangeShortName.trim()
+      : typeof rec.exchange === "string" ? rec.exchange.trim()
+        : typeof rec.stockExchange === "string" ? rec.stockExchange.trim() : "";
+    if (symbol) out.push({ symbol, name, exchange });
+  }
+  return out;
+}
+
+function isFmpSecondListing(row: CnSearchRow): boolean {
+  const sym = row.symbol.toUpperCase();
+  const ex = row.exchange.toUpperCase();
+  if (sym.endsWith(".SS") || sym.endsWith(".SZ")) return false;
+  if (sym.endsWith(".HK") || ex.includes("HK") || ex.includes("HONG")) return true;
+  if (/(NYSE|NASDAQ|AMEX|OTC|PNK)/.test(ex)) return true;
+  return !sym.includes(".") && /^[A-Z]{1,5}$/.test(sym);
+}
+
+/** Zweitnotierung nur, wenn FMP search-symbol denselben Firmennamen für das Ausgangssymbol liefert. */
+export function cnSecondListings(origin: string, json: unknown): { symbol: string; note: string }[] {
+  const rows = cnSearchRows(json);
+  const own = rows.find(row => row.symbol === origin.toUpperCase());
+  const key = own ? firmKey(own.name) : "";
+  if (!own || key.length < 6) return [];
+  const hk: { symbol: string; note: string }[] = [];
+  const us: { symbol: string; note: string }[] = [];
+  for (const row of rows) {
+    if (row.symbol === own.symbol || firmKey(row.name) !== key || !isFmpSecondListing(row)) continue;
+    const note = `FMP search-symbol, Name „${row.name}“, Börse ${row.exchange || "n/a"}`;
+    const bucket = row.symbol.endsWith(".HK") || row.exchange.toUpperCase().includes("HK") || row.exchange.toUpperCase().includes("HONG") ? hk : us;
+    if (!bucket.some(item => item.symbol === row.symbol)) bucket.push({ symbol: row.symbol, note });
+  }
+  return [...hk, ...us];
+}
+
+async function noteCnGate(symbol: string, code: string, deps: GrowthDeps, notes: string[]): Promise<unknown> {
+  const calls: { path: string; params: Record<string, string> }[] = [
+    { path: "/income-statement", params: { symbol, period: "quarter", limit: "8" } },
+    { path: "/financial-growth", params: { symbol, period: "annual", limit: "5" } },
+    { path: "/key-metrics", params: { symbol, period: "annual", limit: "5" } },
+    { path: "/ratios", params: { symbol, period: "annual", limit: "5" } },
+    { path: "/earnings", params: { symbol, limit: "5" } },
+    { path: "/profile", params: { symbol } },
+    { path: "/search-symbol", params: { query: code, limit: "10" } },
+  ];
+  let searchJson: unknown = null;
+  for (const call of calls) {
+    let res: FmpProbeResult;
+    try {
+      res = await deps.probeFmp(call.path, call.params);
+    } catch (err) {
+      notes.push(`${callLabel(call.path, call.params)} fehlgeschlagen (${clip(err)})`);
+      continue;
+    }
+    const rows = Array.isArray(res.json) ? res.json.length : 0;
+    const tail = res.status === 200 ? `, ${rows} Zeilen` : `: ${clip(res.detail || "leer")}`;
+    notes.push(`${callLabel(call.path, call.params)} HTTP ${res.status || "n/a"}${tail}`);
+    if (call.path === "/search-symbol" && res.status === 200) searchJson = res.json;
+  }
+  return searchJson;
+}
+
+async function yoyFromCnSecondListing(symbol: string, deps: GrowthDeps, notes: string[]): Promise<GrowthPrint[]> {
+  const match = CN_A_SHARE.exec(symbol);
+  if (!match) return [];
+  const code = match[1];
+  let searchJson: unknown = null;
+  if (!cnGateNoted) {
+    cnGateNoted = true;
+    searchJson = await noteCnGate(symbol, code, deps, notes);
+  }
+  if (searchJson == null) {
+    const params = { query: code, limit: "10" };
+    const label = callLabel("/search-symbol", params);
+    let res: FmpProbeResult;
+    try {
+      res = await deps.probeFmp("/search-symbol", params);
+    } catch (err) {
+      notes.push(`${label} fehlgeschlagen (${clip(err)})`);
+      return [];
+    }
+    const rows = Array.isArray(res.json) ? res.json.length : 0;
+    notes.push(res.status === 200 ? `${label} HTTP 200, ${rows} Zeilen` : `${label} HTTP ${res.status || "n/a"}: ${clip(res.detail || "leer")}`);
+    if (res.status !== 200) return [];
+    searchJson = res.json;
+  }
+  const listings = cnSecondListings(symbol, searchJson);
+  if (!listings.length) {
+    notes.push(`${symbol}: FMP search-symbol nennt keine Zweitnotierung mit demselben Firmennamen`);
+    return [];
+  }
+  for (const listing of listings) {
+    const params = { symbol: listing.symbol, period: "annual", limit: "20" };
+    const label = callLabel("/income-statement", params);
+    let res: FmpProbeResult;
+    try {
+      res = await deps.probeFmp("/income-statement", params);
+    } catch (err) {
+      notes.push(`${label} fehlgeschlagen (${clip(err)})`);
+      continue;
+    }
+    if (res.status !== 200 || !Array.isArray(res.json)) {
+      notes.push(`${label} statt ${symbol} (${listing.note}) HTTP ${res.status || "n/a"}: ${clip(res.detail || "leer")}`);
+      continue;
+    }
+    const prints = yoyFromAnnualEpsHoldings(epsLevels(res.json));
+    notes.push(`Zweitnotierung ${symbol} → ${listing.symbol} (${listing.note}) · ${label} HTTP 200, ${res.json.length} Zeilen, ${prints.length} YoY`);
+    if (prints.length) return prints;
+  }
+  return [];
+}
+
 async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]): Promise<GrowthPrint[]> {
   const candidates = fmpSymbolCandidates(symbol);
   for (let i = 0; i < candidates.length; i++) {
@@ -261,16 +402,16 @@ async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]):
       notes.push(`${via} HTTP ${res.status || "n/a"}: ${detail}`);
       if (res.status === 401 || res.status === 403) return [];
       if (i < candidates.length - 1 && (res.status === 402 || res.status === 404 || res.status === 400)) continue;
-      return [];
+      return yoyFromCnSecondListing(symbol, deps, notes);
     }
     const prints = yoyFromAnnualEpsHoldings(epsLevels(res.json));
     const via = candidate === symbol ? label : `${label} statt ${symbol}`;
     notes.push(`${via} HTTP 200, ${res.json.length} Zeilen, ${prints.length} YoY`);
     if (prints.length) return prints;
     if (i < candidates.length - 1) continue;
-    return [];
+    return yoyFromCnSecondListing(symbol, deps, notes);
   }
-  return [];
+  return yoyFromCnSecondListing(symbol, deps, notes);
 }
 
 async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<RealizedLoad> {
@@ -301,9 +442,18 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
   if (!weighted.available) {
     return { prints: [], source: "FMP Holdings", error: `${weighted.reason}. ${incomeTrace}`.trim(), frequency: null, trace: incomeTrace, estimateLabel: null };
   }
+  let source = `${weighted.note} · Gewichte ${book.origin} · ${weighted.used.join(", ")}`;
+  const mapped = incomeNotes.filter(line => line.startsWith("Zweitnotierung "));
+  if (mapped.length) {
+    const used = rows.filter(r => Number.isFinite(r.weight) && r.weight > 0 && r.prints.length > 0);
+    const included = used.reduce((sum, r) => sum + r.weight, 0);
+    const largest = used.reduce((max, r) => Math.max(max, r.weight), 0);
+    const rule = included > largest ? "erfüllt" : "nicht erfüllt";
+    source += ` · ${mapped.join(" · ")} · Regel belegtes Gewicht > größte Position: ${rule} (belegt ${included}, größte ${largest})`;
+  }
   return {
     prints: weighted.prints,
-    source: `${weighted.note} · Gewichte ${book.origin} · ${weighted.used.join(", ")}`,
+    source,
     error: null,
     frequency: "annual",
     trace: [trace, incomeTrace].filter(part => part.length > 0).join(" || "),
