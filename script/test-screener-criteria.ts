@@ -103,9 +103,10 @@ const industry = projectLoadedScreen(
   rowFromLoadedCandidate,
   criteriaFromInputs(draft({ industry: "soft" }), 1).criteria,
 );
-assert.deepEqual(industry.visible.map((row) => row.ticker), ["SOFT"]);
-assert.deepEqual(industry.skipped, [MISSING_INDUSTRY]);
+assert.deepEqual(industry.visible.map((row) => row.ticker), ["SOFT", "BANK", "SECTOR_ONLY"]);
+assert.deepEqual(industry.skipped, []);
 assert.equal(rowFromLoadedCandidate({ sector: "Software" }).industry, null);
+assert.equal(rowFromLoadedCandidate({ sector: "Software" }).sector, "Software");
 
 const country = projectLoadedScreen(
   [
@@ -125,6 +126,13 @@ const countryWord = projectLoadedScreen(
   criteriaFromInputs(draft({ country: "germ" }), 1).criteria,
 );
 assert.deepEqual(countryWord.visible.map((row) => row.ticker), ["GER"]);
+const countryAlias = projectLoadedScreen(
+  [{ ticker: "AAPL", country: "US", marketCap: 1.5e12 }, { ticker: "SAP", country: "DE", marketCap: 2e11 }],
+  rowFromLoadedCandidate,
+  criteriaFromInputs(draft({ country: "United States" }), 1).criteria,
+);
+assert.deepEqual(countryAlias.visible.map((row) => row.ticker), ["AAPL"]);
+assert.deepEqual(countryAlias.skipped, []);
 
 const roicPass = projectLoadedScreen(
   [{ ticker: "ZERO", roic: 0 }, { ticker: "HIGH", roic: 15 }, { ticker: "NEG", roic: -2 }],
@@ -276,7 +284,7 @@ assert.match(dashboard, /\/api\/screener\$\{force \? "\?force=true" : ""\}/);
 assert.match(dashboard, /screener-custom-criteria/);
 assert.match(dashboard, /rowFromLoadedCandidate/);
 assert.match(dashboard, /formatMC\(s\.marketCap\)/);
-assert.match(dashboard, /s\.forwardPE > 0 \? s\.forwardPE\.toFixed\(1\) : 'N\/A'/);
+assert.match(dashboard, /s\.forwardPE != null && s\.forwardPE > 0 \? s\.forwardPE\.toFixed\(1\) : 'N\/A'/);
 assert.match(dashboard, /Nur CRV/);
 
 const panel = readFileSync("client/src/components/researcher/ScreenerPanel.tsx", "utf8");
@@ -285,5 +293,42 @@ assert.match(panel, /rowFromLoadedCandidate/);
 assert.match(panel, /RESEARCHER_MARKET_CAP_USD_PER_MILLION/);
 assert.match(panel, /\{c\.sector\} · \{c\.industry\}/);
 assert.match(panel, /\$\{\(c\.marketCap \/ 1e9\)\.toFixed\(1\)\}B/);
+
+const exampleCriteria = criteriaFromInputs(draft({
+  marketCapMin: "10000000000",
+  marketCapMax: "2000000000000",
+  industry: "Technology",
+  country: "United States",
+  roicMin: "15",
+  forwardPeMax: "30",
+}), 1).criteria;
+function loadedRow(partial: Record<string, unknown>) {
+  return {
+    ticker: "X", name: "X", price: 20, marketCap: 5e11, pe: 22, forwardPE: 18,
+    sector: "Technology", industry: "Software", country: "US", roic: 20,
+    ...partial,
+  };
+}
+const universe = [
+  loadedRow({ ticker: "AAPL", industry: "Consumer Electronics", marketCap: 1.5e12, roic: 52, forwardPE: 28 }),
+  loadedRow({ ticker: "MSFT", industry: "Software - Infrastructure", marketCap: 1.6e12, roic: 35, forwardPE: 27 }),
+  loadedRow({ ticker: "NVDA", industry: "Semiconductors", marketCap: 1.7e12, roic: 45, forwardPE: 29 }),
+  loadedRow({ ticker: "CRM", marketCap: 2.5e11, forwardPE: 24, roic: 18 }),
+  loadedRow({ ticker: "OVER", marketCap: 2.5e12, forwardPE: 20, roic: 20 }),
+  loadedRow({ ticker: "LOWROIC", roic: 8, forwardPE: 16, marketCap: 4e11 }),
+  loadedRow({ ticker: "RICH", forwardPE: 40, roic: 22, marketCap: 4e11 }),
+  loadedRow({ ticker: "BANK", sector: "Financial Services", industry: "Banks", roic: 12, forwardPE: 11, marketCap: 3e11 }),
+];
+while (universe.length < 50) {
+  universe.push(loadedRow({ ticker: `N${universe.length}`, sector: "Financial Services", industry: "Banks", roic: 9, forwardPE: 12, marketCap: 8e10 }));
+}
+assert.equal(universe.length, 50);
+const unfiltered = projectLoadedScreen(universe, rowFromLoadedCandidate, emptyCriteria());
+assert.equal(unfiltered.visible.length, 50);
+assert.deepEqual(unfiltered.skipped, []);
+const example = projectLoadedScreen(universe, rowFromLoadedCandidate, exampleCriteria);
+assert.deepEqual(example.visible.map((row) => row.ticker), ["AAPL", "MSFT", "NVDA", "CRM"]);
+assert.deepEqual(example.skipped, []);
+assert.equal(example.unavailable.length, 0);
 
 console.log("screener criteria: OK");

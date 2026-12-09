@@ -57,6 +57,8 @@ export interface CriterionDraft {
 export interface LoadedScreenRow {
   marketCap: number | null;
   industry: string | null;
+  /** Sichtbarer Sektor. Der Industrie-Filter trifft ihn zusätzlich zum FMP-Feld industry. */
+  sector: string | null;
   country: string | null;
   roic: number | null;
   forwardPe: number | null;
@@ -111,17 +113,50 @@ function textOrMissing(value: unknown): string | null {
   return trimmed ? trimmed : null;
 }
 
-/** Liest nur Felder, die der geladene Kandidat wirklich trägt. Sektor und trailing P/E bleiben außen vor. */
+/** Liest nur Felder, die der geladene Kandidat wirklich trägt. Trailing P/E bleibt außen vor. */
 export function rowFromLoadedCandidate(stock: object): LoadedScreenRow {
   const row = stock as Record<string, unknown>;
   const forwardPe = row.forwardPE ?? row.forwardPe;
   return {
     marketCap: zeroSentinelOrMissing(row.marketCap),
     industry: textOrMissing(row.industry),
+    sector: textOrMissing(row.sector),
     country: textOrMissing(row.country),
     roic: finiteOrMissing(row.roic),
     forwardPe: zeroSentinelOrMissing(forwardPe),
   };
+}
+
+/** FMP liefert oft den ISO-Code. Dieselben Schreibweisen wie die Ländergruppen im Podcast. */
+const COUNTRY_ALIAS_GROUPS: readonly (readonly string[])[] = [
+  ["us", "usa", "u.s.", "u.s.a.", "united states", "united states of america"],
+  ["gb", "uk", "u.k.", "united kingdom", "great britain"],
+  ["de", "germany", "deutschland"],
+  ["jp", "japan"],
+  ["cn", "china"],
+  ["nl", "netherlands", "holland"],
+  ["fr", "france"],
+  ["ch", "switzerland"],
+  ["ca", "canada"],
+  ["au", "australia"],
+  ["kr", "south korea"],
+  ["tw", "taiwan"],
+  ["in", "india"],
+  ["dk", "denmark"],
+  ["se", "sweden"],
+  ["ie", "ireland"],
+  ["es", "spain"],
+  ["it", "italy"],
+  ["br", "brazil"],
+  ["mx", "mexico"],
+];
+
+function countryMatches(rowCountry: string, query: string): boolean {
+  const row = rowCountry.trim().toLowerCase();
+  const q = query.trim().toLowerCase();
+  if (row.includes(q)) return true;
+  // Langer Name trifft den gespeicherten ISO-Code. Ein kurzes Kürzel trifft den langen Namen nicht zusätzlich.
+  return COUNTRY_ALIAS_GROUPS.some((group) => group.includes(row) && group.includes(q) && q.length > row.length);
 }
 
 function parseNumber(raw: string): { value: number | null; note: string | null } {
@@ -199,16 +234,19 @@ export function decideCustomScreen(row: LoadedScreenRow, criteria: CustomScreenC
     } else if (row.marketCap > criteria.marketCapMax) pass = false;
   }
   if (criteria.industryIncludes) {
-    if (!row.industry) {
+    const query = criteria.industryIncludes.toLowerCase();
+    const industryHit = row.industry != null && row.industry.toLowerCase().includes(query);
+    const sectorHit = row.sector != null && row.sector.toLowerCase().includes(query);
+    if (!row.industry && !row.sector) {
       pass = false;
       pushSkip(skipped, "Industrie", MISSING_INDUSTRY);
-    } else if (!row.industry.toLowerCase().includes(criteria.industryIncludes.toLowerCase())) pass = false;
+    } else if (!industryHit && !sectorHit) pass = false;
   }
   if (criteria.countryIncludes) {
     if (!row.country) {
       pass = false;
       pushSkip(skipped, "Land", MISSING_COUNTRY);
-    } else if (!row.country.toLowerCase().includes(criteria.countryIncludes.toLowerCase())) pass = false;
+    } else if (!countryMatches(row.country, criteria.countryIncludes)) pass = false;
   }
   if (criteria.roicMin != null) {
     if (row.roic == null) {

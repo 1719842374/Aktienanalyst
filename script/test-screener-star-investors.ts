@@ -8,6 +8,7 @@ import {
   buildScreenerDataFromResults,
   buildNormalizedStockList,
   calculateCrv,
+  mapFmpScreenerData,
   parseYearRange,
   resolveTickerFromNormalizedList,
   type InvestorHoldings,
@@ -67,12 +68,14 @@ const data = await buildScreenerDataFromResults(
     return ticker === "AAPL"
       ? {
           name: "Apple Inc.",
-          price: 100, marketCap: 1_000_000_000, pe: 20, forwardPE: 18, sector: "Technology", beta: 1.1,
+          price: 100, marketCap: 1_000_000_000, pe: 20, forwardPE: 18, sector: "Technology",
+          industry: "Consumer Electronics", country: "US", roic: 52, beta: 1.1,
           targetPrice: 150, yearHigh: 170, yearLow: 80, fcfMargin: 25,
         }
       : {
           name: "Microsoft Corp.",
-          price: 200, marketCap: 2_000_000_000, pe: 30, forwardPE: 25, sector: "Technology", beta: 0.9,
+          price: 200, marketCap: 2_000_000_000, pe: 30, forwardPE: 25, sector: "Technology",
+          industry: null, country: null, roic: null, beta: 0.9,
           targetPrice: 220, yearHigh: 230, yearLow: 150, fcfMargin: 30,
         };
   },
@@ -87,6 +90,42 @@ check(
   JSON.stringify(aapl?.investors),
 );
 check("Dedup: Positionswerte werden aggregiert", aapl?.totalValue === 15_000_000, String(aapl?.totalValue));
+check("FMP-Felder bleiben auf der Zeile: Industry, Land, ROIC", aapl?.industry === "Consumer Electronics" && aapl.country === "US" && aapl.roic === 52, JSON.stringify({ industry: aapl?.industry, country: aapl?.country, roic: aapl?.roic }));
+const msft = data.screenedStocks.find((stock) => stock.ticker === "MSFT");
+check("Fehlende Industry, Land und ROIC bleiben null, nicht 0", msft?.industry === null && msft.country === null && msft.roic === null, JSON.stringify(msft));
+
+const mapped = mapFmpScreenerData(
+  "AAPL",
+  { companyName: "Apple Inc.", price: 190, marketCap: 1.5e12, sector: "Technology", industry: "Consumer Electronics", country: "US", currency: "USD", beta: 1.1, range: "150-200" },
+  [{ priceToEarningsRatio: 28 }],
+  { targetConsensus: 210 },
+  [{ freeCashFlow: 100, }],
+  [{ revenue: 400 }],
+  [{ date: "2027-09-30", epsAvg: 7 }],
+  [{ returnOnInvestedCapital: 0.52, fiscalYear: "2025" }],
+  "2026-12-09",
+);
+check(
+  "Profil und key-metrics werden durchgereicht, Forward P/E ist Preis/epsAvg, fehlendes bleibt nicht 0",
+  mapped?.industry === "Consumer Electronics" && mapped.country === "US" && mapped.roic === 52 && mapped.marketCap === 1.5e12 && mapped.forwardPE === 27.1 && mapped.sector === "Technology",
+  JSON.stringify(mapped),
+);
+const missing = mapFmpScreenerData(
+  "ZZZ",
+  { companyName: "No Fields", price: 10, currency: "USD", sector: "" },
+  [],
+  null,
+  [],
+  [],
+  [],
+  [],
+  "2026-12-09",
+);
+check(
+  "Ohne Industry, Land, ROIC, Marktkapitalisierung und Forward P/E bleibt null",
+  missing?.industry === null && missing.country === null && missing.roic === null && missing.marketCap === null && missing.forwardPE === null,
+  JSON.stringify(missing),
+);
 check(
   "FMP-Anreicherung erfolgt einmal je dedupliziertem Ticker",
   enrichmentCalls.filter((ticker) => ticker === "AAPL").length === 1 && enrichmentCalls.length === 2,

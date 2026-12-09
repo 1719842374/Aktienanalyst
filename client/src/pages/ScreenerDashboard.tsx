@@ -16,10 +16,13 @@ interface ScreenedStock {
   ticker: string;
   name: string;
   price: number;
-  marketCap: number;
+  marketCap: number | null;
   pe: number;
-  forwardPE: number;
+  forwardPE: number | null;
   sector: string;
+  industry?: string | null;
+  country?: string | null;
+  roic?: number | null;
   beta: number;
   investorCount: number;
   investors: string[];
@@ -336,7 +339,7 @@ function StockRow({ stock: s, rank, expanded, onToggle, formatMC, formatVal, nav
           </span>
         </td>
         <td className="py-2 px-3 text-right font-mono tabular-nums">${s.price.toFixed(2)}</td>
-        <td className="py-2 px-3 text-right font-mono tabular-nums text-muted-foreground">{formatMC(s.marketCap)}</td>
+        <td className="py-2 px-3 text-right font-mono tabular-nums text-muted-foreground">{s.marketCap != null && s.marketCap > 0 ? formatMC(s.marketCap) : 'N/A'}</td>
         <td className="py-2 px-3 text-right font-mono tabular-nums">{s.pe > 0 ? s.pe.toFixed(1) : 'N/A'}</td>
         <td className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${s.upside > 0 ? 'text-emerald-500' : 'text-red-500'}`}>
           {s.upside > 0 ? '+' : ''}{s.upside.toFixed(1)}%
@@ -378,7 +381,7 @@ function StockRow({ stock: s, rank, expanded, onToggle, formatMC, formatVal, nav
               </div>
               <div>
                 <span className="text-muted-foreground">Fwd P/E:</span>
-                <span className="ml-1 font-mono">{s.forwardPE > 0 ? s.forwardPE.toFixed(1) : 'N/A'}</span>
+                <span className="ml-1 font-mono">{s.forwardPE != null && s.forwardPE > 0 ? s.forwardPE.toFixed(1) : 'N/A'}</span>
               </div>
               <div>
                 <span className="text-muted-foreground">Downside-Risiko:</span>
