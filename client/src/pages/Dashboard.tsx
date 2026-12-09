@@ -718,7 +718,7 @@ export default function Dashboard() {
                   single component crash (e.g. .slice on undefined) can no longer
                   unmount the entire dashboard and leave the user with a black
                   screen. Without this, one bad field → whole app unmounts. */}
-              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} podcastCard={podcastGateProps(data.ticker, podcastCard).card} cardRefreshPending={podcastGateProps(data.ticker, podcastCard).refreshPending} cardGateEpoch={podcastGateProps(data.ticker, podcastCard).epoch} />}</div>
+              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} podcastCard={podcastGateProps(data.ticker, podcastCard).card} cardRefreshPending={podcastGateProps(data.ticker, podcastCard).refreshPending} cardGateEpoch={podcastGateProps(data.ticker, podcastCard).epoch} fragilityRefreshing={analyzeMutation.isPending} onJumpToFragility={() => scrollToSection(FRAGILITY_SECTION_ID)} />}</div>
               <div ref={setSectionRef(2)}><SectionErrorBoundary sectionId={2} sectionLabel="Datenaktualität"><Section1 data={data} onRefresh={() => { void invalidateCrossModuleQueries(queryClient); }} onThesisScore={(score) => {
                 setData(prev => prev && prev.thesisStrengthScore !== score ? { ...prev, thesisStrengthScore: score } : prev);
               }} /></SectionErrorBoundary></div>

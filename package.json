@@ -11,6 +11,7 @@
     "test:segment-children": "tsx --tsconfig script/tsconfig.jsx.json script/test-segment-children.ts",
     "test:fragility-view": "tsx script/test-fragility-view.ts",
     "test:fragility-card": "tsx --tsconfig script/tsconfig.jsx.json script/test-fragility-card.ts",
+    "test:fragility-mini": "tsx --tsconfig script/tsconfig.jsx.json script/test-fragility-mini.ts",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
