@@ -106,7 +106,7 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     maxEntryCrv3: entry,
     scoreCapped: finite(scoring?.scoreCapped) ? scoring.scoreCapped : finite(a?.scoreCapped) ? a.scoreCapped : null,
     scoreGate: scoring?.gate ?? a?.scoreGate ?? null,
-    s17Verdict: a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null,
+    s17Verdict: s17VerdictFromAnalysis(a),
     nextEarningsDate: a?.nextEarningsDate ?? null,
     lastReportedQuarter: a?.lastReportedQuarter ?? null,
     ma50AboveMA200: typeof status.ma50AboveMA200 === "boolean" ? status.ma50AboveMA200 : null,
@@ -145,6 +145,23 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     porterHighForces: highForces,
     pestel: pestelFactors,
   };
+}
+
+/**
+ * The Lage sentence reads s17Verdict. Nothing in the analyze path writes that
+ * field, and scoring has no verdict, so the sentence used to fall through to
+ * NEUTRAL. The rating already on screen is biasFix.overallRating. A filled
+ * home series passes that rating through. An unfilled series leaves the field
+ * empty, so its sentence stays as it is. No rating formula is involved.
+ */
+export function s17VerdictFromAnalysis(a: any): string | null {
+  const explicit = a?.s17Verdict ?? a?.scoring?.verdict ?? a?.scoring?.s17Verdict ?? null;
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
+  const source = typeof a?.historyDataSource === "string" ? a.historyDataSource : "";
+  if (source !== "fmp-home" && source !== "yahoo-home") return null;
+  const rating = a?.biasFix?.overallRating;
+  if (typeof rating === "string" && rating.trim()) return rating.trim();
+  return "n/a";
 }
 
 /** Mutates analysis with execSummary field; returns same object for res.json. */

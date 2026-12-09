@@ -610,6 +610,16 @@ export interface StockAnalysis {
     conflictTexts: string[];
   };
 
+  /**
+   * signal_v1 from the existing §9 rule, only when the price series was filled
+   * from the home listing. value null names the missing input in reason.
+   * Absent on an unfilled series.
+   */
+  signalV1?: {
+    value: "Buy" | "Accumulate" | "Hold" | "Reduce" | "Avoid" | null;
+    reason: string | null;
+  };
+
   /** Sprint D3 (WORK_REVERSE_DCF_BRIDGE.md Teil 3, §3.2–§3.6) — additiver,
    * separater Fiscal-DCF-Overlay auf den FORWARD-FCF-Pfad. Befuellt NUR wenn
    * ein qualifizierendes Fiskalprogramm (status ∈ {legislated,funded,deploying},

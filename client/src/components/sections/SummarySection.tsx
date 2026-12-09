@@ -484,6 +484,11 @@ export function SummarySection({ data, sharedMonteCarlo }: Props) {
               <div className="text-[10px] text-muted-foreground">
                 Signal-Score: {positive.length} positiv / {negative.length} negativ / {neutral.length} neutral = <span className={`font-semibold ${ratingColor}`}>{rating}</span>
               </div>
+              {data.signalV1 && (
+                <div className="text-[10px] text-muted-foreground mt-1" data-testid="signal-v1">
+                  Signal v1: {data.signalV1.value ?? `n/a (${data.signalV1.reason ?? "nicht ableitbar"})`}
+                </div>
+              )}
             </div>
           </div>
         );

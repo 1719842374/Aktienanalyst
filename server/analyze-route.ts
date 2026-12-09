@@ -173,7 +173,7 @@ import { normalizePeerOverrides, buildAnalyzeCacheKey, applyPeerOverrides } from
 // die Analyze-Response — siehe try/catch-Hook unten vor res.json().
 import { replayAt } from "./backtest/replay";
 import { persistScoringSnapshot } from "./backtest/snapshot-store";
-import { deriveSignalV1 } from "./backtest/signal";
+import { deriveSignalV1, signalV1ForResponse } from "./backtest/signal";
 // Sprint B3 Phase 1b (Ticket: tickets/SPRINT_B3_PHASE1B_SHARED_CRV.md;
 // Nutzer-Praezisierung 30.08.2026): dieselben reinen CRV/DCF-Funktionen wie
 // die Live-UI (Section6.tsx via client/src/lib/calculations.ts) — EIN
@@ -2538,7 +2538,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           g_T: gTValue,
           WC_T: wcTValue,
         });
-        const signal = deriveSignalV1({
+        const signalInput = {
           dataComplete: snapshot.dataComplete,
           dcfApplicable: snapshot.dcfApplicable,
           invDcf: snapshot.invDcf,
@@ -2547,7 +2547,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           cappedBy: snapshot.cappedBy,
           cappedBySeverity: snapshot.cappedBySeverity,
           crv: snapshot.crv,
-        });
+        };
+        const signal = deriveSignalV1(signalInput);
+        const publishedSignal = signalV1ForResponse(historyDataSource, signalInput);
+        if (publishedSignal) (analysis as any).signalV1 = publishedSignal;
         if (!requestSkipsAnalyzeUiCache(req)) persistScoringSnapshot({ ...snapshot, signal });
       } catch (snapErr: any) {
         console.warn(`[ANALYZE] Scoring-Snapshot (Backtest) fehlgeschlagen fuer ${upperTicker}: ${snapErr?.message?.substring(0, 150)}`);
