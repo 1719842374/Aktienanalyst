@@ -5,6 +5,8 @@
  *   npx tsx --tsconfig script/tsconfig.jsx.json script/test-screener-criteria-ui.ts
  */
 import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createElement, type ReactElement } from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -193,8 +195,9 @@ global.fetch = (async (url: string, init?: RequestInit) => {
   return new Response(JSON.stringify({ error: "transport-stub" }), { status: 200, headers: { "Content-Type": "application/json" } });
 }) as typeof fetch;
 
+const scriptDir = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 const vite: ViteDevServer = await createServer({
-  configFile: "/agent/repos/Aktienanalyst/vite.config.ts",
+  configFile: path.resolve(scriptDir, "../vite.config.ts"),
   server: { middlewareMode: true },
   appType: "custom",
   logLevel: "error",
