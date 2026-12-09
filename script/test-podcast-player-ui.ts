@@ -725,7 +725,7 @@ check("Lauf wartet die Karten-Generation ab", hookSrc.includes("await waitForSet
   check("Section8 reicht das laufende Risiko-Refresh an die Karte",
     section8.includes("refreshPendingRef")
     && section8.includes("gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks")
-    && section8.includes("signal: controller.signal"));
+    && /apiRequest\("POST", "\/api\/refresh-risks", \{[\s\S]*?\}, 90_000, undefined, controller\.signal\)/.test(section8));
 }
 
 async function cardRefreshOrder() {

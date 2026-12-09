@@ -94,26 +94,22 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
       setGateTick((n) => n + 1);
     };
 
-    fetch("/api/refresh-risks", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        ticker: data.ticker,
-        companyName: data.companyName,
-        description: data.description,
-        sector: data.sectorProfile?.sector || "",
-        industry: data.industry || "",
-        revenue: data.revenue || 0,
-        revenueGrowth: data.revenueGrowth || 0,
-        fcfMargin: data.fcfMargin || 0,
-        forwardPE: data.forwardPE || 0,
-        beta: data.beta5Y || 1.1,
-        governmentExposure: data.governmentExposure || 0,
-        catalysts: (data.catalysts || []).filter(c => !c.tags?.includes("capex-tailwind")),
-        newsItems: (data.newsItems || []).slice(0, 4),
-      }),
-    })
+    // API_BASE über apiRequest. controller.signal bleibt das 15s-Abort der Karte (CARD_REFRESH_WAIT_MS).
+    apiRequest("POST", "/api/refresh-risks", {
+      ticker: data.ticker,
+      companyName: data.companyName,
+      description: data.description,
+      sector: data.sectorProfile?.sector || "",
+      industry: data.industry || "",
+      revenue: data.revenue || 0,
+      revenueGrowth: data.revenueGrowth || 0,
+      fcfMargin: data.fcfMargin || 0,
+      forwardPE: data.forwardPE || 0,
+      beta: data.beta5Y || 1.1,
+      governmentExposure: data.governmentExposure || 0,
+      catalysts: (data.catalysts || []).filter(c => !c.tags?.includes("capex-tailwind")),
+      newsItems: (data.newsItems || []).slice(0, 4),
+    }, 90_000, undefined, controller.signal)
       .then(r => r.json())
       .then(json => {
         if (gateSeq.current !== seq) return;
