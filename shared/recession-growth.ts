@@ -72,8 +72,6 @@ export const REALIZED_FORMULA_HOLDINGS =
 export const FAZIT_FORMULA =
   "(EPS-YoY − Median_10J) / σ_10J und (g_fwd − g_realized) / σ_10J; Bänder nearZeroSigma und coneSigma";
 export const FMP_LEGACY_NOTE = "v3 nicht abgefragt: /api/v3 ist für Abos nach 2025-08-31 Legacy";
-export const HOLDINGS_GAP_NA =
-  "n/a — Growth Gap braucht ein Index-g_t. Die Schätzung (Top-Holdings) fließt nicht in den Gap.";
 
 export const GSTAR_NA_REASON =
   "n/a — g* = WACC − FCF/EV braucht Index-FCF, EV und eine datengetriebene WACC. Keine gesetzte WACC. Top-Holdings-Aggregation ist eine kostenpflichtige Mehrfachabfrage (braucht Philip)";
@@ -806,8 +804,7 @@ export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf 
   const coverageLabel = fraction != null && fraction <= 1.05
     ? `Abdeckung ${deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1)} %`
     : "Abdeckung der gelisteten Gewichte";
-  const last = prints[prints.length - 1];
-  const note = `Schätzung (Top-Holdings, ${coverageLabel}, ${lastBucket.length} Namen) ${signedDe(last.yoyPct, 1)} % zum ${last.date} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf die Namen mit Druck · Quelle FMP income-statement annual`;
+  const note = `${coverageLabel} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
   return {
     available: true,
     prints,
@@ -894,9 +891,6 @@ export interface GrowthBuildInput {
   vixSource: string;
   vixError: string | null;
   consensusTrace?: string;
-  /** true nur, wenn realized eine Index-EPS-Reihe ist, nicht die Top-Holdings-Schätzung. */
-  indexLevel?: boolean;
-  holdingsLabel?: string | null;
 }
 
 export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
@@ -906,11 +900,9 @@ export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
     ? { available: false as const, reason: input.realizedError }
     : computed;
   const gStar: GStarReading = { available: false, reason: GSTAR_NA_REASON };
-  const growthGap = input.indexLevel === false
-    ? { available: false as const, reason: input.holdingsLabel ? `${HOLDINGS_GAP_NA} ${input.holdingsLabel}` : HOLDINGS_GAP_NA }
-    : input.forward.available
-      ? gapReading(input.forward.gFwdPct, "", stats)
-      : gapReading(null, input.forward.reason, stats);
+  const growthGap = input.forward.available
+    ? gapReading(input.forward.gFwdPct, "", stats)
+    : gapReading(null, input.forward.reason, stats);
   const impliedGap = gapReading(null, GSTAR_NA_REASON, stats);
   const vix = input.vixPoints.length
     ? vixShock(input.vixPoints, input.vixSource)
@@ -927,7 +919,7 @@ export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
     etf: book.etf,
     priceSource: input.priceSource,
     priceError: input.priceError,
-    realizedSource: [input.realizedSource, input.holdingsLabel].filter((part): part is string => !!part).join(" · "),
+    realizedSource: input.realizedSource,
     realizedError: input.realizedError,
     realizedFrequency: input.realizedFrequency,
     realized: input.realized,

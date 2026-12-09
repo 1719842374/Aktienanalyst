@@ -1,6 +1,7 @@
 /**
- * Lädt Kurs, Index-EPS, eine gekennzeichnete Top-Holdings-Schätzung, Forward und VIX.
- * Index-g_t nur aus einer Indexquelle (Shiller, sonst Multpl). Die Schätzung fließt nicht in den Growth Gap.
+ * Lädt Kurs, FMP-YoY, optional Multpl-Fallback, Forward und VIX für die Growth-Karte.
+ * FMP-Abschluss des ETF zuerst. Top-Holdings nur ab Mehrheit des Fondsgewichts, sonst n/a.
+ * Multpl nur für SPY, wenn FMP keine ausreichende Reihe liefert.
  * Nur Anzeige. Fehlende Quelle → n/a mit Grund, kein Ersatzwert.
  */
 import { isFmpAvailable, fmpIncomeStatement, fmpObserved } from "./fmp";
@@ -10,14 +11,6 @@ import { fetchFredVolSeries } from "./recession-markets";
 import { loadEtfBars } from "./recession-ta-route";
 import { fetchYahooQuoteSummaryResult, type YahooCallDiag } from "./yahoo-fetcher";
 import { ttmEpsFromRatiosTtmRow, epsPrintFromRow } from "../shared/recession-market-charts";
-import {
-  SHILLER_EPS_FORMULA,
-  SHILLER_EPS_SOURCE,
-  SHILLER_XLS_SHA256,
-  SHILLER_DECEMBER_EPS,
-  fetchShillerSha256,
-  shillerDecemberYoy,
-} from "./shiller-ie";
 import {
   FMP_LEGACY_NOTE,
   FORWARD_FORMULA_YAHOO_GROWTH,
@@ -68,8 +61,6 @@ export interface GrowthDeps {
   loadVix: (cosd: string) => Promise<{ date: string; value: number }[]>;
   fmpAvailable: boolean;
   today: string;
-  /** Fehlt in Tests. Der Default lädt Shiller. */
-  loadSpyIndex?: () => Promise<RealizedLoad>;
 }
 
 function clip(err: unknown): string {
@@ -100,7 +91,7 @@ function yearsAgo(iso: string, years: number): string {
 async function defaultFetchMultpl(): Promise<string | null> {
   try {
     const resp = await fetch(MULTPL_GROWTH_URL, {
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(20000),
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         Accept: "text/html",
@@ -137,40 +128,7 @@ export function defaultGrowthDeps(today = new Date().toISOString().slice(0, 10))
     loadVix: cosd => fetchFredVolSeries("VIXCLS", cosd),
     fmpAvailable: isFmpAvailable(),
     today,
-    loadSpyIndex: () => loadShillerIndex(),
   };
-}
-
-async function loadShillerIndex(): Promise<RealizedLoad> {
-  try {
-    const hash = await fetchShillerSha256();
-    if (hash !== SHILLER_XLS_SHA256) {
-      return {
-        prints: [],
-        source: SHILLER_EPS_SOURCE,
-        error: `n/a — Shiller-Datei geändert (sha256 ${hash.slice(0, 12)}), Auszug bis 2022-12 gilt nicht`,
-        frequency: null,
-        trace: `Shiller HTTP 200, Hash weicht ab`,
-      };
-    }
-    const prints = shillerDecemberYoy(SHILLER_DECEMBER_EPS);
-    const last = prints[prints.length - 1];
-    return {
-      prints,
-      source: `${SHILLER_EPS_SOURCE} · ${SHILLER_EPS_FORMULA}${last ? ` · letzter Druck ${last.date}` : ""}`,
-      error: null,
-      frequency: "annual",
-      trace: "Shiller HTTP 200, sha256 gleich dem Auszug bis 2022-12",
-    };
-  } catch (err) {
-    return {
-      prints: [],
-      source: SHILLER_EPS_SOURCE,
-      error: `n/a — Shiller nicht lesbar (${clip(err)})`,
-      frequency: null,
-      trace: `Shiller fehlgeschlagen (${clip(err)})`,
-    };
-  }
 }
 
 function epsLevels(raw: unknown): { date: string; eps: number }[] {
@@ -184,8 +142,6 @@ interface RealizedLoad {
   error: string | null;
   frequency: GrowthFrequency | null;
   trace: string;
-  indexLevel?: boolean;
-  holdingsLabel?: string | null;
 }
 
 const NOT_CONFIGURED = "n/a — keine Multpl-Reihe für diesen Index und FMP nicht konfiguriert";
@@ -334,46 +290,38 @@ async function multplRealized(deps: GrowthDeps, prior: string): Promise<Realized
   }
 }
 
-function noFreeIndexReason(index: GrowthIndex): string {
-  if (index === "SPY") return "n/a — keine lesbare S&P-500-EPS-Quelle (Shiller und Multpl)";
-  if (index === "VGK") {
-    return "n/a — keine freie Index-EPS-Quelle für VGK (FTSE Developed Europe) und FEZ (Euro Stoxx 50). Shiller ie_data und Multpl sind nur der S&P 500";
-  }
-  return "n/a — keine freie Index-EPS-Quelle für ASHR (CSI 300). Shiller ie_data und Multpl sind nur der S&P 500";
+function preferRealized(candidates: RealizedLoad[]): RealizedLoad {
+  const ranked = candidates
+    .filter(item => item.prints.length > 0)
+    .sort((a, b) => b.prints.length - a.prints.length);
+  if (ranked.length) return ranked[0];
+  const reasons = candidates.map(item => item.error).filter((item): item is string => !!item);
+  return {
+    prints: [],
+    source: candidates[0]?.source || "FMP",
+    error: reasons.length ? reasons.join(" ") : "n/a — kein Gewinnwachstums-Druck",
+    frequency: null,
+    trace: candidates.map(item => item.trace).filter(Boolean).join(" || "),
+  };
 }
 
 async function loadRealized(index: GrowthIndex, deps: GrowthDeps): Promise<RealizedLoad> {
   const book = GROWTH_BOOKS[index];
   const direct = await fmpRealized(book.fmpSymbols, deps);
+  if (direct.prints.length >= GROWTH_GAP_PARAMS.minPrints) return direct;
   const holdings = await holdingsRealized(index, deps);
-  const estimate = holdings.error == null ? holdings.source : null;
-  const shiller = index === "SPY" && deps.loadSpyIndex ? await deps.loadSpyIndex() : null;
-  const multpl = index === "SPY" ? await multplRealized(deps, "Diagnose") : null;
-  const indexSeries = (shiller && shiller.prints.length >= GROWTH_GAP_PARAMS.minPrints)
-    ? shiller
-    : (multpl && multpl.prints.length >= GROWTH_GAP_PARAMS.minPrints)
-      ? multpl
-      : null;
-  const trace = [direct.trace, holdings.trace, shiller?.trace ?? "", shiller?.error ?? "", multpl?.error ?? ""].filter(part => part.length > 0).join(" || ");
-  if (indexSeries) {
-    return {
-      ...indexSeries,
-      error: null,
-      indexLevel: true,
-      holdingsLabel: estimate,
-      trace,
-    };
+  if (holdings.prints.length >= GROWTH_GAP_PARAMS.minPrints) return holdings;
+  const prior = `FMP direkt ${direct.prints.length} und Holdings ${holdings.prints.length} Drucke, weniger als ${GROWTH_GAP_PARAMS.minPrints}`;
+  if (index === "SPY") {
+    const multpl = await multplRealized(deps, prior);
+    if (multpl.prints.length >= GROWTH_GAP_PARAMS.minPrints) return multpl;
+    const best = preferRealized([holdings, direct, multpl]);
+    if (!best.error && multpl.error) {
+      return { ...best, trace: [best.trace, multpl.error].filter(part => part.length > 0).join(" || ") };
+    }
+    return best;
   }
-  const reason = [noFreeIndexReason(index), direct.error, estimate ?? holdings.error].filter((part): part is string => !!part).join(" ");
-  return {
-    prints: [],
-    source: indexSeries ? "" : "keine Index-EPS-Quelle",
-    error: reason,
-    frequency: null,
-    indexLevel: false,
-    holdingsLabel: estimate,
-    trace,
-  };
+  return preferRealized([holdings, direct]);
 }
 
 const REALIZED_DIRECT = "Formel g_t = EPS_t / EPS_{t−1} − 1";
@@ -700,8 +648,6 @@ export async function loadRecessionGrowth(index: GrowthIndex, deps: GrowthDeps =
     realizedFrequency: realized.frequency,
     forward: forward.forward,
     consensusTrace: [forward.trace, realized.trace].filter(part => part.length > 0).join(" || "),
-    indexLevel: realized.indexLevel === true,
-    holdingsLabel: realized.holdingsLabel ?? null,
     vixPoints: vix.points,
     vixSource: "FRED VIXCLS",
     vixError: vix.error,

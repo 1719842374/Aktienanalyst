@@ -559,14 +559,15 @@ await ok("Holdings unter der Mehrheit liefern YoY mit Abdeckung, g* bleibt aus",
     fmpAvailable: true,
     today: "2026-12-09",
   });
-  assert.equal(body.realized.length, 0);
-  assert.match(body.realizedError ?? "", /keine freie Index-EPS-Quelle/);
-  assert.match(body.realizedError ?? "", /Schätzung \(Top-Holdings, Abdeckung/);
-  assert.match(body.realizedError ?? "", /FEZ/);
-  assert.equal(body.growthGap.available, false);
-  if (!body.growthGap.available) assert.match(body.growthGap.reason, /Index-g_t/);
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  if (body.stats.available) assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
+  assert.match(body.realizedSource, /Abdeckung/);
+  assert.match(body.realizedSource, /2026-12-09/);
+  assert.match(body.realizedSource, /umbasiert/);
   assert.match(body.consensusTrace, /statt ASML\.AS/);
   assert.equal(body.forward.available, true);
+  assert.equal(body.growthGap.available, true);
   assert.equal(body.gStar.available, false);
   if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
   assert.equal(body.impliedGap.available, false);
