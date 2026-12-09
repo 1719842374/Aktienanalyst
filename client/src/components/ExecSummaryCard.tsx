@@ -14,6 +14,7 @@ import type { GBMMonteCarloResult } from "@/lib/calculations";
 import { execLageFromFazit } from "@/lib/execLageFromFazit";
 import { DividendNotableHint } from "@/components/sections/DividendYieldContext";
 import { PodcastPlayer } from "@/components/PodcastPlayer";
+import { FragilityMini } from "@/components/FragilityMini";
 import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
 import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
@@ -35,12 +36,14 @@ export type ExecSummaryView = {
   redFlags?: string[];
 };
 
-export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, cardRefreshPending = false, cardGateEpoch = 0 }: {
+export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, cardRefreshPending = false, cardGateEpoch = 0, fragilityRefreshing = false, onJumpToFragility }: {
   /** Derselbe Monte-Carlo-Lauf wie S18/S20 – sonst eigener Zufallslauf, der an Schwellen kippen kann. */
   sharedMonteCarlo?: GBMMonteCarloResult | null;
   podcastCard?: PodcastCardValuation | null;
   cardRefreshPending?: boolean;
   cardGateEpoch?: number;
+  fragilityRefreshing?: boolean;
+  onJumpToFragility?: () => void;
   data: StockAnalysis & {
     execSummary?: ExecSummaryView | null;
     growthThesis?: string | null;
@@ -114,9 +117,9 @@ export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, ca
           <span className={`text-sm font-bold ${fazit.ratingColor}`} data-testid="exec-summary-ampel">{fazit.rating}</span>
         </div>
 
-        {s.headline && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5" data-testid="podcast-headline-wrap">
-            <p className="font-semibold text-foreground tracking-tight min-w-0 max-w-full w-fit break-words" data-testid="exec-summary-headline">
+        {s.headline ? (
+          <div className="flex flex-col gap-y-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:gap-x-4" data-testid="podcast-headline-wrap">
+            <p className="font-semibold text-foreground tracking-tight min-w-0 max-w-full break-words" data-testid="exec-summary-headline">
               {s.headline}
             </p>
             <PodcastPlayer
@@ -126,6 +129,21 @@ export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, ca
               podcastCard={podcastCard}
               cardRefreshPending={cardRefreshPending}
               cardGateEpoch={cardGateEpoch}
+            />
+            <FragilityMini
+              fragility={data.fragility}
+              refreshing={fragilityRefreshing}
+              onJump={onJumpToFragility ?? (() => {})}
+              layout="side"
+            />
+          </div>
+        ) : (
+          <div className="flex sm:justify-end" data-testid="fragility-mini-row">
+            <FragilityMini
+              fragility={data.fragility}
+              refreshing={fragilityRefreshing}
+              onJump={onJumpToFragility ?? (() => {})}
+              layout="below"
             />
           </div>
         )}

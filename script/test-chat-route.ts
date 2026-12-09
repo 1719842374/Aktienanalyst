@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { buildStockChatContext, CHAT_LIMITS, STOCK_SECTION_LABELS, type ChatRequestBody } from "../shared/chat-context";
+import { STOCK_SECTION_IDS } from "../shared/ui-locale";
 import { OPENROUTER_NO_KEY_MESSAGE } from "../shared/openrouter-no-key";
 import { buildChatPrompt, CHAT_SYSTEM_PROMPT, handleChat, registerChatRoute, validateChatRequest, chatRateLimited, CHAT_RATE_LIMIT } from "../server/chat-route";
 
@@ -20,15 +21,15 @@ async function main() {
   const ctx = buildStockChatContext(data);
   assert.equal(JSON.stringify(data), before); ok("Analyse-Daten nach Kontextbau byte-identisch (keine Mutation, kein Score-Einfluss)");
   assert.equal(ctx.dashboard, "stock"); assert.equal(ctx.entity, data.ticker);
-  assert.deepEqual(ctx.sections.map(s => s.id), Array.from({ length: 20 }, (_, i) => i + 1));
-  assert.deepEqual(ctx.sections.map(s => s.label), Object.values(STOCK_SECTION_LABELS)); ok("Kontext enthält alle 20 Sektionen mit Dashboard-Labels");
+  assert.deepEqual(ctx.sections.map(s => s.id), [...STOCK_SECTION_IDS]);
+  assert.deepEqual(ctx.sections.map(s => s.label), STOCK_SECTION_IDS.map(id => STOCK_SECTION_LABELS[id])); ok("Kontext enthält 21 Sektionen, 21 direkt nach 13, Labels wie das Dashboard");
   if (data.scoring?.gates?.length) { assert.equal(ctx.gates.length, Math.min(data.scoring.gates.length, CHAT_LIMITS.maxGates)); ok(`Gates übernommen (${ctx.gates.length})`); }
   else { assert.ok(ctx.notes.some(x => x.includes("n/a"))); ok("ohne Scoring: Gates n/a-Hinweis"); }
   for (const s of ctx.sections) for (const v of Object.values(s.facts)) assert.ok(v === null || ["string", "number", "boolean"].includes(typeof v));
   ok("Fakten nur primitive Werte oder null (n/a)");
   assert.ok(JSON.stringify(ctx).length < CHAT_LIMITS.maxContextChars); ok(`Kontextgröße ${JSON.stringify(ctx).length} < ${CHAT_LIMITS.maxContextChars}`);
   const empty = buildStockChatContext({ ticker: "X" } as any);
-  assert.equal(empty.sections.length, 20); assert.equal(empty.sections[5].facts.kgv, null); assert.equal(empty.gates.length, 0);
+  assert.equal(empty.sections.length, STOCK_SECTION_IDS.length); assert.equal(empty.sections[5].facts.kgv, null); assert.equal(empty.gates.length, 0);
   ok("leere Analyse: n/a statt erfundener Werte");
 
   const body: ChatRequestBody = { dashboard: "stock", sectionId: 7, context: ctx, messages: [{ role: "user", content: "Erkläre das DCF-Modell" }] };

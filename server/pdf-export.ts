@@ -11,6 +11,7 @@ import { reverseDcfFromAnalysis, isEtfOrFund } from '../shared/conflict-matrix';
 import { companyDcfWaccPct, safeCompanyDcfWaccPct, waccSuffix } from '../shared/valuation-signal';
 import { isYahooOnly, YAHOO_NO_VALUATION_NOTICE } from '../shared/data-source';
 import { fazitEntryForExport, type FazitEntryExport } from '../shared/fazit-entry';
+import { stockSectionRank } from '../shared/ui-locale';
 import { currencySymbol, statementCurrency, formatCurrency } from '../shared/currency-format';
 // Gleiche Basis-Auswahl wie die UI (CatalystsSection/Section2/Section6/SummarySection via Re-Export in client/src/lib/calculations.ts).
 import { selectCatalystBase } from '../shared/catalyst-base';
@@ -379,14 +380,14 @@ export const PDF_MAX_TOTAL_IMAGE_CHARS = 7_500_000;
 export function sectionImagesChars(raw: unknown): number {
   return Array.isArray(raw) ? raw.reduce((n: number, x: any) => n + (typeof x?.dataUrl === 'string' ? x.dataUrl.length : 0), 0) : 0;
 }
-/** Nur data:image/jpeg|png;base64, höchstens 25 Bilder à ≤3 MB, sortiert nach Sektions-id. Alles andere wird verworfen. */
+/** Nur data:image/jpeg|png;base64, höchstens 25 Bilder à ≤3 MB, sortiert wie STOCK_SECTION_IDS. Alles andere wird verworfen. */
 export function sanitizeSectionImages(raw: unknown): PdfSectionImage[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((x: any) => x && typeof x.dataUrl === 'string' && x.dataUrl.length <= PDF_MAX_IMAGE_CHARS
       && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(x.dataUrl) && Number.isFinite(Number(x.id)))
     .map((x: any) => ({ id: Number(x.id), label: String(x.label ?? `Sektion ${x.id}`).slice(0, 120), dataUrl: x.dataUrl as string }))
-    .sort((a, b) => a.id - b.id)
+    .sort((a, b) => stockSectionRank(a.id) - stockSectionRank(b.id) || a.id - b.id)
     .slice(0, PDF_MAX_SECTION_IMAGES);
 }
 /** Anhang „Dashboard-Sektionen als Bild“; leer ohne Bilder (PDF dann bytegleich zum Text-Template). */

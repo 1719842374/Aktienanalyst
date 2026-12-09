@@ -1,3 +1,5 @@
+> fertig_ auf Philips Entscheid 09.12.2026 22:11 (PR #366: offen).
+
 # WORK – Lohnt sich die Einbindung der Ergänzungen in die 20 Sektionen?
 
 **Stand:** 26.10.2026  

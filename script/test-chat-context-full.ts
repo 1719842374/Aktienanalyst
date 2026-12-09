@@ -88,7 +88,7 @@ const live = bus.readChatSectionData("stock");
 const stock = cc.enrichChatContext(base, live, { gatesSectionId: 20 });
 check("Aktie: Provider unverändert (byte-gleich nach Enrich, keine Mutation)", JSON.stringify(cc.buildStockChatContext(data)) === baseJson && JSON.stringify(base) === baseJson);
 check("Aktie: Analyse-Daten unverändert (byte-gleich)", JSON.stringify(data) === dataBefore);
-check("Aktie: 20 Sektionen", stock.sections.length === 20 && stock.sections.map(s => s.id).join() === Array.from({ length: 20 }, (_, i) => i + 1).join());
+check("Aktie: 21 Sektionen, 13a-ID nach 13, IDs 1–20 bleiben", stock.sections.length === 21 && stock.sections.map(s => s.id).join() === "1,2,3,4,5,6,7,8,9,10,11,12,13,21,14,15,16,17,18,19,20");
 const S = (c: any, id: number) => c.sections.find((s: any) => s.id === id)!.facts;
 check("Aktie: Kontext S7 == angezeigter Wert", S(stock, 7).fairValue_konservativ === p7!.fairValue_konservativ);
 check("Aktie: Kontext S8/S11/S18 == angezeigter Wert", S(stock, 8).crv_konservativ === p8!.crv_konservativ && S(stock, 11).rsl === p11!.rsl && S(stock, 18).p50 === r4(shared.p50));

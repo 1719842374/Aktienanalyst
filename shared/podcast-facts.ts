@@ -210,6 +210,13 @@ function text(v: unknown): string | null {
   return t ? t : null;
 }
 
+/** s17VerdictFromAnalysis setzt ohne Gesamtrating "n/a". Die Ampel fällt dann weg. Ein echtes Rating, auch NEUTRAL, bleibt. Der Lage-Satz sagt weiter „ist n/a“. */
+function podcastAmpel(v: unknown): string | null {
+  const t = text(v);
+  if (t != null && t.toLowerCase() === "n/a") return null;
+  return t;
+}
+
 function suppressedDcfNumbers(analysis: any, chosen: number | null): number[] {
   const scoring = analysis?.scoring;
   const bias = analysis?.biasFix;
@@ -605,7 +612,7 @@ export function buildPodcastFacts(pack: FullAiPack, now: Date, card: PodcastCard
     statement_currency_word: moneyWord,
     price: priceN == null ? null : speakPriceUsd(priceN, sig),
     score: finite(input.scoreCapped) ? speakPriceUsd(input.scoreCapped, 3)?.replace(/ Dollar$/, "") ?? null : null,
-    ampel: text(input.s17Verdict),
+    ampel: podcastAmpel(input.s17Verdict),
     wacc: finite(input.waccPct) ? speakPercent(input.waccPct) : null,
     g_star: finite(input.gStarPct) ? speakPercent(input.gStarPct) : null,
     dcf_fair: fairN == null ? null : speakPriceUsd(fairN, sig),
@@ -702,7 +709,7 @@ export function buildPodcastFacts(pack: FullAiPack, now: Date, card: PodcastCard
       segmentName: segment?.name ?? null,
       segmentShare: segment?.share ?? null,
       newsAgeDays: news.length ? news[0]!.ageDays : null,
-      ampel: text(input.s17Verdict),
+      ampel: podcastAmpel(input.s17Verdict),
       callDateIso: nextCallIsFuture ? nextDay : null,
       callQuarterRaw: brief && brief.status === "ok" && brief.quarter && brief.year
         ? `Q${brief.quarter} GJ${brief.year}`

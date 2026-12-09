@@ -7,6 +7,8 @@
 
 ## 1. Szenario-Kegel im Aktien-Chart
 
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 (PR #497: offen). Dieser Abschnitt gilt als erledigt. Die Datei wird nicht umbenannt: §2 (Reverse DCF) und §3 (echte Wahrscheinlichkeiten) gehören nicht zu #497 und sind nicht durch einen anderen PR dieser Liste abgedeckt. Der PR-Body von #497 nennt diese Datei als ältere Kegel-Spec. Der Text darunter bleibt stehen.
+
 Ab dem letzten Kurs wird ein Kegel angehängt:
 
 | Linie | Berechnung | PoS |
