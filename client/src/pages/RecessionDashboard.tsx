@@ -98,6 +98,16 @@ export default function RecessionDashboard() {
     startAnalysis();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Tap-Ziele nur auf dieser Seite und nur unter 768px (index.css). Die Klasse liegt auf
+  // <html>, weil Sprachumschalter und Bilanz-Link außerhalb dieses Baums stehen.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("recession-tap-scope");
+    return () => {
+      root.classList.remove("recession-tap-scope");
+    };
+  }, []);
+
   return (
     <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
       <header className="flex-shrink-0 h-12 border-b border-border bg-card flex items-center justify-between px-3 sm:px-4 z-20">

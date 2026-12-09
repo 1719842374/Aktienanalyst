@@ -1,0 +1,56 @@
+name: Segment filing selection
+
+# Offline. Keine API-Keys, kein POST /api/analyze.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/curated-product-segments.ts"
+      - "server/management-score.ts"
+      - "server/analyze-route.ts"
+      - "server/sector-data.ts"
+      - "client/src/components/sections/Section2.tsx"
+      - "script/test-segment-filing-selection.ts"
+      - "script/test-management-score.ts"
+      - "script/test-tam-segment-mapping.ts"
+      - ".github/workflows/segment-filing-selection-test.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "server/curated-product-segments.ts"
+      - "server/management-score.ts"
+      - "server/analyze-route.ts"
+      - "server/sector-data.ts"
+      - "client/src/components/sections/Section2.tsx"
+      - "script/test-segment-filing-selection.ts"
+      - "script/test-management-score.ts"
+      - "script/test-tam-segment-mapping.ts"
+      - ".github/workflows/segment-filing-selection-test.yml"
+  workflow_dispatch: {}
+
+jobs:
+  segment-filing-selection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run segment filing selection
+        run: npx tsx script/test-segment-filing-selection.ts
+
+      - name: Run management score tests
+        run: npx tsx script/test-management-score.ts
+
+      - name: Run TAM segment mapping
+        run: npx tsx script/test-tam-segment-mapping.ts
