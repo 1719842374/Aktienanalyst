@@ -237,6 +237,22 @@ EZ-Serien `IRLTLT01EZM156N` und `IR3TIB01EZM156N`: der öffentliche `fredgraph.c
 
 Der Wächter in `script/test-vix-fred-retry-source.ts` lässt für `server/recession.ts` nur den vollständigen Diff von `da608133d2ae16cadc6c0c7d6b464dff4bddd8df` gegen `01bf608981b842f5457695c92b5800a59cfec94f` durch (`script/guard-approved-461.ts`, `git diff --full-index -U3`, Hunklage und Kontext). `reviewedHead` ist die Quelle dieses Diffs. Reihenfolge, Häufigkeit, derselbe Text an anderer Stelle und jeder weitere Hunk bleiben gesperrt. Das ist keine #326-Freigabe und keine Dateifreigabe. Sobald die Vergleichsbasis nicht mehr dieser Pin ist, gilt die Ausnahme nicht mehr. Der S10-VIX-Fehler wird davon nicht ausgenommen.
 
+### (h) Nachzug 09.12.2026, main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
+
+Diese Datei bleibt `Offen_`. `fertig_`/`Fertig_` werden nicht nach `Offen_` zurückgedreht. Auf main heißen die Recherche-Notizen bereits `fertig_2` bis `fertig_5`; das kam mit dem Merge und wird hier nicht umbenannt.
+
+Soll der drei offenen PRs: Last-Good bei pytrends `rate_limited` (#461), 429-Backoff ohne Score-Änderung (#371), begrenzter Retry (#298), n/a-Grund in der UI (#371). Der Google-Trends-Score (`googleReading`, Zonen, ×1,7, Max 11,9) bleibt.
+
+| Absicht | Ist auf main `9b0f7086` | Dieser Nachzug |
+|---|---|---|
+| Last-Good bei `rate_limited` | Nicht. `server/recession.ts` schreibt bei `rate_limited` den Cache mit `naReason` und gibt n/a zurück, auch wenn ein Druck innerhalb 48 h liegt | `acceptGoogleTrendsFetch` vor dem Schreiben. Der Druck bleibt, der Score bleibt, `fetchNote` ist `n/a — Google Trends 429` |
+| 429-Backoff (#371) | Nicht. Ein `trendsGet`, bei HTTP 429 sofort pytrends | `server/cache/google-trends-retry.ts`: 3 Versuche, 400 ms dann 800 ms, Deckel 2000 ms. `function scoreGoogleTrends(): IndicatorResult` bleibt |
+| Begrenzter Retry (#298) | Nicht | Dieselben 3 Versuche, Gesamtbudget 15 s, Retry-After nur darin, danach 15 min kein SerpApi. Der Fetch bleibt `trendsGet` → `fetchUrlResult` |
+| n/a-Grund in der UI | Teilweise. Geschlossener Slot: `recessionDashboardPartsB2.tsx` zeigt `google.value`, wenn es mit `n/a —` beginnt. Neben einem gehaltenen Druck fehlt der Grund | `fetchNote` in der Alterszeile und in der Indikatorzeile. Die Score-Zellen bleiben Zahlen |
+| Offizielle Trends-API | Nicht genutzt. `server/cache/google-trends-pytrends.ts` sagt „braucht Philip“ | Bleibt. Kein zweiter Abruf |
+
+`const raw = fetchUrl(url, 12000)` steht auf diesem main nicht. Der aktuelle Fetch-Pfad ist `trendsGet` → `fetchUrlResult`. Der wird nicht durch `execFile` ersetzt. Der Wächter pinnt danach den exakten Diff von `server/recession.ts` gegen `9b0f7086`. Eine andere Basis trägt die Ausnahme nicht.
+
 ---
 
 ## Future_3, Future_4, Future_5 (ein Thema)

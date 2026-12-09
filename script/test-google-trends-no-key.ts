@@ -134,6 +134,7 @@ console.log("\n=== rate_limited keeps a 20h last-good in memory and on disk ==="
   const first = scoreGoogleTrendsForTests();
   const stored = readGoogleTrendsCache();
   check("20h print is scored and not stale", first.value.startsWith("59") && first.weight === 1.7 && first.ageHours === 20 && first.isStale === false, `${first.value} age=${first.ageHours}`);
+  check("429/rate_limited keeps the score and sets the n/a reason", first.fetchNote === GOOGLE_TRENDS_RATE_LIMIT_NA && first.value.startsWith("59") && first.rawScore === 0 && first.weightedScore === 0 && first.maxWeighted === 11.9 && first.available !== false && stored?.naReason == null, `${first.fetchNote} raw=${first.rawScore}`);
   check("disk and memory still hold 59.1", stored?.value === 59.1 && readFileSync(file, "utf8") === before, JSON.stringify(stored));
   const second = scoreGoogleTrendsForTests();
   check("follow-up still scores the same print and asks again", second.value.startsWith("59") && second.weight === 1.7 && calls === 2 && readGoogleTrendsCache()?.value === 59.1, `calls=${calls} ${second.value}`);

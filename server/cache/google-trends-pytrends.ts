@@ -125,6 +125,8 @@ export function parsePytrendsMultiline(raw: string): Omit<PytrendsPrint, "ageHou
 export interface TrendsHttpResponse {
   status: number;
   body: string;
+  /** Raw Retry-After header when the curl write-out captured one. */
+  retryAfter?: string;
 }
 
 export type PytrendsOutcome =
