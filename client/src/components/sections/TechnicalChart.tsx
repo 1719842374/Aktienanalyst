@@ -28,7 +28,7 @@ import { treasury10YOverlaySeries, treasury10YWindowChange, TREASURY10Y_LABEL, t
 import { useMarketReal10Y } from "@/lib/useMarketReal10Y";
 import { REAL10Y_OVERLAY, formatReal10yTick, formatReal10yValue, real10yDomain, type Real10YMacroHistory } from "@/lib/real10yOverlay";
 import {
-  CONE_EDGE_LABEL, CONE_FORMULA, CONE_HORIZON_NAME, CONE_LEGEND, CONE_PARAMS, CONE_PROBABILITY_HINT, CONE_SOURCE, CONE_STYLE, attachConeSeries, coneDomainValues, coneHorizonLabel, coneIntervalLegend, coneMoveColor, coneMoveDirection, conePriceMovePct, formatConeMovePct, scenarioConeFromAnalysis, separateLabelYs,
+  CONE_EDGE_LABEL, CONE_FORMULA, CONE_HORIZON_NAME, CONE_LEGEND, CONE_PARAMS, CONE_PROBABILITY_HINT, CONE_SOURCE, CONE_STYLE, POS_NA, attachConeSeries, coneDomainValues, coneHorizonLabel, coneIntervalLegend, coneMoveColor, coneMoveDirection, conePriceMovePct, formatConeMovePct, formatConePosDe, scenarioConeFromAnalysis, separateLabelYs,
   type ConeMonteCarlo,
   type ConePlotFields, type LabelBox, type ScenarioCone,
 } from "@/lib/scenarioCone";
@@ -1309,7 +1309,12 @@ export function TechnicalChart({
           {scenarioCone.bandReason && <> · {scenarioCone.bandReason}</>}
           {" "}· 50%-Band und 80%-Band
           {" "}· {coneIntervalLegend("outer")} · {coneIntervalLegend("inner")}
-          {" "}· {scenarioCone.markers.map(m => `${m.price != null ? `${px(m.price)} · ` : ""}${m.caption}${m.sourceLabel ? ` · ${m.sourceLabel}` : ""}${m.formula ? ` · ${m.formula}` : ""}${m.posReason ? ` (${m.posReason})` : ""}`).join(" · ")}
+          {" "}· {scenarioCone.markers.map(m => {
+            const detail = [coneCaptionWithoutPos(m.caption, m.posText), m.sourceLabel, m.formula].filter(Boolean).join(" · ");
+            const price = m.price != null ? ` · ${px(m.price)}` : "";
+            const reason = m.posReason ? ` (${m.posReason})` : "";
+            return `${CONE_HORIZON_NAME[m.id]} ${coneOverlayPosPhrase(m.probability)}${price}${detail ? ` · ${detail}` : ""}${reason}`;
+          }).join(" · ")}
           {" "}· {CONE_SOURCE}
           {" "}· nur Anzeige, kein Score
           <div data-testid="cone-legend" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1604,6 +1609,34 @@ const CONE_HORIZON_LABEL_PX = 16;
 /** Zusätzlicher Luftabstand zwischen zwei Kegel-Zeilen, über das Aneinanderstoßen hinaus. */
 const CONE_LABEL_GAP_PX = 10;
 
+/**
+ * PoS am bestehenden Kegel-Label. formatConePosDe liefert „60 %“ oder „PoS n/a“.
+ * Das Wort PoS steht nur hinter einer Zahl. Fehlende PoS bleibt „PoS n/a“, der Grund
+ * bleibt posReason in Statuszeile und Titel. Keine neue Skala und keine neue Farbe.
+ */
+function coneOverlayPosPhrase(probability: number | null | undefined): string {
+  const formatted = formatConePosDe(probability);
+  if (formatted === POS_NA) return formatted;
+  return `${formatted} PoS`;
+}
+
+function coneOverlayPosLead(lead: string, probability: number | null): string {
+  const formatted = formatConePosDe(probability);
+  if (formatted === POS_NA) return lead;
+  const token = `${formatted} ·`;
+  const at = lead.indexOf(token);
+  if (at < 0) return lead;
+  return `${lead.slice(0, at)}${coneOverlayPosPhrase(probability)} ·${lead.slice(at + token.length)}`;
+}
+
+/** Caption enthält posText schon. Die Statuszeile lässt diese Kopie weg. */
+function coneCaptionWithoutPos(caption: string, posText: string): string {
+  const token = ` ${posText}`;
+  const at = caption.indexOf(token);
+  if (at < 0) return caption;
+  return `${caption.slice(0, at)}${caption.slice(at + token.length)}`.trim();
+}
+
 function coneMoveParts(anchor: number, price: number): { text: string; color: string; direction: "up" | "down" | "flat" } | null {
   const pct = conePriceMovePct(anchor, price);
   const direction = coneMoveDirection(pct);
@@ -1695,8 +1728,8 @@ function ConeEndLabels({
             fontSize={CONE_HORIZON_LABEL_PX}
             fontWeight={600}
           >
-            <title>{[m.caption, m.formula, m.posReason].filter(Boolean).join(" · ")}</title>
-            <tspan fill={markerFill(m.id)} data-testid={`cone-pos-${m.id}`}>{line.lead}</tspan>
+            <title>{[coneOverlayPosPhrase(m.probability), m.caption, m.formula, m.posReason].filter(Boolean).join(" · ")}</title>
+            <tspan fill={markerFill(m.id)} data-testid={`cone-pos-${m.id}`}>{coneOverlayPosLead(line.lead, m.probability)}</tspan>
             <tspan fill={coneMoveColor(line.direction)} data-direction={line.direction}>{line.move}</tspan>
           </text>
         );
@@ -1782,8 +1815,8 @@ function ConeTooltipRows({ p, formatPx, cone, priceSymbol, priceFactor }: { p: C
     });
     if (!marker || !line) return null;
     return (
-      <div key={id} className="flex justify-between gap-3" title={[caption, marker.formula, marker.posReason].filter(Boolean).join(" · ") || undefined} data-testid={`cone-tip-${id}`}>
-        <span style={{ color: markerFill(id) }}>{line.lead}</span>
+      <div key={id} className="flex justify-between gap-3" title={[coneOverlayPosPhrase(marker.probability), caption, marker.formula, marker.posReason].filter(Boolean).join(" · ") || undefined} data-testid={`cone-tip-${id}`}>
+        <span style={{ color: markerFill(id) }}>{coneOverlayPosLead(line.lead, marker.probability)}</span>
         <span className="font-mono" data-testid="cone-move" data-direction={line.direction} style={{ color: coneMoveColor(line.direction) }}>{line.move}</span>
       </div>
     );
