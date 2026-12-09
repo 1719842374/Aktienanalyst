@@ -139,12 +139,28 @@ try {
     check("KI-Zeile steht vor der Ø-Peers-Zeile", kiAt >= 0 && avgAt > kiAt);
 
     const missing = renderPeer(analysis([company("SNY")]), [{ ...kiRow("GM"), pe: null, marketCap: null }]);
-    check("fehlende KI-Kennzahl nennt den Grund", missing.includes("n/a — keine FMP-Kennzahl"));
+    const gmAt = missing.indexOf('data-testid="row-peer-ki-GM"');
+    const gmRow = gmAt >= 0 ? missing.slice(gmAt, missing.indexOf("</tr>", gmAt) + 5) : "";
+    check(
+      "fehlende KI-Kennzahl zeigt den Strich von main",
+      gmRow.includes(">—<") && !gmRow.includes("n/a — keine FMP-Kennzahl"),
+      gmRow.includes("n/a — keine FMP-Kennzahl") ? "neuer n/a-Text" : "Strich fehlt in der KI-Zeile",
+    );
 
     const onlyKi = renderPeer(analysis([]), [kiRow("LLY")]);
     const onlyTable = scoredTable(onlyKi);
     check("ohne FMP-Peers bleibt die KI-Zeile in der Tabelle", onlyTable.includes('data-testid="row-peer-ki-LLY"'));
     check("ohne FMP-Peers keine Seitenliste", !onlyKi.includes('data-testid="peer-ki-side-list"'));
+
+    const withoutPc = renderPeer({ ...analysis([]), peerComparison: undefined } as StockAnalysis, [kiRow("LLY")]);
+    check(
+      "ohne peerComparison bleibt die KI-Seitenliste",
+      withoutPc.includes('data-testid="peer-empty"')
+        && withoutPc.includes('data-testid="peer-ki-side-list"')
+        && withoutPc.includes('data-testid="row-peer-ki-LLY"'),
+    );
+    check("ohne peerComparison keine gescorte Tabelle", !withoutPc.includes('data-testid="peer-scored-table"'));
+    check("ohne peerComparison kein neuer n/a-Text", !withoutPc.includes("n/a — keine FMP-Kennzahl"));
   }
 
   console.log("\n=== User +LLY darf in der gescorten Tabelle stehen ===");

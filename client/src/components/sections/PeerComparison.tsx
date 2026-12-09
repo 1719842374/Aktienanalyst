@@ -167,6 +167,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
           </div>
         )}
         {overrideControls}
+        <KiSideList peers={kiPeers} />
       </div>
     );
   }
@@ -650,12 +651,6 @@ function KiBadge({ testId }: { testId?: string }) {
   );
 }
 
-function kiMetric(key: string, value: number | null | undefined, decimals: number, suffix: string): string {
-  const sanitized = sanitizedMetricValue(key, value);
-  if (sanitized == null) return "n/a — keine FMP-Kennzahl";
-  return `${fmt(sanitized, decimals)}${suffix}`;
-}
-
 function KiPeerRow({ peer, cols, trailingCell }: { peer: PeerNaFill; cols: PeerCol[]; trailingCell: boolean }) {
   return (
     <tr className="bg-violet-500/5" data-testid={`row-peer-ki-${peer.ticker}`} title="KI-Vorschlag. Kennzahlen von FMP, nicht in Ø Peers und nicht score-wirksam.">
@@ -663,18 +658,60 @@ function KiPeerRow({ peer, cols, trailingCell }: { peer: PeerNaFill; cols: PeerC
         {peer.ticker}
         <KiBadge testId={`badge-peer-ki-${peer.ticker}`} />
       </td>
-      <td className="py-1.5 px-1 text-right font-mono tabular-nums text-[11px]">
-        {peer.marketCap == null || !Number.isFinite(peer.marketCap) ? "n/a — keine FMP-Kennzahl" : fmtCap(peer.marketCap)}
-      </td>
+      <td className="py-1.5 px-1 text-right font-mono tabular-nums text-[11px]">{fmtCap(peer.marketCap)}</td>
       {cols.map(c => {
         const val = (peer as unknown as Record<string, number | null | undefined>)[c.key];
         return (
           <td key={c.key} className="py-1.5 px-1 text-right font-mono tabular-nums text-[11px]">
-            {kiMetric(c.key, val, c.decimals, c.suffix)}
+            {fmtMetric(c.key, val, c.decimals, c.suffix)}
           </td>
         );
       })}
       {trailingCell ? <td></td> : null}
     </tr>
+  );
+}
+
+const KI_ONLY_COLS: PeerCol[] = [
+  { key: "pe", label: "P/E", lowerIsBetter: true, decimals: 1, suffix: "" },
+  { key: "peg", label: "PEG", lowerIsBetter: true, decimals: 2, suffix: "" },
+  { key: "ps", label: "P/S", lowerIsBetter: true, decimals: 1, suffix: "" },
+  { key: "pb", label: "P/B", lowerIsBetter: true, decimals: 1, suffix: "" },
+  { key: "epsGrowth1Y", label: "EPS 1Y", lowerIsBetter: false, decimals: 1, suffix: "%" },
+  { key: "epsGrowth5Y", label: "EPS 5Y", lowerIsBetter: false, decimals: 1, suffix: "%" },
+  { key: "roic", label: "ROIC (FY)", lowerIsBetter: false, decimals: 1, suffix: "%" },
+  { key: "roic5Y", label: "ROIC 5Y Ø", lowerIsBetter: false, decimals: 1, suffix: "%" },
+];
+
+function KiSideList({ peers }: { peers: PeerNaFill[] }) {
+  if (peers.length === 0) return null;
+  return (
+    <div className="space-y-1" data-testid="peer-ki-side-list">
+      <div className="text-[10px] text-violet-700 dark:text-violet-300">
+        KI-Namen · nicht in der Peer-Tabelle · Kennzahlen von FMP
+      </div>
+      <KiOnlyPeerTable peers={peers} />
+    </div>
+  );
+}
+
+function KiOnlyPeerTable({ peers }: { peers: PeerNaFill[] }) {
+  return (
+    <div className="overflow-x-auto -mx-1">
+      <table className="w-full text-[11px]">
+        <thead>
+          <tr className="border-b border-border">
+            <th className="text-left py-1.5 px-1.5 text-muted-foreground font-medium">Ticker</th>
+            <th className="text-right py-1.5 px-1 text-muted-foreground font-medium">Mkt Cap</th>
+            {KI_ONLY_COLS.map(c => (
+              <th key={c.key} className="text-right py-1.5 px-1 text-muted-foreground font-medium">{c.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border/40">
+          {peers.map(p => <KiPeerRow key={p.ticker} peer={p} cols={KI_ONLY_COLS} trailingCell={false} />)}
+        </tbody>
+      </table>
+    </div>
   );
 }
