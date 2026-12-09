@@ -92,3 +92,35 @@ Die Abschnitte oben bleiben der Plan vom 26.10. Peer-Preis ist `GET /api/chart/p
 | Schätzung | — | Badge `Schätzung` plus Quelle und Formel | Badge nur, wenn der Hinweis `Schätzung` enthält. Berichtete Fallbacks bleiben `Fallback:` |
 | Negatives EPS | wird angezeigt | bleibt angezeigt (#434) | keine Untergrenze, Test mit EPS −1 |
 | Pins / Score | VOW3 4.735718, SAP 5.174758, MSFT 4.058138, buildBias 5.6381 | unverändert | Overlay-Test prüft die drei Pins. analyze-route, researcher, schema unangetastet |
+
+---
+
+## Soll-Ist, 02.11.2026
+
+Die Tabelle oben bleibt der Stand vom 26.10.2026. Der Peer-Kurs läuft über `GET /api/chart/peer-price/:symbol?from&to`, nicht über `GET /api/chart/peer/:symbol`.
+
+| Plot | Soll 26.10. | Ist |
+| --- | --- | --- |
+| Earnings Yield | EBIT / EV | `TTM-EPS / Kurs`. Fehlt das Fenster, wird das jüngste negative Quartal mit `QUARTER_ANNUALIZATION_FACTOR` (Default 4) auf dieselbe Skala gehoben. Badge `Schätzung: Quartal annualisiert` |
+| ROIC 5Y | NOPAT / Invested Capital | Quartals-TTM, danach 5J-Mittel |
+| Peer-Kurs | `GET /api/chart/peer/:symbol` | `GET /api/chart/peer-price/:symbol?from&to` |
+| Peer-ROIC | dieselbe Peer-Route | `GET /api/chart/roic/:symbol` |
+
+---
+
+## Soll-Ist, 09.12.2026 — Merge auf main 9b0f7086
+
+Dieselbe Lage wie in `WORK_EARNINGS_YIELD_ROIC_IMPLEMENTATION.md`. Annualisierung fehlte auf main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`. Diese Datei bleibt `WORK_`, nicht `fertig_`.
+
+| Plot | Soll | Ist nach dem Merge |
+| --- | --- | --- |
+| Earnings Yield | Negativ unter 0 % mit Nulllinie. Einzelquartal `× 4`, Badge `Schätzung: Quartal annualisiert`, Formel im Tooltip. | Linie `_eyNeg` rot, `_eyPos` bleibt, Nulllinie auf der Fund-Achse. `earningsYieldKnown` bleibt für den Tooltip, auch wenn die Linie aus ist. |
+| Real10Y | DFII10 immer im Chart. | Overlay unverändert gegenüber main. |
+| Peer-Kurs | `GET /api/chart/peer-price/:symbol?from&to` | unverändert. |
+| Score und Entry | byte-gleich zu main. | keine Score-Datei in diesem Diff. |
+
+---
+
+## Soll-Ist, 09.12.2026 — EPS nach USD
+
+Dieselbe Lage wie in `WORK_EARNINGS_YIELD_ROIC_IMPLEMENTATION.md`. Der Plot rechnet `EPS der Berichtswährung × yahooFxCloses(Währung, USD) am Kurstag / USD-Schluss`. ROIC bleibt eine Prozentlinie. Real10Y (DFII10) bleibt.

@@ -34,7 +34,7 @@ import {
 } from "@/lib/scenarioCone";
 import { useEarningsYield, usePeerPriceBars, useRoicSeries } from "@/lib/useFundamentalSeries";
 import { FUNDAMENTAL_PEER_ROW_CLASS } from "@/lib/fundamentalOverlayLayout";
-import { EARNINGS_YIELD_FORMULA, ROIC_FORMULA, estimateBadge, joinFundamentalsOntoPrices, latestFinite, percentAxisDomain, type FundJoinPoint } from "@shared/earnings-yield-roic";
+import { EARNINGS_YIELD_FORMULA, QUARTER_ANNUALIZED_BADGE, ROIC_FORMULA, TTM_INCOMPLETE_BADGE, estimateBadge, joinFundamentalsOntoPrices, latestFinite, percentAxisDomain, type FundJoinPoint, type PriceFx } from "@shared/earnings-yield-roic";
 import {
   paintPhaseRows, TA_PHASE_BADGE, TA_PHASE_STROKE,
   type TaPhase,
@@ -198,6 +198,24 @@ function priceDomain(points: WindowPoint[], visible: Set<MAKey>, showBB: boolean
   if (!isFinite(min) || !isFinite(max)) return [0, 1];
   const pad = min === max ? (Math.abs(min) * 0.05 || 1) : (max - min) * 0.05;
   return [min - pad, max + pad];
+}
+
+function firstEpsCurrency(ey: { quarters?: { currency?: string | null }[]; ttmPrints?: { currency?: string | null }[]; annualEps?: { currency?: string | null }[] } | null | undefined): string {
+  const rows = [...(ey?.quarters ?? []), ...(ey?.ttmPrints ?? []), ...(ey?.annualEps ?? [])];
+  const hit = rows.find(row => row.currency && row.currency.trim());
+  return (hit?.currency ?? "").trim().toUpperCase();
+}
+
+/** EPS-Währung gegen den USD-Kurs. Die Tagesreihe kommt aus der Earnings-Yield-Antwort (yahooFxCloses). */
+export function priceFxForEarningsYield(
+  priceCurrency: string | null | undefined,
+  ey: { quarters?: { currency?: string | null }[]; ttmPrints?: { currency?: string | null }[]; annualEps?: { currency?: string | null }[]; fxHistory?: PriceFx["history"] } | null | undefined,
+): PriceFx | null {
+  const history = ey?.fxHistory ?? [];
+  const from = firstEpsCurrency(ey);
+  const to = (priceCurrency ?? "").trim().toUpperCase();
+  if (history.length === 0 || !from || !to || from === to) return null;
+  return { from, to, rate: 0, history };
 }
 
 export function TechnicalChart({
@@ -607,14 +625,7 @@ export function TechnicalChart({
       ttmPrints: fundActive ? (eyQuery.data?.ttmPrints ?? []) : null,
       annualEps: fundActive ? (eyQuery.data?.annualEps ?? []) : null,
       priceCurrency: data.currency ?? null,
-      priceFx: data.currencyInfo?.converted && eyQuery.data?.fxHistory && eyQuery.data.fxHistory.length > 0
-        ? {
-            from: data.currencyInfo.reportedCurrency,
-            to: data.currencyInfo.tradingCurrency,
-            rate: data.currencyInfo.fxRate,
-            history: eyQuery.data.fxHistory,
-          }
-        : null,
+      priceFx: priceFxForEarningsYield(data.currency, eyQuery.data),
       roic: fundActive ? (roicQuery.data?.points ?? null) : null,
       roicSeriesNote: !fundActive
         ? null
@@ -1919,6 +1930,8 @@ function PricePane({
   const t10yMax = t10y ? Math.max(0, ...t10y.map(p => p.yieldPct ?? 0)) : 0;
   const rightAxis = !!dividend || !!credit || !!t10y || !!real10y || !!fund;
   const fundDomain = percentAxisDomain((fund ?? []).flatMap(p => [p.earningsYieldPct, p.roicPct, p.peerRoicPct]));
+  const eyBelowZero = (fund ?? []).some(p => p.earningsYieldPct != null && p.earningsYieldPct < 0);
+  const fundAxis: [number, number] = eyBelowZero ? [Math.min(fundDomain[0], 0), Math.max(fundDomain[1], 0)] : fundDomain;
   const peerDivMax = peerDividend ? Math.max(0, ...peerDividend.map(p => p.yieldPct ?? 0)) : 0;
   const divMax = dividend ? Math.max(0, ...dividend.points.map(p => p.yieldPct ?? 0), peerDivMax) : 0;
   const divAxisMax = Math.max(1, Math.ceil(divMax * 1.15));
@@ -2012,7 +2025,7 @@ function PricePane({
           <YAxis
             yAxisId="fund"
             orientation="right"
-            domain={fundDomain}
+            domain={fundAxis}
             width={40}
             tick={{ fontSize: narrow ? 10 : 9, fill: "#0ea5e9" }}
             tickFormatter={(v: number) => `${v.toFixed(1)}%`}
@@ -2245,8 +2258,14 @@ function PricePane({
             isAnimationActive={false}
           />
         )}
+        {fund && eyBelowZero && (
+          <ReferenceLine yAxisId="fund" y={0} stroke="#ef4444" strokeDasharray="3 3" strokeWidth={1} />
+        )}
         {fund && (
-          <Line yAxisId="fund" type="monotone" dataKey="_ey" name="Earnings Yield" stroke="#0ea5e9" strokeWidth={1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+          <Line yAxisId="fund" type="monotone" dataKey="_eyPos" name="Earnings Yield" stroke="#0ea5e9" strokeWidth={1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+        )}
+        {fund && (
+          <Line yAxisId="fund" type="monotone" dataKey="_eyNeg" name="Earnings Yield negativ" stroke="#ef4444" strokeWidth={1.5} dot={false} connectNulls={false} isAnimationActive={false} />
         )}
         {fund && (
           <Line yAxisId="fund" type="stepAfter" dataKey="_roic" name="ROIC" stroke="#84cc16" strokeWidth={1.5} strokeDasharray="4 2" dot={false} connectNulls={false} isAnimationActive={false} />
@@ -2718,8 +2737,15 @@ function DividendOverlayStatus({ series, history, loading, failed, formatDateFul
 
 type FundFields = {
   _ey?: number | null;
+  _eyPos?: number | null;
+  _eyNeg?: number | null;
   _eyKnown?: number | null;
   _eyNote?: string | null;
+  _eyEps?: number | null;
+  _eyEpsCcy?: string | null;
+  _eyEpsDate?: string | null;
+  _eySource?: string | null;
+  _eyBadge?: string | null;
   _roic?: number | null;
   _roicKnown?: number | null;
   _roicNote?: string | null;
@@ -2739,8 +2765,15 @@ function withFundOverlay<T extends WindowPoint>(points: T[], series: FundJoinPoi
     return {
       ...pt,
       _ey: f?.earningsYieldPct ?? null,
+      _eyPos: f?.earningsYieldPct != null && f.earningsYieldPct >= 0 ? f.earningsYieldPct : null,
+      _eyNeg: f?.earningsYieldPct != null && f.earningsYieldPct < 0 ? f.earningsYieldPct : null,
       _eyKnown: f?.earningsYieldKnown ?? null,
       _eyNote: f?.earningsYieldNote ?? null,
+      _eyEps: f?.earningsYieldEps ?? null,
+      _eyEpsCcy: f?.earningsYieldEpsCurrency ?? null,
+      _eyEpsDate: f?.earningsYieldEpsDate ?? null,
+      _eySource: f?.earningsYieldSource ?? null,
+      _eyBadge: f?.earningsYieldBadge ?? null,
       _roic: f?.roicPct ?? null,
       _roicKnown: f?.roicKnown ?? null,
       _roicNote: f?.roicNote ?? null,
@@ -2818,10 +2851,13 @@ function FundTooltipRows({ p }: { p: FundFields }) {
   const roic = p._roicKnown ?? null;
   return (
     <div className="mt-1 pt-1 border-t border-border max-w-[280px] whitespace-normal">
-      <div className="flex justify-between gap-3" data-testid="tooltip-earnings-yield"><span className="text-sky-500">Earnings Yield</span><span className="font-mono">{fmtPctOrNote(ey, ey != null ? null : p._eyNote)}</span></div>
+      <div className="flex justify-between gap-3" data-testid="tooltip-earnings-yield"><span className={ey != null && ey < 0 ? "text-red-500" : "text-sky-500"}>Earnings Yield</span><span className={`font-mono${ey != null && ey < 0 ? " text-red-500" : ""}`}>{fmtPctOrNote(ey, ey != null ? null : p._eyNote)}</span></div>
+      {p._eyEps != null && <div data-testid="earnings-yield-eps">EPS {p._eyEps}{p._eyEpsCcy ? ` ${p._eyEpsCcy}` : ""} am {p._eyEpsDate ?? "—"}</div>}
+      {p._eySource ? <div data-testid="earnings-yield-source">Quelle: {p._eySource}</div> : null}
+      {p._eyBadge === TTM_INCOMPLETE_BADGE || p._eyBadge === QUARTER_ANNUALIZED_BADGE ? <div data-testid="earnings-yield-incomplete-badge">{p._eyBadge}</div> : null}
       {ey != null && p._eyNote ? <div className="text-muted-foreground">{p._eyNote}</div> : null}
       <EstimateBadge note={ey != null ? p._eyNote : null} />
-      <div className="text-muted-foreground">Formel: {EARNINGS_YIELD_FORMULA}</div>
+      {p._eyNote?.includes("Formel:") ? null : <div className="text-muted-foreground">Formel: {EARNINGS_YIELD_FORMULA}</div>}
       <div className="flex justify-between gap-3" data-testid="tooltip-roic"><span className="text-lime-500">ROIC</span><span className="font-mono">{fmtPctOrNote(roic, roic != null ? null : p._roicNote)}</span></div>
       {roic != null && p._roicNote ? <div className="text-muted-foreground">{p._roicNote}</div> : null}
       <EstimateBadge note={roic != null ? p._roicNote : null} />
@@ -2876,6 +2912,8 @@ function FundamentalOverlayStatus({
 }) {
   const base = "mt-1 text-[10px] text-muted-foreground break-words";
   const ey = !showEy ? null : eyLoading ? "wird geladen …" : eyLatest.value != null ? `${eyLatest.value.toFixed(1)} %` : (eyLatest.note ?? eyNote ?? "n/a — keine Earnings-Yield-Punkte");
+  const eyNegative = eyLatest.value != null && eyLatest.value < 0;
+  const eyFormulaInNote = eyLatest.note?.includes("Formel:") === true;
   const roic = !showRoic ? null : roicLoading ? "wird geladen …" : roicLatest.value != null ? `${roicLatest.value.toFixed(1)} %` : (roicLatest.note ?? roicNote ?? "n/a — keine ROIC-Punkte");
   let peerRoic: string | null = null;
   let peerPrice: string | null = null;
@@ -2894,7 +2932,7 @@ function FundamentalOverlayStatus({
   const sourceText = (source: string | null) => source ? ` Quelle: ${source}.` : "";
   return (
     <div className={base} data-testid="fundamental-overlay-status">
-      {ey != null && <div data-testid="status-earnings-yield">Earnings Yield: {ey}. Formel: {EARNINGS_YIELD_FORMULA}.{eyLatest.note ? ` ${eyLatest.note}` : ""}{eyLatest.value != null && eyNote ? ` ${eyNote}` : ""}{sourceText(eySource)} Kein Score-Einfluss.</div>}
+      {ey != null && <div data-testid="status-earnings-yield">Earnings Yield: <span className={eyNegative ? "text-red-500 font-medium" : ""}>{ey}</span>.{eyFormulaInNote ? "" : ` Formel: ${EARNINGS_YIELD_FORMULA}.`}{eyLatest.note ? ` ${eyLatest.note}` : ""}{eyLatest.value != null && eyNote ? ` ${eyNote}` : ""}{sourceText(eySource)} Kein Score-Einfluss.</div>}
       {roic != null && <div data-testid="status-roic">{roicLabel}: {roic}. Formel: {roicFormula}.{roicLatest.note ? ` ${roicLatest.note}` : ""}{roicLatest.value != null && roicNote ? ` ${roicNote}` : ""}{sourceText(roicSource)} Kein Score-Einfluss.</div>}
       {peerRoic != null && <div data-testid="status-fund-peer">Peer-ROIC: {peerRoic}. Formel: {peerRoicFormula}.{sourceText(peerRoicSource)} Kein Score-Einfluss.</div>}
       {peerPrice != null && <div data-testid="status-fund-peer-price">Peer-Kurs: {peerPrice}. Kein Score-Einfluss.</div>}
