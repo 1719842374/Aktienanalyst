@@ -1,6 +1,6 @@
 /**
- * Lage-Satz und signal_v1: fehlende Durchreichung, keine neue Formel.
- * Ungefüllte Ticker behalten den bisherigen Satz und kein Signal-Feld.
+ * Lage-Satz folgt der #562-Rechnung (Badge, sonst gespeichertes Rating, sonst n/a).
+ * signal_v1 bleibt nur auf gefüllten Heimatbörsen-Reihen. Keine neue Formel.
  *
  * Run: npx tsx --tsconfig script/tsconfig.jsx.json script/test-lage-signal-pass.ts
  */
@@ -40,10 +40,10 @@ check("SCOTF sagt das Rating, nicht neutral", scotfLage.startsWith("Scout24 ist 
 const scotfOhne = lage({ ticker: "SCOTF", companyName: "Scout24", historyDataSource: "yahoo-home" });
 check("gefüllte Reihe ohne Rating sagt n/a", scotfOhne.startsWith("Scout24 ist n/a.") && !/ist neutral/.test(scotfOhne), scotfOhne);
 
-console.log("\n=== Ungefüllte Ticker bleiben beim bisherigen Satz ===");
+console.log("\n=== Ungefüllte Ticker: Satz aus dem gespeicherten Rating, kein Signal-Feld ===");
 for (const ticker of ["AAPL", "NVO", "ASML", "TM", "VOD.L", "SPY"]) {
   const sentence = lage({ ticker, companyName: ticker, historyDataSource: "fmp", biasFix: { overallRating: "ATTRAKTIV" } });
-  check(`${ticker} Lage-Satz bleibt „ist neutral“`, sentence.startsWith(`${ticker} ist neutral.`), sentence);
+  check(`${ticker} Lage-Satz nimmt das gespeicherte Rating`, sentence.startsWith(`${ticker} ist attraktiv.`), sentence);
   check(`${ticker} kein Signal-Feld`, signalV1ForResponse("fmp", {
     dataComplete: { overall: true }, dcfApplicable: true, invDcf: 80, price: 100,
     fiscalQualifies: false, cappedBy: null, cappedBySeverity: null, crv: 1.2,
@@ -54,9 +54,11 @@ for (const ticker of ["AAPL", "NVO", "ASML", "TM", "VOD.L", "SPY"]) {
   }) === undefined);
 }
 
-console.log("\n=== gesetztes s17Verdict gewinnt, Formel unangetastet ===");
+console.log("\n=== gespeichertes Rating vor gesetztem Urteil, Formel unangetastet ===");
 const pinned = lage({ ticker: "AAPL", companyName: "Apple", historyDataSource: "yahoo-home", s17Verdict: "NEUTRAL", biasFix: { overallRating: "LEICHT ATTRAKTIV" } });
-check("explizites NEUTRAL bleibt", pinned.startsWith("Apple ist neutral."), pinned);
+check("gespeichertes Rating gewinnt vor explizitem NEUTRAL", pinned.startsWith("Apple ist leicht attraktiv."), pinned);
+const explicitOnly = lage({ ticker: "AAPL", companyName: "Apple", s17Verdict: "NEUTRAL" });
+check("ohne Rating bleibt ein gesetztes NEUTRAL", explicitOnly.startsWith("Apple ist neutral."), explicitOnly);
 check("Schwelle 6,5 unverändert", overallRatingFromScore(6.49) === "NEUTRAL" && overallRatingFromScore(6.5) === "LEICHT ATTRAKTIV");
 
 console.log("\n=== signal_v1: dieselbe Regel, nur durchgereicht ===");
