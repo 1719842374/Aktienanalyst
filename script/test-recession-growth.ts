@@ -29,6 +29,7 @@ import {
   REALIZED_FORMULA_HOLDINGS,
   weightedHoldingsForward,
   weightedHoldingsRealized,
+  isNearZeroEpsBase,
   yoyFromAnnualEps,
   type RecessionGrowthBody,
 } from "../shared/recession-growth";
@@ -471,24 +472,51 @@ function annualIncome(base: number): { date: string; epsDiluted: number }[] {
   return rows;
 }
 
-await ok("gewichtetes Jahres-YoY lässt ein einzelnes Gewicht aus und füllt kein fehlendes Jahr mit 0", () => {
-  const solo = weightedHoldingsRealized([
+await ok("unter der Mehrheit des Fonds kein Index-YoY, fehlendes Jahr wird nicht mit 0 gefüllt", () => {
+  const thin = weightedHoldingsRealized([
     { symbol: "AAA", weight: 20, prints: [{ date: "2024-12-31", yoyPct: 10 }] },
-  ]);
-  assert.equal(solo.available, false);
+  ], "2026-12-09");
+  assert.equal(thin.available, false);
+  if (!thin.available) {
+    assert.match(thin.reason, /minIndexCoverage/);
+    assert.match(thin.reason, /2026-12-09/);
+    assert.match(thin.reason, /kein früheres Jahr/);
+  }
   const mixed = weightedHoldingsRealized([
-    { symbol: "AAA", weight: 20, prints: [{ date: "2023-12-31", yoyPct: 10 }, { date: "2024-12-31", yoyPct: 20 }] },
-    { symbol: "BBB", weight: 10, prints: [{ date: "2024-12-31", yoyPct: 5 }] },
-  ]);
+    { symbol: "AAA", weight: 40, prints: [{ date: "2023-12-31", yoyPct: 10 }, { date: "2024-12-31", yoyPct: 20 }] },
+    { symbol: "BBB", weight: 25, prints: [{ date: "2024-12-31", yoyPct: 5 }] },
+  ], "2026-12-09");
   assert.equal(mixed.available, true);
   if (mixed.available) {
     assert.deepEqual(mixed.prints.map(p => p.date), ["2024-12-31"]);
-    assert.ok(Math.abs(mixed.prints[0].yoyPct - (20 * 20 + 10 * 5) / 30) < 1e-9);
+    assert.ok(Math.abs(mixed.prints[0].yoyPct - (40 * 20 + 25 * 5) / 65) < 1e-9);
     assert.equal(mixed.formula, REALIZED_FORMULA_HOLDINGS);
+    assert.match(mixed.note, /Snapshot|Deckung|Namen/);
   }
 });
 
-await ok("Holdings-EPS-YoY liefert Median, Kegel und Growth Gap; g* bleibt aus", async () => {
+await ok("YoY auf zusammengebrochener Basis entfällt, der Einbruch von einer normalen Basis bleibt", () => {
+  const levels: { date: string; eps: number }[] = [];
+  for (let year = 2012; year <= 2020; year++) levels.push({ date: `${year}-12-31`, eps: 10 });
+  levels.push({ date: "2021-12-31", eps: 0.2 });
+  levels.push({ date: "2022-12-31", eps: 10 });
+  const prints = yoyFromAnnualEps(levels);
+  assert.equal(prints.some(p => p.date === "2021-12-31"), true);
+  assert.equal(prints.some(p => p.date === "2022-12-31"), false);
+  assert.equal(isNearZeroEpsBase(levels.filter(r => r.date <= "2021-12-31").map(r => r.eps), 0.2), true);
+  const calm = yoyFromAnnualEps([
+    { date: "2020-12-31", eps: 10 },
+    { date: "2021-12-31", eps: 11 },
+  ]);
+  assert.equal(calm.length, 1);
+  const negative = yoyFromAnnualEps([
+    { date: "2020-12-31", eps: -1 },
+    { date: "2021-12-31", eps: 5 },
+  ]);
+  assert.equal(negative.length, 0);
+});
+
+await ok("Top-Holdings unter der Mehrheit bleiben n/a, Forward und g* unverändert", async () => {
   const { loadRecessionGrowth } = await import("../server/recession-growth");
   const body = await loadRecessionGrowth("VGK", {
     loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 70 }], source: "yahoo" as const, error: null }),
@@ -524,20 +552,15 @@ await ok("Holdings-EPS-YoY liefert Median, Kegel und Growth Gap; g* bleibt aus",
     fmpAvailable: true,
     today: "2026-12-09",
   });
-  assert.equal(body.realizedError, null);
-  assert.equal(body.stats.available, true);
-  if (body.stats.available) {
-    assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
-    assert.ok(Number.isFinite(body.stats.median10y));
-    assert.ok(body.stats.coneHigh === body.stats.median10y + GROWTH_GAP_PARAMS.coneSigma * body.stats.std10y);
-  }
+  assert.equal(body.stats.available, false);
+  assert.match(body.realizedError ?? "", /minIndexCoverage/);
+  assert.match(body.realizedError ?? "", /2026-12-09/);
+  assert.equal(body.realized.length, 0);
   assert.equal(body.forward.available, true);
-  assert.equal(body.growthGap.available, true);
+  assert.equal(body.growthGap.available, false);
   assert.equal(body.gStar.available, false);
   if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
   assert.equal(body.impliedGap.available, false);
-  assert.match(body.realizedSource, /Σ/);
-  assert.match(body.consensusTrace, /statt ASML\.AS/);
 });
 
 await ok("Pins und Score-Pfade bleiben", () => {

@@ -1,6 +1,6 @@
 /**
  * Lädt Kurs, FMP-YoY, optional Multpl-Fallback, Forward und VIX für die Growth-Karte.
- * FMP ist primär (ETF-Abschluss, sonst Top-Holdings × Konstituenten-EPS).
+ * FMP-Abschluss des ETF zuerst. Top-Holdings nur ab Mehrheit des Fondsgewichts, sonst n/a.
  * Multpl nur für SPY, wenn FMP keine ausreichende Reihe liefert.
  * Nur Anzeige. Fehlende Quelle → n/a mit Grund, kein Ersatzwert.
  */
@@ -25,6 +25,8 @@ import {
   epsPairFromYahooHtml,
   forwardFromYahooQuoteSummary,
   holdingsFromYahooHtml,
+  holdingsFundFraction,
+  holdingsIndexGapReason,
   multplGrowthPrints,
   nextConsensusEps,
   weightsFromHoldingsPayload,
@@ -233,12 +235,22 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
     return { prints: [], source: "FMP Holdings", error: NOT_CONFIGURED, frequency: null, trace: "" };
   }
   const book = await weightsFor(index, deps);
+  const trace = book.notes.join("; ");
   if (!book.weights.length) {
-    const trace = book.notes.join("; ");
     return {
       prints: [],
       source: "FMP Holdings",
       error: `n/a — keine Holdings-Gewichte. ${trace}`.trim(),
+      frequency: null,
+      trace,
+    };
+  }
+  const fraction = holdingsFundFraction(book.weights);
+  if (fraction == null || !(fraction > GROWTH_HOLDINGS_PARAMS.minIndexCoverage)) {
+    return {
+      prints: [],
+      source: "FMP Holdings",
+      error: holdingsIndexGapReason(fraction ?? 0, deps.today),
       frequency: null,
       trace,
     };
@@ -250,10 +262,10 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
     const prints = await yoyForHolding(row.symbol, deps, incomeNotes);
     rows.push({ symbol: row.symbol, weight: row.weight, prints });
   }
-  const weighted = weightedHoldingsRealized(rows);
-  const trace = incomeNotes.join("; ");
+  const weighted = weightedHoldingsRealized(rows, deps.today);
+  const incomeTrace = incomeNotes.join("; ");
   if (!weighted.available) {
-    return { prints: [], source: "FMP Holdings", error: `${weighted.reason}. ${trace}`.trim(), frequency: null, trace };
+    return { prints: [], source: "FMP Holdings", error: `${weighted.reason}. ${incomeTrace}`.trim(), frequency: null, trace: incomeTrace };
   }
   return {
     prints: weighted.prints,
