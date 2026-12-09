@@ -7,9 +7,7 @@ import {
   FRAGILITY_ERROR_REST,
   FRAGILITY_K_HELP,
   FRAGILITY_KI_TITLE,
-  FRAGILITY_LEVEL_HELP,
   FRAGILITY_LOADING,
-  FRAGILITY_NEAR_BAND,
   FRAGILITY_ONLY_DISPLAY,
   FRAGILITY_UNCOMPUTED,
   FRAGILITY_UNCOMPUTED_DETAIL,
@@ -20,6 +18,7 @@ import {
   fragilityPhase,
   fragilitySectionDigits,
   levelStyle,
+  levelTooltipText,
   markerPct,
   naBand,
   nearThreshold,
@@ -173,9 +172,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
   const near = nearThreshold(fragility.value, fragility.reference.thresholds);
   const pct = coveragePct(fragility);
   const minPct = Math.round(FRAGILITY_MIN_COVERAGE * 100);
-  const levelHelp = fragility.reference.thresholds
-    ? `${FRAGILITY_LEVEL_HELP} Liegt der Wert höchstens ${FRAGILITY_NEAR_BAND} Punkte an einer dieser Schwellen, steht zusätzlich „Grenzbereich ±${FRAGILITY_NEAR_BAND}“.`
-    : FRAGILITY_LEVEL_HELP;
+  const levelHelp = levelTooltipText(fragility.reference.thresholds);
   const [help, setHelp] = useState(false);
   return (
     <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)_190px] gap-3.5 sm:gap-5 items-center">

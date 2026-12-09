@@ -26,6 +26,12 @@ export const FRAGILITY_ERROR_REST = "Die übrige Analyse ist unverändert.";
 export const FRAGILITY_UNCOMPUTED = "Noch nicht berechnet";
 export const FRAGILITY_UNCOMPUTED_DETAIL = "Diese Analyse stammt aus dem Cache vor Einführung des Index. Ein Refresh in der Kopfzeile rechnet sie neu.";
 export const FRAGILITY_LEVEL_HELP = "Hoch = Index ab der roten Schwelle des Referenzsets (P75). Mittel ab der gelben Schwelle (P50).";
+
+/** Tooltip „Erklärung der Stufe“. Ohne Schwellen exakt FRAGILITY_REFERENCE_MISSING. */
+export function levelTooltipText(thresholds: { yellow: number; red: number } | null): string {
+  if (thresholds == null) return FRAGILITY_REFERENCE_MISSING;
+  return `${FRAGILITY_LEVEL_HELP} Liegt der Wert höchstens ${FRAGILITY_NEAR_BAND} Punkte an einer dieser Schwellen, steht zusätzlich „Grenzbereich ±${FRAGILITY_NEAR_BAND}“.`;
+}
 export const FRAGILITY_KI_TITLE = "Anteile per KI aus dem Filing gelesen und belegt. Keine Schätzung.";
 export const FRAGILITY_FOOTER_SOURCES = "Quellen: SEC EDGAR 10-K/20-F (XBRL), kuratierte Abschrift, FMP-Segmente. Vorjahreszuschnitte können abweichen.";
 

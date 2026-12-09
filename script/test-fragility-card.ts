@@ -7,8 +7,9 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FragilityComponent, FragilityIndex } from "../shared/schema";
 import { buildFragilityShell } from "../server/fragility-attach";
+import { FRAGILITY_REFERENCE_MISSING } from "../shared/fragility-contract";
 import { FragilityIndexCard } from "../client/src/components/sections/FragilityIndexCard";
-import { fragilityPhase } from "../client/src/lib/fragility/fragilityView";
+import { fragilityPhase, levelTooltipText } from "../client/src/lib/fragility/fragilityView";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -122,6 +123,9 @@ console.log("\n=== Karte, Zustände ===");
   check("Hülle: n/a Referenzset und K4 sichtbar", stateOf(shellHtml) === "na" && shellHtml.includes("n/a – Referenzset v1 fehlt") && shellHtml.includes("Porter-Avg.") && shellHtml.includes('data-testid="fragility-coverage"'));
   check("Hülle zeigt keine erfundene Indexzahl", !shellHtml.includes(">63<") && shellHtml.includes(">n/a<"));
   check("Nur-Anzeige-Zeile", shellHtml.includes("kein Einfluss auf Score, Rating, Entry oder Peers"));
+  const naTip = levelTooltipText(shell.reference.thresholds);
+  check("Tooltip Erklärung der Stufe ohne Set ist die Konstante", naTip === FRAGILITY_REFERENCE_MISSING && naTip === "n/a – Referenzset v1 fehlt" && !naTip.includes("roten Schwelle"));
+  check("Tooltip mit Set behält den Stufentext", levelTooltipText({ yellow: 45, red: 60 }).includes("roten Schwelle") && levelTooltipText({ yellow: 45, red: 60 }).includes("P50"));
 }
 
 console.log("\n=== Quelltext ===");
