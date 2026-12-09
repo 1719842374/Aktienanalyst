@@ -1309,7 +1309,12 @@ export function TechnicalChart({
           {scenarioCone.bandReason && <> · {scenarioCone.bandReason}</>}
           {" "}· 50%-Band und 80%-Band
           {" "}· {coneIntervalLegend("outer")} · {coneIntervalLegend("inner")}
-          {" "}· {scenarioCone.markers.map(m => `${CONE_HORIZON_NAME[m.id]} ${coneOverlayPosPhrase(m.probability)}${m.price != null ? ` · ${px(m.price)}` : ""} · ${m.caption}${m.sourceLabel ? ` · ${m.sourceLabel}` : ""}${m.formula ? ` · ${m.formula}` : ""}${m.posReason ? ` (${m.posReason})` : ""}`).join(" · ")}
+          {" "}· {scenarioCone.markers.map(m => {
+            const detail = [coneCaptionWithoutPos(m.caption, m.posText), m.sourceLabel, m.formula].filter(Boolean).join(" · ");
+            const price = m.price != null ? ` · ${px(m.price)}` : "";
+            const reason = m.posReason ? ` (${m.posReason})` : "";
+            return `${CONE_HORIZON_NAME[m.id]} ${coneOverlayPosPhrase(m.probability)}${price}${detail ? ` · ${detail}` : ""}${reason}`;
+          }).join(" · ")}
           {" "}· {CONE_SOURCE}
           {" "}· nur Anzeige, kein Score
           <div data-testid="cone-legend" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1622,6 +1627,14 @@ function coneOverlayPosLead(lead: string, probability: number | null): string {
   const at = lead.indexOf(token);
   if (at < 0) return lead;
   return `${lead.slice(0, at)}${coneOverlayPosPhrase(probability)} ·${lead.slice(at + token.length)}`;
+}
+
+/** Caption enthält posText schon. Die Statuszeile lässt diese Kopie weg. */
+function coneCaptionWithoutPos(caption: string, posText: string): string {
+  const token = ` ${posText}`;
+  const at = caption.indexOf(token);
+  if (at < 0) return caption;
+  return `${caption.slice(0, at)}${caption.slice(at + token.length)}`.trim();
 }
 
 function coneMoveParts(anchor: number, price: number): { text: string; color: string; direction: "up" | "down" | "flat" } | null {
