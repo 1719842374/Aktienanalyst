@@ -1,3 +1,5 @@
+> fertig_ auf Philips Entscheid 09.12.2026 22:11 (PR #422: offen).
+
 # WORK – Buffett-Indikator: Adaptive Lösung ohne Hardcoding
 
 **Stand:** 26.10.2026  

@@ -157,6 +157,7 @@ import {
 // module, see server/sec-segments.ts for the full fallback-chain rationale.
 import { fetchSecBusinessSegments } from "./sec-segments";
 import { diskResearcherGet, diskResearcherSet, diskCacheGet, diskCacheSet, diskCacheDelete } from "./disk-cache";
+import { attachFragility, responseWithFragility } from "./fragility-attach";
 import {
   findFiscalResearchMatches,
   allocateProgramToFcf,
@@ -630,7 +631,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         }
         if (cacheHit) {
           console.log(`[ANALYZE] Cache hit for ${upperTicker}`);
-          return res.json(cached!.result);
+          return res.json(responseWithFragility(cached!.result));
         }
         // RAM-Miss: 7-Tage-Disk (gleicher Key). KI-Blöcke bleiben, kurze HP wird einmal nachgeladen.
         const diskHit = diskCacheGet(cacheKey);
@@ -738,7 +739,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             usedLLM: !!(served.llmMode ?? served._useLLM ?? useLLM),
           });
           console.log(`[ANALYZE] Disk cache hit for ${upperTicker} (age=${_cacheAge}min)`);
-          return res.json(served);
+          return res.json(responseWithFragility(served));
         }
       }
 
@@ -2071,6 +2072,16 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const geoWithoutOverlap = aliasGeo.geographic;
       const geoCrossRemoved = specGeo.removedCount + aliasGeo.removedCount;
       const geoSegmentsNote = geographicDedupNote(geoCrossRemoved);
+      // Fragilität nach der Geo-Bereinigung. Nur Anzeige. Cache-Treffer
+      // laufen oben zurück und bekommen das Feld nicht nachgerechnet.
+      const fragility = attachFragility({
+        revenueSegments,
+        geoSegments: geoWithoutOverlap,
+        revenueSegmentsSource,
+        porterForces: Array.isArray(moatAssessmentOut.porterForces) ? moatAssessmentOut.porterForces : [],
+        ticker: upperTicker,
+        sector: effectiveSector,
+      });
       const fcfCapexHint = highCapexFcfHint(sector, industry) ?? highCapexFcfHint(effectiveSector, effectiveIndustry);
       const alternativesNote = alternativesMetricsNote(description, effectiveSector, effectiveIndustry);
 
@@ -2270,6 +2281,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         // of a silent/empty block. See step 7b above for the fallback chain.
         revenueSegmentsSource,
         revenueSegmentsMessage,
+        fragility,
         peerComparison: peerComparisonOut,
         peerSet,
         activePeerOverrides: hasPeerOverrides ? { add: peerAddList, remove: peerRemoveList } : { add: [], remove: [] },

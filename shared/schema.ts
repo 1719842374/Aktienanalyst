@@ -466,6 +466,69 @@ export interface MacroCorrelations {
   keyInsight: string;     // One-sentence summary of most important macro relationship
 }
 
+/**
+ * Fragilitätsindex, nur Anzeige.
+ * K4 übernimmt den Porter-Avg.-Score aus S13 (`moatAssessment.porterForces[].score`,
+ * Bedrohung 1–5). Die 0–100-Abbildung liegt nicht im Schema, sondern in
+ * `shared/fragility-k4.ts`. `diagnosticOnly` und `raw` gibt es nicht:
+ * K4 zählt in der Indexzahl mit, sobald das Referenzset den Index freigibt.
+ */
+export type FragilitySource = "fmp" | "curated" | "sec-llm" | "sec-xbrl";
+
+/** Ampel. Setzt der Server aus den Schwellen des Referenzsets. Die UI rechnet sie nicht. */
+export type FragilityLevel = "low" | "mid" | "high";
+
+export interface FragilityComponent {
+  status: "ok" | "na";
+  /** Pflicht bei status "na". Deutsch, ohne Ersatzwert. */
+  reason?: string;
+  source: FragilitySource | null;
+  /** z. B. "20-F 2025" oder "S13 Porter". */
+  sourceLabel?: string;
+  /** Nur K1. */
+  basis?: "Produktaufschlüsselung" | "Segmente";
+  /**
+   * 0–100, höher = fragiler. null bei na.
+   * K1–K3: Perzentil gegen das eingefrorene Referenzset (Rechenkern, noch nicht da).
+   * K4: lineare Abbildung des Porter-Avg.-Scores, kein Perzentil.
+   */
+  percentile: number | null;
+  flags?: string[];
+}
+
+export interface FragilityReference {
+  version: string;
+  /** ISO-Datum des Einfrierens. null, solange das Set fehlt. */
+  asOf: string | null;
+  /** Anzahl Firmen im Set. 0, solange es fehlt. Keine erfundene Stichprobe. */
+  n: number;
+  /**
+   * Indexwert an P50 (`yellow`) und P75 (`red`) der Verteilung im Set.
+   * null, solange kein eingefrorenes Set vorliegt.
+   */
+  thresholds: { yellow: number; red: number } | null;
+}
+
+export interface FragilityIndex {
+  status: "ok" | "na" | "error";
+  /** 0–100, höher = fragiler. null bei na oder error. */
+  value: number | null;
+  level: FragilityLevel | null;
+  naReason?: string;
+  /** 0–1, Summe der Gewichte belegter Komponenten. */
+  coverage: number;
+  weights: { k1: number; k2: number; k3: number; k4: number };
+  reference: FragilityReference;
+  components: {
+    k1: FragilityComponent;
+    k2: FragilityComponent;
+    k3: FragilityComponent;
+    k4: FragilityComponent;
+  };
+  /** Kurz, ohne Stacktrace. Nur bei status "error". */
+  error?: string;
+}
+
 export interface StockAnalysis {
   // Section 1: Data & Plausibility
   ticker: string;
@@ -774,6 +837,11 @@ export interface StockAnalysis {
   revenueSegmentsMessage?: string;
   isEtf?: boolean;
   isFund?: boolean;
+  /**
+   * Fragilitätsindex. Nur Anzeige. Fließt in keinen Score, kein Rating, keinen Entry und keine Peers.
+   * Optional, weil Cache-Einträge vor dem Feld das Feld nicht tragen.
+   */
+  fragility?: FragilityIndex;
 }
 
 // ─── NEW (WORK_PORTFOLIO.md — Virtuelles Portfolio, additive-only) ─────────────

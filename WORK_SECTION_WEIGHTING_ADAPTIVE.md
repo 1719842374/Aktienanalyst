@@ -1,3 +1,5 @@
+> Vermerk 09.12.2026 22:11 Europe/Madrid: Der zu PR #366 gehörende Teil (Tech-Moat-Deckel, im PR-Body als fertig und nicht angefasst) ist erledigt laut Philips Entscheid (PR #366: offen). Die Datei wird nicht umbenannt. Sie deckt auch PR #256 ab, der nicht in der Liste steht, und die 20-Sektionen-Gewichtung in §1–§8, die kein PR dieser Liste ist. Der Text darunter bleibt stehen.
+
 # WORK – Adaptive Sektions-Gewichtung für die Scoring-Logik
 
 **Stand:** 12.10.2026  

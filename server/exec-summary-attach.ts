@@ -3,6 +3,7 @@
  * Keeps analyze-route surgical (import + one call before res.json).
  * Spec: WORK_EXEC_SUMMARY.md
  */
+import { buildBiasDecision } from "../shared/bias-fixes";
 import { safeCompanyDcfWaccPct } from "../shared/valuation-signal";
 import { isMinorUnitListingTicker } from "../shared/listing-units";
 import { buildExecSummary, type ExecSummary, type ExecSummaryInput } from "./exec-summary";
@@ -148,19 +149,36 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
 }
 
 /**
- * The Lage sentence reads s17Verdict. Nothing in the analyze path writes that
- * field, and scoring has no verdict, so the sentence used to fall through to
- * NEUTRAL. The rating already on screen is biasFix.overallRating. A filled
- * home series passes that rating through. An unfilled series leaves the field
- * empty, so its sentence stays as it is. No rating formula is involved.
+ * Dieselbe Rechnung wie das linke Badge in SummarySection: buildBiasDecision(data).overallRating.
+ * Das gespeicherte biasFix.overallRating bleibt der Stand vom Analyze-Lauf. Management- und
+ * These-Score kommen danach in dasselbe Objekt (Dashboard setData) und können die Stufe wechseln.
+ * emptyPayload (NEUTRAL bei fehlender Historie oder fehlendem FX) ist kein Gesamtrating.
  */
-export function s17VerdictFromAnalysis(a: any): string | null {
-  const explicit = a?.s17Verdict ?? a?.scoring?.verdict ?? a?.scoring?.s17Verdict ?? null;
+function badgeGesamtrating(a: any): string | null {
+  if (a?.dcfNaReason === "FX-Kurs nicht verfügbar") return null;
+  if (!a?.sectorProfile?.growthAssumptions || !Array.isArray(a?.historicalPrices)) return null;
+  try {
+    const rating = buildBiasDecision(a).overallRating;
+    if (typeof rating === "string" && rating.trim()) return rating.trim();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Lage-Satz und Podcast-Ampel lesen beide dieses Feld.
+ * Quelle ist das linke Badge. Fehlt eine echte Rechnung, gilt das gespeicherte
+ * biasFix.overallRating, danach ein gesetztes s17Verdict, sonst n/a.
+ */
+export function s17VerdictFromAnalysis(a: any): string {
+  const live = badgeGesamtrating(a);
+  if (live) return live;
+  const stored = a?.biasFix?.overallRating;
+  if (typeof stored === "string" && stored.trim()) return stored.trim();
+  const scoring = a?.scoring;
+  const explicit = a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null;
   if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
-  const source = typeof a?.historyDataSource === "string" ? a.historyDataSource : "";
-  if (source !== "fmp-home" && source !== "yahoo-home") return null;
-  const rating = a?.biasFix?.overallRating;
-  if (typeof rating === "string" && rating.trim()) return rating.trim();
   return "n/a";
 }
 

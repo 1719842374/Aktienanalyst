@@ -362,6 +362,8 @@ Lange Reihen, die der Chart-Pfad schon holt (Wilshire+GDP, Multpl-CAPE), müssen
 **PR 10**, erst nach PR 2 und PR 5 (sonst misst man Fallback und neue Skala gleichzeitig).  
 Ein PR für Future_7+8: Perzentil 20 Jahre für Buffett und CAPE, VIX/Sahm unverändert. Alte Zone als zweite Zeile in der Indikator-Tabelle stehen lassen, bis der Vergleich steht. Kein Habitat, kein LLM.
 
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 (PR #219: offen, PR #220: offen, PR #375: offen). Dieser Abschnitt (Future_7 und Future_8, Mini-PR 10) gilt als erledigt. Die Datei bleibt `Offen_`, weil sie weitere Future-Abschnitte abdeckt, deren PRs nicht in dieser Liste stehen. `fertig_7_Scoring_Adaptivity_Historical_Crashes.md` und `fertig_8_Adaptive_Scoring_Logics_Detailed.md` waren schon `fertig_` und bleiben es. Der Text darüber bleibt stehen.
+
 ---
 
 ## Future_9_Adaptive_Macro_Framework_Complete.md
