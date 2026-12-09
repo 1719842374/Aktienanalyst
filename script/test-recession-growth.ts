@@ -553,6 +553,7 @@ await ok("Top-Holdings unter der Mehrheit bleiben n/a, Forward und g* unverände
     today: "2026-12-09",
   });
   assert.equal(body.stats.available, false);
+  if (!body.stats.available) assert.match(body.stats.reason, /minIndexCoverage/);
   assert.match(body.realizedError ?? "", /minIndexCoverage/);
   assert.match(body.realizedError ?? "", /2026-12-09/);
   assert.equal(body.realized.length, 0);

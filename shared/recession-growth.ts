@@ -901,7 +901,10 @@ export interface GrowthBuildInput {
 
 export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
   const book = GROWTH_BOOKS[input.index];
-  const stats = realizedStats(input.realized);
+  const computed = realizedStats(input.realized);
+  const stats = !computed.available && input.realizedError
+    ? { available: false as const, reason: input.realizedError }
+    : computed;
   const gStar: GStarReading = { available: false, reason: GSTAR_NA_REASON };
   const growthGap = input.forward.available
     ? gapReading(input.forward.gFwdPct, "", stats)
