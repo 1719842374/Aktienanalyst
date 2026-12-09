@@ -221,7 +221,7 @@ Ein VIX- oder VSTOXX-Fallback, der einen heute leeren Slot füllt, **ändert** K
 
 **PR 5** nach PR 2: `vixReading` bei nicht-endlichem FRED auf Yahoo `^VIX`. VSTOXX: STOXX-Pfad behalten, Yahoo nur wenn FMP und STOXX leer. SPY-`quoteSummary` nicht in denselben PR (anderer Datenfluss, Factpack).
 
-### (g) Nachzug 08.11.2026, Pin `01bf608981b842f5457695c92b5800a59cfec94f`
+### (g) Nachzug 08.11.2026, Pin `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
 
 Die Absätze (a)–(f) bleiben der Inventurstand vom 11.10.2026. Future_2 bleibt **offen / teilweise**. Die Datei `Future_2_NA_Fixes_Research.md` wird nicht nach `fertig_` gedreht.
 
@@ -235,7 +235,7 @@ VSTOXX-Pfad bleibt FMP, dann STOXX `h_v2tx.txt`. Keine Quellenumstellung. Öffen
 
 EZ-Serien `IRLTLT01EZM156N` und `IR3TIB01EZM156N`: der öffentliche `fredgraph.csv`-Abruf endete in Timeout und HTTP/2-Fehler, 0 Bytes, kein 404 und kein leerer CSV-Körper. Das ist keine belegte Lücke. ECB-Yield wird nicht gebaut.
 
-Der Wächter in `script/test-vix-fred-retry-source.ts` lässt für `server/recession.ts` nur den vollständigen Diff von `da608133d2ae16cadc6c0c7d6b464dff4bddd8df` gegen `01bf608981b842f5457695c92b5800a59cfec94f` durch (`script/guard-approved-461.ts`, `git diff --full-index -U3`, Hunklage und Kontext). `reviewedHead` ist die Quelle dieses Diffs. Reihenfolge, Häufigkeit, derselbe Text an anderer Stelle und jeder weitere Hunk bleiben gesperrt. Das ist keine #326-Freigabe und keine Dateifreigabe. Sobald die Vergleichsbasis nicht mehr dieser Pin ist, gilt die Ausnahme nicht mehr. Der S10-VIX-Fehler wird davon nicht ausgenommen.
+Der Wächter in `script/test-vix-fred-retry-source.ts` lässt für `server/recession.ts` nur den vollständigen Diff von `e723d51ecb289e61433a245c3446ee6f371e2a0e` gegen `9b0f70866882a0a897b62dfe3b8d04052d1f6da0` durch (`script/guard-approved-461.ts`, `git diff --full-index -U3`, Hunklage und Kontext). `reviewedHead` ist die Quelle dieses Diffs. Reihenfolge, Häufigkeit, derselbe Text an anderer Stelle und jeder weitere Hunk bleiben gesperrt. Das ist keine #326-Freigabe. Sobald die Vergleichsbasis nicht mehr dieser Pin ist, gilt die Ausnahme nicht mehr. Philip 09.12.2026 22:13 Europe/Madrid: letzten guten Wert unter 48 h nutzen. Das ersetzt die #414-Regel für einen Google-429. Die Guard-Ausnahme für exakt diesen Diff ist freigegeben. Der S10-VIX-Fehler wird davon nicht ausgenommen.
 
 ### (h) Nachzug 09.12.2026, main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
 

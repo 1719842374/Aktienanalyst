@@ -3,7 +3,7 @@
  * The exception holds only while the guard base is exactly main
  * 9b0f70866882a0a897b62dfe3b8d04052d1f6da0 and the candidate diff of
  * server/recession.ts is byte-for-byte the diff of
- * 900655879fa277e0a3cc2c1e2f96f834516a60a0 against that baseline, including
+ * e723d51ecb289e61433a245c3446ee6f371e2a0e against that baseline, including
  * hunk order, line frequency, position, and context. After that baseline is
  * no longer the merge base, the exception does not apply.
  */
@@ -18,7 +18,7 @@ const DOC = JSON.parse(readFileSync("script/fixtures/approved-461-last-good-diff
 };
 
 export const APPROVED_461_BASE = "9b0f70866882a0a897b62dfe3b8d04052d1f6da0";
-export const APPROVED_461_REVIEWED = "900655879fa277e0a3cc2c1e2f96f834516a60a0";
+export const APPROVED_461_REVIEWED = "e723d51ecb289e61433a245c3446ee6f371e2a0e";
 export const APPROVED_461_FILE = "server/recession.ts";
 
 const DIFF_ARGS = ["--no-color", "--no-ext-diff", "--full-index", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"];

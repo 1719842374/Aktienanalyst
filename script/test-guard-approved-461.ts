@@ -1,6 +1,6 @@
 /**
  * PR 461 guard: exact diff of server/recession.ts from
- * 900655879fa277e0a3cc2c1e2f96f834516a60a0 against
+ * e723d51ecb289e61433a245c3446ee6f371e2a0e against
  * 9b0f70866882a0a897b62dfe3b8d04052d1f6da0. Not a #326 approval.
  * Run: npx tsx script/test-guard-approved-461.ts
  */
@@ -45,7 +45,7 @@ const baselineBlob = execFileSync("git", ["rev-parse", `${APPROVED_461_BASE}:${A
 console.log("\n=== positive: reviewed diff against the pinned baseline ===");
 check("fixture baseline is 9b0f7086", APPROVED_461_BASE === "9b0f70866882a0a897b62dfe3b8d04052d1f6da0" && doc.baseline === APPROVED_461_BASE);
 check("fixture file is only recession.ts", APPROVED_461_FILE === "server/recession.ts" && doc.file === APPROVED_461_FILE);
-check("reviewedHead 90065587 is the diff source", APPROVED_461_REVIEWED === "900655879fa277e0a3cc2c1e2f96f834516a60a0" && doc.reviewedHead === APPROVED_461_REVIEWED);
+check("reviewedHead e723d51e is the diff source", APPROVED_461_REVIEWED === "e723d51ecb289e61433a245c3446ee6f371e2a0e" && doc.reviewedHead === APPROVED_461_REVIEWED);
 check("fixture diff equals git diff of that commit", doc.diff === expected && expected.includes(reviewedBlob) && expected.includes(baselineBlob));
 check("live worktree diff is approved", onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE));
 check("the reviewed commit diff text is approved", onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, expected));
@@ -68,7 +68,7 @@ const substituted = mutate(
 );
 const moved = mutate(
   "position",
-  "@@ -607,6 +658,14 @@ function scoreGoogleTrends(): IndicatorResult {",
+  "@@ -607,6 +655,14 @@ function scoreGoogleTrends(): IndicatorResult {",
   "@@ -900,6 +900,14 @@ function someOtherFunction(): IndicatorResult {",
 );
 const otherContext = mutate(
@@ -92,7 +92,7 @@ const shorter = mutate(
   "",
 );
 const foreignHunk = `${expected}@@ -1200,0 +1210,1 @@ function elsewhere(): void {\n+    const kept = acceptGoogleTrendsFetch(null, cached, now);\n`;
-const commentHunkOnly = expected.slice(0, expected.indexOf("@@ -607,6 +658,14 @@"));
+const commentHunkOnly = expected.slice(0, expected.indexOf("@@ -607,6 +655,14 @@"));
 
 check("reordered lines are refused", !onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, reordered));
 check("duplicated line with a dropped line is refused", !onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, frequency));
