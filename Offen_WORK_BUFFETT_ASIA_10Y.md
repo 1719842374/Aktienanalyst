@@ -85,6 +85,8 @@
 - Draft PR #470 „feat(recession): Asien-Katalog aus Japan und China (BIP, ASHR)“ Head `e8a0e7564df9ce1cb4d9444079edf73307795262` (live 09.11.: state=open, draft=true, merged=false, mergeable_state=clean, Basis main `01bf6089`, 10 Dateien +892/−18). Merge **HOLD**. Nicht als erledigt führen.
 - §1 ✅ / §3 ✅ bleiben; Datei bleibt `Offen_`.
 
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 (PR #470: offen, PR #377: offen). §2 gilt als erledigt. Die Datei bleibt `Offen_`, weil §1 (Asia ^TPX, PRs #319, #320, #355) und §3 (PR #267) nicht in dieser Liste stehen. Der Satz „Nicht als erledigt führen“ darüber bleibt als historischer Stand vom 09.11.2026 stehen.
+
 **Priorität:** Hoch (konkreter Fix, den Philip angesprochen hat)  
 **Aufwand:** 1–1,5 Tage
 
@@ -129,6 +131,8 @@ Die Blöcke darüber bleiben stehen. Dieser Block ist der Nachzug, Prefix bleibt
 | §3 | 10Y-Overlay in der Aktien-TA | `TechnicalChart.tsx:265` Real10Y, FRED DFII10, Toggle `button-real10y`. Philip 25.10. 19:33 | — | erledigt |
 
 Datei bleibt `Offen_` wegen §2 und Asia ^TPX.
+
+> Nachtrag 09.12.2026 22:11 Europe/Madrid: §2 ist laut Philips Entscheid erledigt (PR #470 und #377, beide offen). Der Dateiname bleibt `Offen_` wegen §1 Asia ^TPX und der PRs außerhalb der Liste. Die Tabelle darüber bleibt als Stand `d78c3704` stehen.
 
 **Priorität:** Mittel (optional, aber sauber und relativ wenig Aufwand)  
 **Aufwand:** 2–4 Stunden

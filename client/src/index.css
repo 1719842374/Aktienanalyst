@@ -305,3 +305,23 @@
     min-height: 44px;
   }
 }
+
+/* BTC Sektion 11, nur die beiden Chipreihen, nur unter 768px: Tap-Höhe mindestens 44px.
+   Unlayered, damit es min-h-9 und zwischen 640 und 767px auch sm:min-h-0 / sm:min-h-8 schlägt.
+   Ab 768px greift die Regel nicht; die Desktop-Klassen bleiben.
+   Die Klasse hängt an den Chip-Containern, nicht an html, damit Gold, Rezession,
+   das Aktien-Dashboard und die übrigen BTC-Sektionen nicht mitwachsen.
+   Keine Mindestbreite: die Reihe umbricht wie bisher, ohne die Abstände zu ändern.
+   Preset-Knöpfe sind keine inline-flex-Chips; inline-flex zentriert ihre Beschriftung
+   in der höheren Fläche. Span-Chips (QE/QT n/a, Dividende) tragen dieselbe CHIP-Klasse. */
+@media (max-width: 767px) {
+  .btc-s11-chip-row :is(button, span.inline-flex) {
+    min-height: 44px;
+  }
+
+  .btc-s11-chip-row button:not(.inline-flex) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
