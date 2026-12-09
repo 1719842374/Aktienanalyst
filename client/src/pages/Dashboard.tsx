@@ -53,6 +53,7 @@ import { SummarySection } from "@/components/sections/SummarySection";
 import { ManagementScoreSection } from "@/components/sections/ManagementScoreSection";
 import { TechnicalChart } from "@/components/sections/TechnicalChart";
 import { MoatPorterSection } from "@/components/sections/MoatPorterSection";
+import { FragilityIndexSection } from "@/components/sections/FragilityIndexSection";
 import { PestelSection } from "@/components/sections/PestelSection";
 import { MacroCorrelationsSection } from "@/components/sections/MacroCorrelationsSection";
 import { ChatWidget } from "@/components/chat/ChatWidget";
@@ -67,12 +68,14 @@ import { PODCAST_MARKET_SYMBOL } from "@shared/podcast-transcript";
 import {
   Sun, Moon, BarChart3, TrendingUp, Shield, Calculator,
   LineChart, Target, Scale, AlertTriangle, Activity,
-  RotateCcw, Zap, Dice6, Table2, Menu, X, ChevronRight, Landmark, Globe, Bitcoin, Search, Star, Sparkles, Briefcase, UserCheck, Network,
+  RotateCcw, Zap, Dice6, Table2, Menu, X, ChevronRight, Landmark, Globe, Bitcoin, Search, Star, Sparkles, Briefcase, UserCheck, Network, Gauge,
 } from "lucide-react";
 import { useLocation } from "wouter";
 import { useLocale } from "@/lib/locale";
+import { FRAGILITY_SECTION_BADGE, FRAGILITY_SECTION_ID } from "@shared/ui-locale";
+import type { LucideIcon } from "lucide-react";
 
-const SECTIONS = [
+const SECTIONS: Array<{ id: number; label: string; icon: LucideIcon; badge?: string }> = [
   { id: 1, label: "Executive Summary", icon: Sparkles },
   { id: 2, label: "Datenaktualität", icon: BarChart3 },
   { id: 3, label: "Investmentthese", icon: TrendingUp },
@@ -86,6 +89,7 @@ const SECTIONS = [
   { id: 11, label: "RSL-Momentum", icon: Activity },
   { id: 12, label: "Tech. Analyse", icon: LineChart },
   { id: 13, label: "Moat / Porter", icon: Landmark },
+  { id: FRAGILITY_SECTION_ID, label: "Fragilitätsindex", icon: Gauge, badge: FRAGILITY_SECTION_BADGE },
   { id: 14, label: "PESTEL", icon: Globe },
   { id: 15, label: "Makro-Korr.", icon: BarChart3 },
   { id: 16, label: "Reverse DCF", icon: RotateCcw },
@@ -442,7 +446,10 @@ export default function Dashboard() {
   const chatLive = useChatSectionData("stock");
   const earningsBrief = useEarningsBrief(data && !isEtfOrFund(data) ? data.ticker : null);
   const chatContext = useMemo(() => (data && !isEtfOrFund(data) ? enrichChatContext(withEarningsBriefFacts(withFazitEntryChatFacts(buildStockChatContext(data), data), earningsBrief), chatLive, { gatesSectionId: 20 }) : null), [data, chatLive, earningsBrief]);
-  const chatSections = useMemo(() => SECTIONS.map(({ id }) => ({ id, label: section(id) })), [locale, section]);
+  const chatSections = useMemo(
+    () => SECTIONS.map((s) => ({ id: s.id, label: section(s.id), ...(s.badge ? { display: s.badge } : {}) })),
+    [locale, section],
+  );
   // Sektionsbindung: oberste im Hauptbereich sichtbare Sektion.
   const getActiveSectionId = useCallback((): number | null => {
     const top = visibleTopOf(mainRef.current); // sichtbare Oberkante: Main- ODER Window-Scroll
@@ -652,7 +659,7 @@ export default function Dashboard() {
               >
                 <s.icon className="w-3.5 h-3.5 text-sidebar-foreground flex-shrink-0 group-enabled:group-hover:text-primary transition-colors" />
                 <span className="flex-1 truncate">{section(s.id)}</span>
-                <span className="text-[10px] font-mono tabular-nums text-sidebar-foreground">{s.id}</span>
+                <span className="text-[10px] font-mono tabular-nums text-sidebar-foreground">{s.badge ?? s.id}</span>
               </button>
             ))}
           </nav>
@@ -731,6 +738,7 @@ export default function Dashboard() {
                 className="min-w-0 max-w-full"
               ><SectionErrorBoundary sectionId={12} sectionLabel="Tech. Analyse"><TechnicalChart data={data} monteCarlo={sharedMonteCarlo ? { terminalPrices: sharedMonteCarlo.terminalPrices, horizonDays: sharedMonteCarlo.horizonDays } : null} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(13)}><SectionErrorBoundary sectionId={13} sectionLabel="Moat / Porter"><MoatPorterSection data={data} /></SectionErrorBoundary></div>
+              <div ref={setSectionRef(FRAGILITY_SECTION_ID)}><SectionErrorBoundary sectionId={FRAGILITY_SECTION_ID} sectionLabel="Fragilitätsindex"><FragilityIndexSection data={data} refreshing={analyzeMutation.isPending} onRefresh={() => { const ticker = currentTickerRef.current; if (ticker) startAnalyze({ ticker, llm: useLLMRef.current, force: true }); }} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(14)}><SectionErrorBoundary sectionId={14} sectionLabel="PESTEL"><PestelSection data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(15)}><SectionErrorBoundary sectionId={15} sectionLabel="Makro-Korr."><MacroCorrelationsSection data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(16)}><SectionErrorBoundary sectionId={16} sectionLabel="Reverse DCF">{isYahooOnly(data) ? <YahooNoValuationCard number={16} title="REVERSE DCF" data={data} /> : <ReverseDCFSection data={data} />}</SectionErrorBoundary></div>

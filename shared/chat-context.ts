@@ -11,6 +11,8 @@
 import type { StockAnalysis } from "./schema";
 import { sumUpsideGb } from "./bias-fixes";
 import type { EarningsCallBrief } from "./chat-earnings";
+import { fragilityLevelLabel } from "./fragility-contract";
+import { FRAGILITY_SECTION_ID } from "./ui-locale";
 
 export type ChatDashboard = "stock" | "btc" | "gold" | "recession";
 export const CHAT_DASHBOARDS: readonly ChatDashboard[] = ["stock", "btc", "gold", "recession"];
@@ -191,11 +193,12 @@ function list(items: Array<string | null | undefined> | undefined, maxItems = 6)
   return xs.length ? str(xs.join("; ")) : null;
 }
 
-/** Reihenfolge und Labels identisch mit SECTIONS in client/src/pages/Dashboard.tsx. */
+/** Labels je ID, identisch mit SECTIONS. Die Anzeigereihenfolge steht in STOCK_SECTION_IDS (21 nach 13). Numerische Keys sortieren Object.values anders. */
 export const STOCK_SECTION_LABELS: Record<number, string> = {
   1: "Executive Summary", 2: "Datenaktualität", 3: "Investmentthese", 4: "Financial Statements",
   5: "Zyklusanalyse", 6: "Bewertung", 7: "DCF-Modell", 8: "CRV", 9: "Rel. Bewertung",
-  10: "Risikoinversion", 11: "RSL-Momentum", 12: "Tech. Analyse", 13: "Moat / Porter", 14: "PESTEL",
+  10: "Risikoinversion", 11: "RSL-Momentum", 12: "Tech. Analyse", 13: "Moat / Porter",
+  21: "Fragilitätsindex", 14: "PESTEL",
   15: "Makro-Korr.", 16: "Reverse DCF", 17: "Katalysatoren", 18: "Monte Carlo",
   19: "Management-Score", 20: "Zusammenfassung",
 };
@@ -239,7 +242,8 @@ function catalystKiText(catalysts: unknown[]): string | null {
 
 /**
  * Aktien-Provider: baut aus der geladenen Analyse (Antwort von POST /api/analyze) den Chat-Kontext
- * für alle 20 Sektionen + Scoring-Gates. Reine Funktion, mutiert `data` nicht.
+ * für alle 21 Sektionen + Scoring-Gates. Reine Funktion, mutiert `data` nicht.
+ * Sektion 21 steht nach 13. gatesSectionId der Aktie bleibt 20.
  */
 export function buildStockChatContext(data: StockAnalysis): ChatContext {
   const d = data as StockAnalysis & Record<string, any>;
@@ -329,6 +333,14 @@ export function buildStockChatContext(data: StockAnalysis): ChatContext {
       moatGesamt: str(d.moatAssessment?.overallRating), moatQuellen: list(d.moatAssessment?.moatSources),
       porter: list((d.moatAssessment?.porterForces ?? []).map((f: any) => `${f.name}: ${f.rating} (${f.score})`)),
       geschaeftsmodell: str(d.moatAssessment?.businessModelStrength), nachhaltigkeit: str(d.moatAssessment?.sustainabilityRating),
+    }),
+    s(FRAGILITY_SECTION_ID, {
+      fragilityStatus: d.fragility ? str(d.fragility.status) : "n/a — noch nicht berechnet",
+      fragilityWert: d.fragility?.value == null ? null : num(d.fragility.value, 1),
+      fragilityStufe: d.fragility?.level ? fragilityLevelLabel(d.fragility.level) : null,
+      fragilityAbdeckung: d.fragility ? num(Math.round(d.fragility.coverage * 100), 0) : null,
+      fragilityGrund: d.fragility?.naReason ? str(d.fragility.naReason) : null,
+      fragilityK4: d.fragility?.components?.k4?.percentile == null ? null : num(d.fragility.components.k4.percentile, 1),
     }),
     s(14, {
       gesamtExposure: str(d.pestelAnalysis?.overallExposure), geopolitikScore: num(d.pestelAnalysis?.geopoliticalScore, 0),

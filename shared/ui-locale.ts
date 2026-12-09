@@ -7,6 +7,24 @@ export type Locale = "de" | "en";
 
 export const LOCALE_STORAGE_KEY = "aa-locale";
 
+/** Interne ID der Fragilitätssektion. Bestehende IDs 1–20 bleiben. */
+export const FRAGILITY_SECTION_ID = 21;
+/** Sichtbares Badge. Philip, 09.12.2026: „13a“. */
+export const FRAGILITY_SECTION_BADGE = "13a";
+
+/**
+ * Reihenfolge der Aktien-Sektionen.
+ * Das PDF sortiert danach. Die numerische ID 21 würde sonst hinter 20 landen.
+ */
+export const STOCK_SECTION_IDS = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, FRAGILITY_SECTION_ID, 14, 15, 16, 17, 18, 19, 20,
+] as const;
+
+export function stockSectionRank(id: number): number {
+  const index = (STOCK_SECTION_IDS as readonly number[]).indexOf(id);
+  return index === -1 ? STOCK_SECTION_IDS.length + id : index;
+}
+
 export const SECTION_LABELS: Record<Locale, Record<number, string>> = {
   de: {
     1: "Executive Summary",
@@ -22,6 +40,7 @@ export const SECTION_LABELS: Record<Locale, Record<number, string>> = {
     11: "RSL-Momentum",
     12: "Tech. Analyse",
     13: "Moat / Porter",
+    21: "Fragilitätsindex",
     14: "PESTEL",
     15: "Makro-Korr.",
     16: "Reverse DCF",
@@ -44,6 +63,7 @@ export const SECTION_LABELS: Record<Locale, Record<number, string>> = {
     11: "RSL momentum",
     12: "Technical analysis",
     13: "Moat / Porter",
+    21: "Fragility index",
     14: "PESTEL",
     15: "Macro correlation",
     16: "Reverse DCF",
