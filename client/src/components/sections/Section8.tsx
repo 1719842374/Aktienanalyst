@@ -21,15 +21,17 @@ import {
   type CreditLevelReading,
   type CreditMetricReading,
 } from "../../../../shared/credit";
-import { CARD_REFRESH_WAIT_MS, cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
+import { CARD_REFRESH_WAIT_MS, cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, shownCardTarget, type PodcastCardValuation, type ShownCardTarget } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
   useLLM?: boolean; // Globaler KI-Toggle aus Dashboard
   onCardValuation?: (ticker: string, card: PodcastCardValuation | null, refreshPending?: boolean) => void;
+  /** Angezeigter Risk-Adjusted Target (gleiche Inputs wie cardRa). Läuft im Effect, nicht im Render. */
+  onShownTarget?: (ticker: string, shown: ShownCardTarget | null) => void;
 }
 
-export function Section8({ data, useLLM = false, onCardValuation }: Props) {
+export function Section8({ data, useLLM = false, onCardValuation, onShownTarget }: Props) {
   const GENERIC_RISK_NAMES = new Set([
     "Macro Recession / Demand Shock", "Earnings Miss / Guidance Cut",
     "Multiple Compression (Rising Rates)", "Regulatory / Antitrust Action",
@@ -229,8 +231,12 @@ export function Section8({ data, useLLM = false, onCardValuation }: Props) {
         currency: data.currency,
       });
     onCardValuation?.(data.ticker, card, gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks);
+    onShownTarget?.(
+      data.ticker,
+      shownCardTarget(analystPT, totalExpectedDamage, data.currentPrice, data.currency),
+    );
     return () => onCardValuation?.(data.ticker, null, false);
-  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, refreshingRisks, gateTick]);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, onShownTarget, refreshingRisks, gateTick]);
   const belowReference = riskAdjTarget < data.currentPrice;
   // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
   const dcfCcy = statementCurrency(data);

@@ -7,7 +7,8 @@
  * Server-Code aus attachExecSummary erzeugt):
  *  - die Exec-Sätze (Handlung, CRV) nennen dieselbe Max-Entry-Zahl wie die S20-Fazit-Tabelle
  *  - CRV Base/risikoadjustiert im Exec-CRV-Satz = Fazit-Faktoren
- *  - Exec-Entry = PDF-S6-Entry (fazitEntryForExport) = prepareFazitMetrics.dcfBeiCRV3; fazit-signal.ts unverändert
+ *  - Exec-Entry = PDF-S6-Entry (fazitEntryForExport) = prepareFazitMetrics.dcfBeiCRV3
+ *  - fazit-signal.ts darf den Karten-Satz ergänzen; Score, CRV und Max-Entry bleiben eingefroren
  *  - der Server-Payload (execSummary, maxEntryCrv3) bleibt unverändert
  */
 import React from "react";
@@ -86,9 +87,13 @@ await check("Ohne berechenbare Fazit-Werte: Server-Sätze bleiben (kein Erfinden
   // Karte darf nicht abstürzen; entweder Server-Satz oder gar keine Karte (fazit null).
   assert.ok(typeof h === "string");
 });
-await check("Server-, Score- und Fazit-Dateien unverändert (exec-summary, exec-summary-attach, analyze-route, fazit-signal, bias-fixes, fazit-entry)", () => {
+await check("Server- und Score-Dateien unverändert; fazit-signal nur der Karten-Satz", () => {
   const mb = execSync("git merge-base HEAD origin/main").toString().trim();
-  execSync(`git diff --quiet ${mb} -- server/exec-summary.ts server/exec-summary-attach.ts server/analyze-route.ts client/src/lib/fazit-signal.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
+  execSync(`git diff --quiet ${mb} -- server/exec-summary.ts server/exec-summary-attach.ts server/analyze-route.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
+  // fazit-signal.ts ergänzt den Risk-Adjusted Target der Karte 10. Upside, CRV und Max-Entry bleiben.
+  const diff = execSync(`git diff ${mb} -- client/src/lib/fazit-signal.ts`).toString();
+  assert.match(diff, /riskAdjustedTarget/);
+  assert.doesNotMatch(diff, /^[+-].*(dcfBeiCRV3|const score|crvConservative|raCrvCons)\s*=/m);
 });
 
 console.log(`\n${pass}/${pass + fail} passed`);

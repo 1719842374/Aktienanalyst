@@ -32,7 +32,7 @@ import { formatCurrency } from "@/lib/formatters";
 import { useTheme } from "@/components/ThemeProvider";
 import { SectionErrorBoundary } from "@/components/SectionErrorBoundary";
 import { ExecSummaryCard } from "@/components/ExecSummaryCard";
-import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
+import type { PodcastCardValuation, ShownCardTarget } from "@shared/risk-adjusted-target";
 import { YahooNoValuationCard } from "@/components/YahooNoValuationCard";
 import { isYahooOnly } from "@shared/data-source";
 import { isEtfOrFund } from "@shared/conflict-matrix";
@@ -135,6 +135,10 @@ export default function Dashboard() {
       refreshPending,
       epoch: (prev?.ticker === ticker ? prev.epoch : 0) + 1,
     }));
+  }, []);
+  const [shownCard, setShownCard] = useState<{ ticker: string; shown: ShownCardTarget | null } | null>(null);
+  const publishShownTarget = useCallback((ticker: string, shown: ShownCardTarget | null) => {
+    setShownCard({ ticker, shown });
   }, []);
   const [currentTicker, setCurrentTicker] = useState('');
   const [, navigate] = useLocation();
@@ -722,7 +726,7 @@ export default function Dashboard() {
               <div ref={setSectionRef(7)}><SectionErrorBoundary sectionId={7} sectionLabel="DCF-Modell">{isYahooOnly(data) ? <YahooNoValuationCard number={7} title="DCF-MODELL (FCFF)" data={data} /> : <Section5 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(8)}><SectionErrorBoundary sectionId={8} sectionLabel="CRV">{isYahooOnly(data) ? <YahooNoValuationCard number={8} title="RISIKOADJUSTIERTES CRV" data={data} /> : <Section6 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(9)}><SectionErrorBoundary sectionId={9} sectionLabel="Rel. Bewertung"><Section7 data={data} peerResetNotice={peerResetNoticeFor(peerResetNotice, data.ticker)?.ticker ?? null} onDismissPeerResetNotice={() => setPeerResetNotice(null)} peerBusy={analyzeMutation.isPending && hasPeerOverrideLists(analyzeMutation.variables?.peerOverrides)} onPeerOverridesChange={(overrides) => { if (currentTickerRef.current) startAnalyze({ ticker: currentTickerRef.current, llm: useLLMRef.current, force: true, peerOverrides: overrides }); }} /></SectionErrorBoundary></div>
-              <div ref={setSectionRef(10)}><SectionErrorBoundary sectionId={10} sectionLabel="Risikoinversion">{isYahooOnly(data) ? <YahooNoValuationCard number={10} title="INVERSION – RISIKOEINPREISUNG" data={data} /> : <Section8 data={data} useLLM={useLLM} onCardValuation={publishPodcastCard} />}</SectionErrorBoundary></div>
+              <div ref={setSectionRef(10)}><SectionErrorBoundary sectionId={10} sectionLabel="Risikoinversion">{isYahooOnly(data) ? <YahooNoValuationCard number={10} title="INVERSION – RISIKOEINPREISUNG" data={data} /> : <Section8 data={data} useLLM={useLLM} onCardValuation={publishPodcastCard} onShownTarget={publishShownTarget} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(11)}><SectionErrorBoundary sectionId={11} sectionLabel="RSL-Momentum"><Section9 data={data} /></SectionErrorBoundary></div>
               {/* Ab lg dieselbe Main-Spalte wie die übrigen Sektionen. Sidebar ist w-52 (13rem); kein eigener Ausbruch. */}
               <div
@@ -764,7 +768,7 @@ export default function Dashboard() {
               <div ref={setSectionRef(19)}><SectionErrorBoundary sectionId={19} sectionLabel="Management-Score">{isYahooOnly(data) ? <YahooNoValuationCard number={19} title="MANAGEMENT-EXECUTION-SCORE" data={data} /> : <ManagementScoreSection data={data} onScore={(score) => {
                 setData(prev => prev && prev.managementScore !== score ? { ...prev, managementScore: score } : prev);
               }} />}</SectionErrorBoundary></div>
-              <div ref={setSectionRef(20)}><SectionErrorBoundary sectionId={20} sectionLabel="Zusammenfassung">{isYahooOnly(data) ? <YahooNoValuationCard number={20} title="ZUSAMMENFASSUNGSTABELLE" data={data} /> : <SummarySection data={data} sharedMonteCarlo={sharedMonteCarlo} />}</SectionErrorBoundary></div>
+              <div ref={setSectionRef(20)}><SectionErrorBoundary sectionId={20} sectionLabel="Zusammenfassung">{isYahooOnly(data) ? <YahooNoValuationCard number={20} title="ZUSAMMENFASSUNGSTABELLE" data={data} /> : <SummarySection data={data} sharedMonteCarlo={sharedMonteCarlo} cardTarget={shownCard?.ticker === data.ticker ? shownCard.shown : undefined} />}</SectionErrorBoundary></div>
               <PodcastTranscript symbol={PODCAST_MARKET_SYMBOL} />
               <div className="pb-8" />
             </div>
