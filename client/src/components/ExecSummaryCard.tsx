@@ -3,7 +3,7 @@
  * KI an: data.growthThesis (S2) 1:1, kein Umformulieren.
  * Ampel: shared buildFazitSignal (identical to S17).
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { SectionCard } from "@/components/SectionCard";
 import type { StockAnalysis } from "../../../shared/schema";
 import { execEntryLinesFromFazit } from "@/lib/execEntryFromFazit";
@@ -16,6 +16,7 @@ import {
   type RevenueFragility,
 } from "../../../shared/revenue-fragility";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { reduceComboTooltip, type ComboTooltipState } from "@/components/gold/GoldFairValueSection";
 import { usePublishChatSection } from "@/lib/chatSectionData";
 import type { GBMMonteCarloResult } from "@/lib/calculations";
 import { execLageFromFazit } from "@/lib/execLageFromFazit";
@@ -47,9 +48,15 @@ function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
   const chrome = fragilityChrome(color);
   const tooltip = fragilityTooltip(fragility);
   const ready = fragility?.status === "ok" && fragility.f != null && fragility.nEff != null;
+  const [tip, setTip] = useState<ComboTooltipState>({ open: false, pinned: false });
   return (
     <TooltipProvider delayDuration={200}>
-      <Tooltip>
+      <Tooltip
+        open={tip.open}
+        onOpenChange={(next) => {
+          setTip((current) => reduceComboTooltip(current, next ? "hover-in" : "hover-out"));
+        }}
+      >
         <TooltipTrigger asChild>
           <button
             type="button"
@@ -57,14 +64,22 @@ function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
             data-color={color}
             data-dimension={fragility?.dimension ?? ""}
             title={tooltip}
+            aria-expanded={tip.open}
             className={`inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 rounded-md px-2 py-1 text-left text-[11px] font-medium leading-snug text-foreground ${chrome.frame}`}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setTip((current) => reduceComboTooltip(current, "dismiss"));
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              setTip((current) => reduceComboTooltip(current, "tap"));
+            }}
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${chrome.dot}`} aria-hidden="true" />
             <span>Umsatzkonzentration</span>
             {ready && fragility ? (
               <>
                 <span className="font-normal text-muted-foreground">{fragility.dimensionLabel}</span>
-                <span className="tabular-nums">F {formatFragilityNumber(fragility.f ?? 0)}</span>
+                <span className="tabular-nums">HHI {formatFragilityNumber(fragility.f ?? 0)}</span>
                 <span className="tabular-nums">N_eff {formatFragilityNumber(fragility.nEff ?? 0)}</span>
               </>
             ) : (
@@ -72,7 +87,11 @@ function FragilityBadge({ fragility }: { fragility?: RevenueFragility }) {
             )}
           </button>
         </TooltipTrigger>
-        <TooltipContent className="max-w-[16rem] whitespace-pre-wrap text-xs leading-snug">
+        <TooltipContent
+          className="max-w-[16rem] whitespace-pre-wrap text-xs leading-snug"
+          onPointerDownOutside={() => setTip((current) => reduceComboTooltip(current, "dismiss"))}
+          onEscapeKeyDown={() => setTip((current) => reduceComboTooltip(current, "dismiss"))}
+        >
           {tooltip}
         </TooltipContent>
       </Tooltip>

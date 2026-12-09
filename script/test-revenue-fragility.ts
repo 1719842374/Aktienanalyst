@@ -497,6 +497,7 @@ console.log("\n=== Farbe nur Rahmen und Punkt, Klassen im Client-Scan ===");
 {
   const card = readFileSync(new URL("../client/src/components/ExecSummaryCard.tsx", import.meta.url), "utf8");
   check("UI-Anker unter der Executive Summary", card.includes('data-testid="exec-summary-fragility"') && card.includes("Umsatzkonzentration"));
+  check("Tap nutzt dieselbe Schaltung wie die Gold-Korridor-Marke", card.includes("reduceComboTooltip") && card.includes('"tap"') && card.includes("onPointerDownOutside") && card.includes('"hover-in"') && card.includes('"hover-out"'));
   check("grün, gelb und rot stehen als ganze Klassen in der Karte", card.includes("border-emerald-600") && card.includes("bg-emerald-600") && card.includes("border-amber-500") && card.includes("bg-amber-500") && card.includes("border-red-600") && card.includes("bg-red-600") && card.includes("bg-transparent"));
   check("n/a ist grau", card.includes("border-zinc-400") && card.includes("bg-zinc-400"));
   const shared = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
