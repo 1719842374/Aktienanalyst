@@ -11,6 +11,13 @@ export type AnalysisDataSource = "fmp" | "yahoo";
 
 export const YAHOO_NO_VALUATION_NOTICE = "Yahoo-Daten – keine Bewertung";
 
+/** Gleicher Wortlaut wie server/fmp.ts und dcfNaReason. Fehlender FX-Kurs, nie Kurs 1. */
+export const FX_RATE_UNAVAILABLE_REASON = "FX-Kurs nicht verfügbar";
+
+export function isFxRateUnavailable(a: { dcfNaReason?: unknown } | null | undefined): boolean {
+  return a?.dcfNaReason === FX_RATE_UNAVAILABLE_REASON;
+}
+
 /** true nur für Analysen aus dem Yahoo-Fallback (dataSource === "yahoo"). FMP-Analysen und Altdaten ohne Feld: false. */
 export function isYahooOnly(a: { dataSource?: unknown } | null | undefined): boolean {
   return a?.dataSource === "yahoo";
