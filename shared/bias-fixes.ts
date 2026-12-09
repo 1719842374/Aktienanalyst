@@ -14,7 +14,6 @@
  *   PESTEL linear innerhalb der Spec-Bänder
  */
 import type { Catalyst, StockAnalysis } from "./schema";
-import { primaryTechnicalIndicators } from "./primary-technical";
 import { DCF_CALIBRATION, withBiasOverlay, type DcfCalibrationView } from "./dcf-calibration";
 import { buildDefaultDCFParams, calculateFCFFDCF, calculateReverseDCF, dcfCalibrationPreview } from "./valuation-signal";
 
@@ -631,7 +630,7 @@ function politicalHigh(data: StockAnalysis): boolean {
 }
 
 function technicalComponentOf(data: StockAnalysis): number {
-  const s = primaryTechnicalIndicators(data)?.currentStatus;
+  const s = data.technicalIndicators?.currentStatus;
   if (!s) return 0;
   if (s.buySignal) return 0.5;
   if (!s.priceAboveMA200 && !s.ma50AboveMA200) return -0.5;
@@ -835,7 +834,7 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
     positiveGbPct: positiveGbSum,
   });
   const techMoat = evaluateTechMoatOverride({
-    ma50AboveMA200: primaryTechnicalIndicators(data)?.currentStatus?.ma50AboveMA200,
+    ma50AboveMA200: data.technicalIndicators?.currentStatus?.ma50AboveMA200,
     rsl: baseParams.rsl ?? null,
     historicalPrices: data.historicalPrices,
     ruleMoat: moat,
@@ -853,7 +852,7 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
   if (adj.triggers.find(t => t.id === "dcf_divergence")?.active) redFlags.push("DCF-Upside weicht stark vom Analysten-Upside ab");
   if (techMoat.active) redFlags.push(`Tech-Moat-Override: ${techMoat.detail}`);
 
-  const tech = primaryTechnicalIndicators(data)?.currentStatus;
+  const tech = data.technicalIndicators?.currentStatus;
   const techSentence = !tech
     ? "Technische Lage ist nicht belegt und bleibt ein weicher Zusatz."
     : tech.buySignal

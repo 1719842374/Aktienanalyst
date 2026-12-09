@@ -7,12 +7,14 @@
 import type { DailyBar } from "../server/history-fallback";
 import {
   companyKey,
+  fillCarriedAndGaps,
   homeExchangeChartHistory,
   homeListingCandidates,
   isLondonSymbol,
   listingHistoryIsThin,
   shareScaleAgrees,
   yahooChart,
+  type DailyBar,
   type YahooSearchHit,
 } from "../server/history-fallback";
 
@@ -86,6 +88,27 @@ const scaled = home.map((b) => ({ ...b, close: b.close * 10, open: b.close * 10,
 check("0,8× bleibt dieselbe Aktie", shareScaleAgrees(near, home));
 check("10× wird verworfen", shareScaleAgrees(scaled, home) === false);
 
+console.log("\n=== Lücken füllen, echte Tage bleiben ===");
+function carriedRun(from: string, days: number, close: number, volume: number): DailyBar[] {
+  return weekdays(from, days, () => close).map((b) => ({ ...b, open: close, high: close, low: close, close, volume }));
+}
+const real = weekdays("2024-01-02", 5, (i) => 80 + i);
+const repeats = carriedRun("2024-01-09", 15, real[real.length - 1].close, 0);
+const primaryBook = [...real, ...repeats];
+const homeUsd = weekdays("2023-06-01", 200, (i) => 90 + Math.sin(i / 9));
+const filled = fillCarriedAndGaps(primaryBook, homeUsd);
+const keptDates = new Set(real.map((b) => b.date));
+check("echte Handelstage bleiben", real.every((b) => filled.bars.some((x) => x.date === b.date && x.close === b.close)));
+check("wiederholte Schlüsse sind ersetzt", filled.replaced >= 10 && !filled.bars.some((b, i) => {
+  const prev = filled.bars[i - 1];
+  return prev && b.volume === 0 && b.open === b.close && b.high === b.close && b.low === b.close && b.close === prev.close && !keptDates.has(b.date);
+}));
+check("fehlende Tage vor der OTC-Reihe sind da", filled.inserted > 50 && filled.bars[0].date < primaryBook[0].date);
+check("Nahtstelle unter 2", filled.maxAdjacentRatio <= 2 && filled.maxAdjacentRatio > 1);
+const cliff = real.map((b) => ({ ...b, close: b.close * 10, open: b.close * 10, high: b.close * 10, low: b.close * 10 }));
+const noCliff = fillCarriedAndGaps(cliff, homeUsd);
+check("10×-Druck wird nicht als Klippe gezeichnet", noCliff.bars.every((b) => b.close < 200) && noCliff.maxAdjacentRatio <= 2);
+
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
 const noLondon = await homeExchangeChartHistory({ symbol: "SHEL.L", companyName: "Shell", bars: flats });
 const noEtf = await homeExchangeChartHistory({ symbol: "SPY", companyName: "Example", bars: flats, isEtf: true });
@@ -120,8 +143,16 @@ if (process.env.HOME_HISTORY_LIVE === "1") {
     ].join(" | "));
     if (symbol === "SCOTF") {
       check("SCOTF ist dünn", thin);
-      check("SCOTF-Chart wird ersetzt", repaired != null && repaired.bars.length > chart.bars.length);
-      check("SCOTF-Chart deckt 10Y", repaired != null && repaired.truncated === false);
+      check("SCOTF wird gefüllt, nicht ersetzt", repaired != null && repaired.kept > 0 && repaired.inserted + repaired.replaced > 0);
+      check("gefüllte Reihe ist täglich und deckt 10Y", repaired != null && !listingHistoryIsThin(repaired.bars) && repaired.truncated === false);
+      check("keine Naht über 2 und kein wiederholter Schluss", repaired != null && repaired.maxAdjacentRatio <= 2);
+      if (repaired) {
+        const last = repaired.bars[repaired.bars.length - 1];
+        const hi = repaired.bars.reduce((a, b) => b.close > a.close ? b : a);
+        const lo = repaired.bars.reduce((a, b) => b.close < a.close ? b : a);
+        console.log(`  clean kept=${repaired.kept} replaced=${repaired.replaced} inserted=${repaired.inserted} seam=${repaired.maxAdjacentRatio.toFixed(3)} source=${repaired.priceSource} ${repaired.note}`);
+        console.log(`  stichtage last ${last.date} ${last.close.toFixed(2)} high ${hi.date} ${hi.close.toFixed(2)} low ${lo.date} ${lo.close.toFixed(2)}`);
+      }
     } else {
       check(`${symbol} bleibt auf der Primärreihe`, thin === false && repaired === null);
     }

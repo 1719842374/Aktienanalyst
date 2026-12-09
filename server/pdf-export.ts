@@ -14,8 +14,6 @@ import { fazitEntryForExport, type FazitEntryExport } from '../shared/fazit-entr
 import { currencySymbol, statementCurrency, formatCurrency } from '../shared/currency-format';
 // Gleiche Basis-Auswahl wie die UI (CatalystsSection/Section2/Section6/SummarySection via Re-Export in client/src/lib/calculations.ts).
 import { selectCatalystBase } from '../shared/catalyst-base';
-import { primaryTechnicalIndicators } from '../shared/primary-technical';
-import type { TechnicalIndicators } from '../shared/schema';
 
 /** " (WACC x.xx%)" next to g* — omitted when beta5Y/marketCap/totalDebt are missing so the PDF never prints "WACC NaN%". */
 export function pdfWaccSuffix(d: any): string {
@@ -184,17 +182,17 @@ function normalizeData(data: any): any {
 
   // Map technicalIndicators.currentStatus → technicals
   if (!d.technicals || Object.keys(d.technicals).length === 0) {
-    const cs = primaryTechnicalIndicators<TechnicalIndicators>(d)?.currentStatus;
+    const cs = d.technicalIndicators?.currentStatus || {};
     d.technicals = {
-      priceAboveMA200: cs?.priceAboveMA200 || false,
-      ma50AboveMA200: cs?.ma50AboveMA200 || false,
-      macdAboveZero: cs?.macdAboveZero || false,
-      macdRising: cs?.macdRising || false,
-      buySignal: cs?.buySignal || false,
-      ma200: cs?.ma200Value || null,
-      ma50: cs?.ma50Value || null,
-      macdValue: cs?.macdValue || null,
-      macdSignal: cs?.signalValue || null,
+      priceAboveMA200: cs.priceAboveMA200 || false,
+      ma50AboveMA200: cs.ma50AboveMA200 || false,
+      macdAboveZero: cs.macdAboveZero || false,
+      macdRising: cs.macdRising || false,
+      buySignal: cs.buySignal || false,
+      ma200: cs.ma200Value || null,
+      ma50: cs.ma50Value || null,
+      macdValue: cs.macdValue || null,
+      macdSignal: cs.signalValue || null,
     };
   }
 

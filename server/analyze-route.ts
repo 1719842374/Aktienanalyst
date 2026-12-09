@@ -149,6 +149,7 @@ import { assessEcosystem, collectPorterNarrative, resolveEcosystem } from "./eco
 import {
   fetchDailyHistory, fromDateForTimeframe, altFetchYahooThenStooq,
   homeExchangeChartHistory, indicatorWarmupFromDate, isLondonSymbol, needsIndicatorPrefix, TA_OHLCV_MAX_POINTS,
+  type DailyBar,
 } from "./history-fallback";
 
 // Segment-Fallback-Pipeline (2026-08): SEC EDGAR fallback for when FMP's
@@ -270,6 +271,41 @@ function calculateBeta(stockReturns: number[], marketReturns: number[]): number 
     varM += (mR[i] - meanM) ** 2;
   }
   return varM === 0 ? 1 : cov / varM;
+}
+
+/** FMP daily book for a home listing or an FX pair. Null when the plan has no rows. */
+async function loadFmpHomeBook(symbol: string, from: string, to: string): Promise<{ bars: DailyBar[]; currency: string | null } | null> {
+  if (!isFmpAvailable()) return null;
+  try {
+    const rows = await fmpHistoricalPrices(symbol, from, to);
+    const list: any[] = Array.isArray(rows) ? rows : [];
+    const bars: DailyBar[] = [];
+    for (const row of list) {
+      const date = String(row?.date ?? "").slice(0, 10);
+      const close = Number(row?.close ?? row?.adjClose);
+      if (!date || !(close > 0)) continue;
+      const num = (value: unknown) => {
+        const parsed = Number(value);
+        return parsed > 0 ? parsed : close;
+      };
+      const volume = Number(row?.volume);
+      bars.push({
+        date,
+        open: num(row?.open),
+        high: num(row?.high),
+        low: num(row?.low),
+        close,
+        volume: volume > 0 ? volume : 0,
+        source: "fmp",
+      });
+    }
+    if (bars.length === 0) return null;
+    const profile = await fmpProfile(symbol).catch(() => null);
+    const currency = typeof profile?.currency === "string" ? profile.currency : null;
+    return { bars, currency };
+  } catch {
+    return null;
+  }
 }
 
 // ─── Full technical series (SMA / EMA / MACD / signals) ───────────────────────
@@ -673,27 +709,17 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
                 bars: servedBars,
                 isEtf: served.isEtf === true,
                 isFund: served.isFund === true,
+                loadFmp: loadFmpHomeBook,
               });
               if (home) {
                 const pts = home.bars.slice(-TA_OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
-                const px = pts[pts.length - 1]?.close || Number(served.currentPrice) || 0;
-                const hp = Array.isArray(served.historicalPrices) ? served.historicalPrices : [];
-                const primaryBars = hp
-                  .map((p: { date?: string; close?: number }) => {
-                    const close = Number(p?.close) || 0;
-                    const date = String(p?.date ?? "").slice(0, 10);
-                    return { date, open: close, high: close, low: close, close, volume: 0 };
-                  })
-                  .filter((p: { date: string; close: number }) => p.close > 0 && p.date.length === 10);
-                const quote = Number(served.currentPrice) || primaryBars[primaryBars.length - 1]?.close || 0;
-                const primaryIndicators = served.primaryTechnicalIndicators
-                  ?? (primaryBars.length > 0 ? buildTechnicalIndicators(primaryBars, quote) : served.technicalIndicators);
+                const px = Number(served.currentPrice) || pts[pts.length - 1]?.close || 0;
                 served = {
                   ...served,
                   ohlcvData: pts,
+                  historicalPrices: pts.map((pt) => ({ date: pt.date, close: pt.close })),
                   technicalIndicators: buildTechnicalIndicators(pts, px),
-                  primaryTechnicalIndicators: primaryIndicators,
-                  historyDataSource: "yahoo-home",
+                  historyDataSource: home.priceSource === "fmp" ? "fmp-home" : "yahoo-home",
                   historySourceNote: home.note,
                   historyTruncated: home.truncated,
                 };
@@ -937,10 +963,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         console.warn(`[HISTORY-FALLBACK] Fallback-Versuch fehlgeschlagen fuer ${upperTicker}: ${(err as Error)?.message ?? err}`);
       }
 
-      // Score, Bias and historicalPrices stay on this series. Only the chart
-      // book (ohlcvData + technicalIndicators) may switch to the home listing.
-      const scorePoints = ohlcvPoints;
-      let chartPoints = ohlcvPoints;
+      // Eine Reihe: wiederholte OTC-Schlüsse und fehlende Handelstage aus der
+      // Heimatbörse, vorher taggenau in USD. Chart, MAs, Signale und historicalPrices
+      // lesen danach dasselbe ohlcvPoints.
       let historySourceNote: string | undefined;
       if (!isLondonSymbol(upperTicker) && profile?.isEtf !== true && profile?.isFund !== true) {
         try {
@@ -950,26 +975,23 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             bars: ohlcvPoints,
             isEtf: profile?.isEtf === true,
             isFund: profile?.isFund === true,
+            loadFmp: loadFmpHomeBook,
           });
           if (home) {
-            chartPoints = home.bars.slice(-OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
-            historyDataSource = "yahoo-home";
+            ohlcvPoints = home.bars.slice(-OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
+            historyDataSource = home.priceSource === "fmp" ? "fmp-home" : "yahoo-home";
             historySourceNote = home.note;
             historyTruncated = home.truncated;
-            console.log(`[HISTORY-HOME] ${upperTicker}: chart ${chartPoints.length} pts, ${home.note}, truncated=${home.truncated}`);
+            console.log(`[HISTORY-HOME] ${upperTicker}: ${ohlcvPoints.length} pts, ${home.note}, kept=${home.kept}, replaced=${home.replaced}, inserted=${home.inserted}, seam=${home.maxAdjacentRatio.toFixed(3)}`);
           }
         } catch (err) {
           console.warn(`[HISTORY-HOME] ${upperTicker}: ${(err as Error)?.message ?? err}`);
         }
       }
 
-      const scoreIndicators = buildTechnicalIndicators(scorePoints, price);
-      const chartClose = chartPoints[chartPoints.length - 1]?.close || price;
-      const technicalIndicators: TechnicalIndicators = chartPoints === scorePoints
-        ? scoreIndicators
-        : buildTechnicalIndicators(chartPoints, chartClose);
+      const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, price);
 
-      console.log(`[ANALYZE] Technical: chart ${chartPoints.length} pts, score series ${scorePoints.length} pts, ${technicalIndicators.signals.length} signals, buySignal=${technicalIndicators.currentStatus.buySignal}`);
+      console.log(`[ANALYZE] Technical: ${ohlcvPoints.length} OHLCV pts, ${technicalIndicators.signals.length} signals, buySignal=${technicalIndicators.currentStatus.buySignal}`);
 
       // ── 3a. Datenaktualität Section 1: Earnings + FCF-Yield ──
       // Nur echte zukünftige Kalendertermine werden gezeigt. Fehlt FMPs Termin,
@@ -1952,7 +1974,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           // Trend-Booleans liegen in currentStatus (TechnicalStatus), nicht am
           // TechnicalIndicators-Objekt selbst. Die Heimatbörsen-Kursreihe
           // ersetzt nur den Chart; der Score bleibt auf der Primärreihe.
-          technicalIndicators: scoreIndicators?.currentStatus ?? null,
+          technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
           price,
           asOfDate: new Date().toISOString().slice(0, 10),
@@ -2166,16 +2188,16 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         maxDrawdownHistory: "—",
         maxDrawdownYear: "—",
 
-        // Section 10 — Chart-Buch. technicalIndicators hier ist noch die Primärreihe,
-        // damit Bias und Exec-Summary den Score nicht aus der Heimatbörse neu rechnen.
-        // Nach applyBiasFix wird das Chart-Objekt auf die reparierte Reihe gesetzt.
-        ohlcvData: chartPoints,
+        // Section 10 — dieselbe Reihe wie historicalPrices (FMP, Yahoo, bei dünnem OTC die Füllung).
+        ohlcvData: ohlcvPoints,
         // FMP-ADR: Chart kommt vom lokalen Listing (Yahoo), nicht vom ADR.
-        // yahoo-home bleibt stehen: die Kursreihe kommt von der Heimatbörse, nicht vom ADR-Label.
-        historyDataSource: historyDataSource === "yahoo-home" ? "yahoo-home" : (yahooOnly || adrInfo ? "yahoo" : historyDataSource),
+        // fmp-home/yahoo-home bleibt: die Füllung ist die Kursreihe, nicht das ADR-Label.
+        historyDataSource: historyDataSource === "fmp-home" || historyDataSource === "yahoo-home"
+          ? historyDataSource
+          : (yahooOnly || adrInfo ? "yahoo" : historyDataSource),
         historySourceNote,
         historyTruncated,
-        technicalIndicators: scoreIndicators,
+        technicalIndicators,
 
         // Section 11 — use schema-conformed moatAssessment (see build above).
         moatAssessment: moatAssessmentOut,
@@ -2486,7 +2508,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           },
           health,
           moatRating,
-          technicalIndicators: scoreIndicators?.currentStatus ?? null,
+          technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
           price,
           fcfTTM: fcfAvailable ? fcfTTM : null,
@@ -2519,14 +2541,6 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       if (!yahooOnly && !statementFxMissing) {
         applyBiasFix(analysis);
         attachExecSummary(analysis);
-      }
-      if (chartPoints !== scorePoints) {
-        analysis.ohlcvData = chartPoints;
-        analysis.primaryTechnicalIndicators = scoreIndicators;
-        analysis.technicalIndicators = technicalIndicators;
-        analysis.historyDataSource = "yahoo-home";
-        analysis.historySourceNote = historySourceNote;
-        analysis.historyTruncated = historyTruncated;
       }
       if (requestSkipsAnalyzeUiCache(req)) {
         const trustedFx = !reportedCurrency || reportedCurrency === "USD"

@@ -9,7 +9,6 @@
  * Analyse, keinen Score und kein Gate. Fehlende Werte sind `null` ("n/a"), nie geschätzt.
  */
 import type { StockAnalysis } from "./schema";
-import { primaryTechnicalIndicators } from "./primary-technical";
 import { sumUpsideGb } from "./bias-fixes";
 import type { EarningsCallBrief } from "./chat-earnings";
 
@@ -245,7 +244,7 @@ function catalystKiText(catalysts: unknown[]): string | null {
 export function buildStockChatContext(data: StockAnalysis): ChatContext {
   const d = data as StockAnalysis & Record<string, any>;
   const s = (id: number, facts: Record<string, ChatFactValue>): ChatSection => ({ id, label: STOCK_SECTION_LABELS[id], facts });
-  const ti = primaryTechnicalIndicators(d)?.currentStatus;
+  const ti = d.technicalIndicators?.currentStatus;
   const sc = d.scoring;
   const catalysts = Array.isArray(d.catalysts) ? d.catalysts : [];
   const kiCatalysts = catalystKiText(catalysts);

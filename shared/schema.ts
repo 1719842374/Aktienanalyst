@@ -667,9 +667,9 @@ export interface StockAnalysis {
    *  liefert, der UI-Timeframe aber 10Y anfordert). Optional: fehlt bei
    *  alten Cache-Eintraegen vor diesem Ticket.
    *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback.
-   *  'yahoo-home' = die Primärhistorie war dünner als eine Börsenwoche; der Chart
-   *  zeigt die Heimatbörse, täglich nach USD. historySourceNote nennt das Symbol. */
-  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo' | 'yahoo-home';
+   *  'fmp-home' / 'yahoo-home' = wiederholte OTC-Schlüsse und fehlende Handelstage
+   *  wurden mit der Heimatbörse gefüllt, vorher taggenau nach USD. historySourceNote nennt das Symbol. */
+  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo' | 'fmp-home' | 'yahoo-home';
 
   /** Sichtbares Quellen-Label der Kursreihe, z. B. "Yahoo G24.DE (EUR→USD täglich)". */
   historySourceNote?: string;
@@ -680,15 +680,8 @@ export interface StockAnalysis {
    *  Regel "Zahlen-Prinzip"). Optional, additiv. */
   historyTruncated?: boolean;
 
-  // Chart-Indikatoren. Bei dünner Primärhistorie die Heimatbörse, sonst dieselbe Reihe wie der Score.
+  // NEW: Technical indicators (MAs, MACD, signals)
   technicalIndicators?: TechnicalIndicators;
-
-  /**
-   * Indikatoren der Primärreihe für Score, Bias, Exec-Summary und die anderen
-   * Server-Leser. Gesetzt nur, wenn der Chart eine andere Reihe zeigt.
-   * Fehlt das Feld, ist technicalIndicators die Primärreihe.
-   */
-  primaryTechnicalIndicators?: TechnicalIndicators;
 
   // NEW: Porter's Five Forces & Moat
   moatAssessment?: MoatAssessment;

@@ -6,8 +6,6 @@
 import { safeCompanyDcfWaccPct } from "../shared/valuation-signal";
 import { isMinorUnitListingTicker } from "../shared/listing-units";
 import { buildExecSummary, type ExecSummary, type ExecSummaryInput } from "./exec-summary";
-import { primaryTechnicalIndicators } from "../shared/primary-technical";
-import type { TechnicalIndicators } from "../shared/schema";
 
 function finite(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
@@ -31,7 +29,7 @@ function maxEntryCrv3(fv: number, wc: number): number {
 
 export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
   const price = Number(a?.currentPrice ?? a?.price ?? 0) || 0;
-  const status = primaryTechnicalIndicators<TechnicalIndicators>(a)?.currentStatus;
+  const status = a?.technicalIndicators?.currentStatus ?? {};
   const scoring = a?.scoring ?? {};
   const pestelFactors = Array.isArray(a?.pestelAnalysis?.factors)
     ? a.pestelAnalysis.factors.map((f: any) => ({
@@ -111,8 +109,8 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     s17Verdict: a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null,
     nextEarningsDate: a?.nextEarningsDate ?? null,
     lastReportedQuarter: a?.lastReportedQuarter ?? null,
-    ma50AboveMA200: typeof status?.ma50AboveMA200 === "boolean" ? status.ma50AboveMA200 : null,
-    priceAboveMA200: typeof status?.priceAboveMA200 === "boolean" ? status.priceAboveMA200 : null,
+    ma50AboveMA200: typeof status.ma50AboveMA200 === "boolean" ? status.ma50AboveMA200 : null,
+    priceAboveMA200: typeof status.priceAboveMA200 === "boolean" ? status.priceAboveMA200 : null,
     catalysts: Array.isArray(a?.catalysts)
       ? a.catalysts.map((c: any) => ({
           name: String(c?.name ?? "Katalysator"),

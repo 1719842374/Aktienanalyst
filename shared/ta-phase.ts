@@ -23,7 +23,6 @@ import {
 } from "./bias-fixes";
 import { calculateRSL } from "./valuation-signal";
 import type { StockAnalysis, TechnicalStatus } from "./schema";
-import { primaryTechnicalIndicators } from "./primary-technical";
 
 export type TaPhase = "ATTRAKTIV" | "NEUTRAL" | "VORSICHTIG";
 
@@ -157,7 +156,7 @@ export function taMoatInput(data: StockAnalysis): TaMoatInput | null {
 
 /** Badge heute: currentStatus des Kopfes plus evaluateTechMoatOverride auf der vollen Historie. */
 export function chartAmpelFromAnalysis(data: StockAnalysis): ChartAmpel {
-  const status: TechnicalStatus | null = primaryTechnicalIndicators(data)?.currentStatus ?? null;
+  const status: TechnicalStatus | null = data.technicalIndicators?.currentStatus ?? null;
   const moat = taMoatInput(data);
   let overrideActive = false;
   let rsl: number | null = null;

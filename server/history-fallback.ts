@@ -732,19 +732,121 @@ async function yahooEquitySearch(query: string): Promise<YahooSearchHit[]> {
 /** Search already ranks the home book first. Four venues cover it plus the regional books. */
 const MAX_HOME_VENUE_LOOKUPS = 4;
 
+export interface HomeBook {
+  bars: DailyBar[];
+  currency: string | null;
+}
+
+/** FMP historical of the home listing, injected so this module does not import fmp.ts. */
+export type HomeBookLoader = (symbol: string, from: string, to: string) => Promise<HomeBook | null>;
+
+function carriedRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
+  if (!prev) return false;
+  const flat = sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
+  return !(bar.volume > 0) && flat && sameClose(bar.close, prev.close);
+}
+
+function sameShareScale(a: number, b: number): boolean {
+  if (!(a > 0 && b > 0)) return false;
+  const ratio = a / b;
+  return ratio >= 0.5 && ratio <= 2;
+}
+
+export interface GapFillStats {
+  bars: DailyBar[];
+  kept: number;
+  replaced: number;
+  inserted: number;
+  /** Largest day-to-day close ratio, folded above 1. The existing seam band is 2. */
+  maxAdjacentRatio: number;
+}
+
+/**
+ * Keep real primary sessions. Replace a day that only repeats the previous close,
+ * and insert weekday sessions the primary book does not have, from the home book.
+ * Home bars are already in USD. A real print outside the 2× seam versus that day's
+ * home close is a unit break and takes the home close instead of a cliff.
+ */
+export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): GapFillStats {
+  const home = new Map<string, DailyBar>();
+  for (const bar of homeUsd) {
+    if (bar.close > 0 && isWeekday(bar.date)) home.set(bar.date, bar);
+  }
+  const sorted = primary.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
+  const byDate = new Map<string, DailyBar>();
+  let kept = 0;
+  let replaced = 0;
+  let prevRaw: DailyBar | undefined;
+  for (const bar of sorted) {
+    const carried = carriedRepeat(prevRaw, bar);
+    prevRaw = bar;
+    const homeBar = home.get(bar.date);
+    if (carried) {
+      if (homeBar) {
+        byDate.set(bar.date, { ...homeBar, date: bar.date });
+        replaced++;
+      }
+      continue;
+    }
+    if (homeBar && !sameShareScale(bar.close, homeBar.close)) {
+      byDate.set(bar.date, { ...homeBar, date: bar.date });
+      replaced++;
+      continue;
+    }
+    byDate.set(bar.date, bar);
+    kept++;
+  }
+  let inserted = 0;
+  for (const [date, bar] of Array.from(home.entries())) {
+    if (byDate.has(date)) continue;
+    byDate.set(date, bar);
+    inserted++;
+  }
+  const bars = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  let maxAdjacentRatio = 1;
+  for (let i = 1; i < bars.length; i++) {
+    const ratio = bars[i].close / bars[i - 1].close;
+    if (!(ratio > 0)) continue;
+    const jump = ratio >= 1 ? ratio : 1 / ratio;
+    if (jump > maxAdjacentRatio) maxAdjacentRatio = jump;
+  }
+  return { bars, kept, replaced, inserted, maxAdjacentRatio };
+}
+
+async function dailyFxToUsd(currency: string, from: string, to: string, loadFmp?: HomeBookLoader): Promise<Map<string, number>> {
+  const cur = currency.trim().toUpperCase();
+  if (cur === "USD") return new Map();
+  if (loadFmp) {
+    try {
+      const book = await loadFmp(`${cur}USD`, from, to);
+      const rates = new Map((book?.bars ?? []).filter((b) => b.close > 0 && b.close < 1000).map((b) => [b.date, b.close]));
+      if (rates.size > 20) return rates;
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] FMP ${cur}USD: ${(err as Error)?.message ?? err}`);
+    }
+  }
+  return yahooFxCloses(cur, "USD", from, to);
+}
+
 export interface HomeChartHistory {
   bars: DailyBar[];
   note: string;
   truncated: boolean;
   homeSymbol: string;
+  priceSource: "fmp" | "yahoo";
+  kept: number;
+  replaced: number;
+  inserted: number;
+  maxAdjacentRatio: number;
 }
 
 /**
- * When the primary book is thinner than an exchange week, load the same firm's
- * home-listing daily bars and convert them to USD with that day's FX close.
- * Returns null when the primary book is already daily, the symbol is .L, the
- * instrument is an ETF or fund, no same-company listing clears the weekend
- * test, FX is missing, or the share scale does not match. Nothing is invented.
+ * When the primary book is thinner than an exchange week, fill carried repeats
+ * and missing weekdays from the home listing. Home prices are converted to USD
+ * with that day's FX close before the fill. FMP daily history is tried first;
+ * Yahoo is only the price-history fallback. Real primary sessions stay.
+ * Returns null for .L, ETFs, a daily primary book, a missing FX series, or a
+ * seam above the existing 2× band. Nothing is invented.
  */
 export async function homeExchangeChartHistory(opts: {
   symbol: string;
@@ -752,6 +854,7 @@ export async function homeExchangeChartHistory(opts: {
   bars: Array<Pick<DailyBar, "date" | "open" | "high" | "low" | "close" | "volume">>;
   isEtf?: boolean;
   isFund?: boolean;
+  loadFmp?: HomeBookLoader;
 }): Promise<HomeChartHistory | null> {
   const symbol = opts.symbol.trim().toUpperCase();
   if (!symbol || isLondonSymbol(symbol) || opts.isEtf === true || opts.isFund === true) return null;
@@ -788,19 +891,39 @@ export async function homeExchangeChartHistory(opts: {
 
   const from = indicatorWarmupFromDate();
   const to = new Date().toISOString().slice(0, 10);
-  let best: { bars: DailyBar[]; sessions: number; volume: number; symbol: string; note: string } | null = null;
+  let best: { bars: DailyBar[]; sessions: number; volume: number; symbol: string; currency: string; priceSource: "fmp" | "yahoo" } | null = null;
   for (const candidate of candidates) {
     try {
-      const chart = await yahooChart(candidate.symbol, from, to);
-      const currency = chart.currency?.trim().toUpperCase() ?? "";
-      if (!currency) continue;
-      let bars = tradedSessions(chart.bars);
+      let bars: DailyBar[] = [];
+      let currency = "";
+      let priceSource: "fmp" | "yahoo" = "yahoo";
+      if (opts.loadFmp) {
+        try {
+          const fmp = await opts.loadFmp(candidate.symbol, from, to);
+          const fmpCurrency = fmp?.currency?.trim().toUpperCase() ?? "";
+          if (fmp && fmp.bars.length > 0 && fmpCurrency && !listingHistoryIsThin(fmp.bars)) {
+            bars = fmp.bars;
+            currency = fmpCurrency;
+            priceSource = "fmp";
+          }
+        } catch (err) {
+          console.warn(`[HISTORY-HOME] FMP ${candidate.symbol}: ${(err as Error)?.message ?? err}`);
+        }
+      }
+      if (bars.length === 0) {
+        const chart = await yahooChart(candidate.symbol, from, to);
+        currency = chart.currency?.trim().toUpperCase() ?? "";
+        bars = chart.bars;
+        priceSource = "yahoo";
+      }
+      if (!currency || bars.length === 0) continue;
       if (currency !== "USD") {
-        const fx = await yahooFxCloses(currency, "USD", from, to);
+        const fx = await dailyFxToUsd(currency, from, to, opts.loadFmp);
         const converted = convertVenueBars({ venue: candidate.symbol, currency, bars }, "USD", fx);
         if (!converted || converted.length === 0) continue;
-        bars = tradedSessions(converted);
+        bars = converted;
       }
+      bars = tradedSessions(contiguousSameScale(bars));
       if (listingHistoryIsThin(bars)) continue;
       if (!shareScaleAgrees(primary, bars)) {
         console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} Skala passt nicht — verworfen`);
@@ -809,18 +932,34 @@ export async function homeExchangeChartHistory(opts: {
       const sessions = bars.length;
       const volume = bars.reduce((sum, bar) => sum + (bar.volume > 0 ? bar.volume : 0), 0);
       if (!best || sessions > best.sessions || (sessions === best.sessions && volume > best.volume)) {
-        const note = currency === "USD"
-          ? `Yahoo ${candidate.symbol} (USD)`
-          : `Yahoo ${candidate.symbol} (${currency}→USD täglich)`;
-        best = { bars, sessions, volume, symbol: candidate.symbol, note };
+        best = { bars, sessions, volume, symbol: candidate.symbol, currency, priceSource };
       }
     } catch (err) {
       console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} ${(err as Error)?.message ?? err}`);
     }
   }
   if (!best) return null;
+  const filled = fillCarriedAndGaps(primary, best.bars);
+  if (filled.maxAdjacentRatio > 2 || listingHistoryIsThin(filled.bars)) {
+    console.warn(`[HISTORY-HOME] ${symbol}: Nahtstelle ${filled.maxAdjacentRatio.toFixed(2)} oder weiter dünn — nicht gefüllt`);
+    return null;
+  }
   const visibleFrom = fromDateForTimeframe("10Y");
-  const truncated = !best.bars[0] || best.bars[0].date > visibleFrom;
-  console.log(`[HISTORY-HOME] ${symbol}: dünne Primärhistorie → ${best.symbol}, ${best.sessions} Handelstage, truncated=${truncated}`);
-  return { bars: best.bars, note: best.note, truncated, homeSymbol: best.symbol };
+  const truncated = !filled.bars[0] || filled.bars[0].date > visibleFrom;
+  const provider = best.priceSource === "fmp" ? "FMP" : "Yahoo";
+  const note = best.currency === "USD"
+    ? `${provider} ${best.symbol} (USD)`
+    : `${provider} ${best.symbol} (${best.currency}→USD täglich)`;
+  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} wiederholt ersetzt, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
+  return {
+    bars: filled.bars,
+    note,
+    truncated,
+    homeSymbol: best.symbol,
+    priceSource: best.priceSource,
+    kept: filled.kept,
+    replaced: filled.replaced,
+    inserted: filled.inserted,
+    maxAdjacentRatio: filled.maxAdjacentRatio,
+  };
 }
