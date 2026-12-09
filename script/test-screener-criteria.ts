@@ -246,6 +246,24 @@ assert.equal(UNDERVALUED_SCREEN_PRESET.marketCapMax, 500000);
 assert.equal(UNDERVALUED_SCREEN_PRESET.peMax, 30);
 assert.equal(UNDERVALUED_SCREEN_PRESET.revenueGrowthMin, 5);
 
+const missingForwardPe = {
+  ticker: "AAPL",
+  name: "Apple",
+  marketCap: 3e12,
+  pe: 28,
+  forwardPE: 0,
+  sector: "Technology",
+};
+assert.equal(rowFromLoadedCandidate(missingForwardPe).forwardPe, null);
+const keptDespiteMissingForwardPe = projectLoadedScreen(
+  [missingForwardPe],
+  rowFromLoadedCandidate,
+  criteriaFromInputs(draft({ marketCapMin: "1000000000" }), 1).criteria,
+);
+assert.deepEqual(keptDespiteMissingForwardPe.visible.map((row) => row.ticker), ["AAPL"]);
+assert.deepEqual(keptDespiteMissingForwardPe.skipped, []);
+assert.ok(keptDespiteMissingForwardPe.unavailable.includes(MISSING_FORWARD_PE));
+
 const researcher = readFileSync("client/src/pages/Researcher.tsx", "utf8");
 assert.match(researcher, /body\.marketCapMin = 1000/);
 assert.match(researcher, /body\.marketCapMax = 500000/);
@@ -257,10 +275,15 @@ const dashboard = readFileSync("client/src/pages/ScreenerDashboard.tsx", "utf8")
 assert.match(dashboard, /\/api\/screener\$\{force \? "\?force=true" : ""\}/);
 assert.match(dashboard, /screener-custom-criteria/);
 assert.match(dashboard, /rowFromLoadedCandidate/);
+assert.match(dashboard, /formatMC\(s\.marketCap\)/);
+assert.match(dashboard, /s\.forwardPE > 0 \? s\.forwardPE\.toFixed\(1\) : 'N\/A'/);
+assert.match(dashboard, /Nur CRV/);
 
 const panel = readFileSync("client/src/components/researcher/ScreenerPanel.tsx", "utf8");
 assert.match(panel, /custom-screen-form/);
 assert.match(panel, /rowFromLoadedCandidate/);
 assert.match(panel, /RESEARCHER_MARKET_CAP_USD_PER_MILLION/);
+assert.match(panel, /\{c\.sector\} · \{c\.industry\}/);
+assert.match(panel, /\$\{\(c\.marketCap \/ 1e9\)\.toFixed\(1\)\}B/);
 
 console.log("screener criteria: OK");

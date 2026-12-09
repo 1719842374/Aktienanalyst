@@ -9,8 +9,6 @@ import { CustomCriteriaFields } from "@/components/screener/CustomCriteriaFields
 import type { PortfolioRegion } from "@/lib/portfolio/watchlist";
 import {
   LOADED_UNIVERSE_NOTE,
-  MISSING_INDUSTRY,
-  MISSING_MARKET_CAP,
   RESEARCHER_MARKET_CAP_USD_PER_MILLION,
   criteriaFromInputs,
   emptyDraft,
@@ -97,7 +95,7 @@ export function ScreenerPanel({ data, region }: { data: any; region?: PortfolioR
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-xs font-semibold text-foreground/90 truncate">{c.companyName}</div>
-              <div className="text-[10px] text-foreground/50">{c.sector || "n/a"} · {c.industry ? c.industry : MISSING_INDUSTRY}</div>
+              <div className="text-[10px] text-foreground/50">{c.sector} · {c.industry}</div>
               <p className="text-[11px] text-foreground/75 mt-1.5 leading-relaxed">{c.rationale}</p>
               {c.growthDrivers?.length > 0 && (
                 <div className="mt-2">
@@ -124,7 +122,7 @@ export function ScreenerPanel({ data, region }: { data: any; region?: PortfolioR
               <TickerAddButtons ticker={c.ticker} name={c.companyName} source="researcher" score={c.moatScore ?? null} region={region} />
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-right text-[10px]">
               <div className="text-foreground/40">MCap</div>
-              <div className="font-mono tabular-nums text-foreground/85" title={Number.isFinite(c.marketCap) && c.marketCap !== 0 ? undefined : MISSING_MARKET_CAP}>{Number.isFinite(c.marketCap) && c.marketCap !== 0 ? `$${(c.marketCap / 1e9).toFixed(1)}B` : "n/a"}</div>
+              <div className="font-mono tabular-nums text-foreground/85">${(c.marketCap / 1e9).toFixed(1)}B</div>
               <div className="text-foreground/40">P/E</div>
               <div className="font-mono tabular-nums text-foreground/85">{c.pe?.toFixed(1) || "—"}</div>
               <div className="text-foreground/40">RevGrth</div>
