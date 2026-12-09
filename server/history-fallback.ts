@@ -570,3 +570,559 @@ export async function altFetchYahooThenStooq(symbol: string, from: string, to: s
     return [];
   }
 }
+
+/**
+ * Longest step inside a normal exchange week: Friday's close to Monday's open
+ * is 3 calendar days. A daily listing's median gap is 1. A median above that
+ * weekend means the typical step is not a session (carried last sales or a
+ * thin OTC book). Not a tuned percentage: the weekend is the calendar.
+ */
+export const EXCHANGE_WEEK_GAP_DAYS = 3;
+
+/** Weekdays in [from, to], inclusive. Holidays stay in the count; they are not sessions. */
+export function weekdayCount(from: string, to: string): number {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+  let n = 0;
+  for (let t = start; t <= end; t += 86400000) {
+    const day = new Date(t).getUTCDay();
+    if (day !== 0 && day !== 6) n++;
+  }
+  return n;
+}
+
+function calendarGapDays(earlier: string, later: string): number {
+  const ms = Date.parse(`${later}T00:00:00Z`) - Date.parse(`${earlier}T00:00:00Z`);
+  if (!Number.isFinite(ms) || ms < 0) return 0;
+  return Math.round(ms / 86400000);
+}
+
+/** Open, high and low equal the close. Volume does not make this a session. */
+export function isFlatOhlc(bar: DailyBar): boolean {
+  return sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
+}
+
+/** How many different prices open, high, low and close print. Equality is the existing close comparison. */
+export function ohlcValueCount(bar: DailyBar): number {
+  const values = [bar.open, bar.high, bar.low, bar.close];
+  const distinct: number[] = [];
+  for (const value of values) {
+    if (!distinct.some((seen) => sameClose(seen, value))) distinct.push(value);
+  }
+  return distinct.length;
+}
+
+/**
+ * A vendor print, not a session. One price is a flat candle. Two prices are a
+ * broken print, such as open = high and low = close. A session prints at least
+ * three different values. No percent is involved.
+ */
+export function isCarriedPrint(bar: DailyBar): boolean {
+  return ohlcValueCount(bar) <= 2;
+}
+
+/**
+ * Flat candle that repeats the previous close. Volume does not make it a session:
+ * the OTC book prints a size on a carried last sale. A high-low range is a session.
+ * A flat candle with a new close is still not a session (`isFlatOhlc`).
+ */
+export function isFlatOhlcRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
+  if (!prev) return false;
+  return isFlatOhlc(bar) && sameClose(bar.close, prev.close);
+}
+
+/**
+ * True when flat OHLC repeats are the majority of the steps in the vendor span,
+ * or when the median step between the remaining sessions is longer than a weekend.
+ * Majority is the series itself: more repeated flat days than other days.
+ * A liquid book with a few flat days stays false. Volume is ignored.
+ */
+export function listingHistoryIsThin(bars: DailyBar[]): boolean {
+  const sorted = bars.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
+  if (sorted.length < 2) return false;
+  if (weekdayCount(sorted[0].date, sorted[sorted.length - 1].date) <= 5) return false;
+  const sessions: DailyBar[] = [];
+  let repeats = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && isCarriedPrint(sorted[i])) {
+      repeats++;
+      continue;
+    }
+    sessions.push(sorted[i]);
+  }
+  const otherSteps = sorted.length - 1 - repeats;
+  if (repeats > otherSteps) return true;
+  if (sessions.length < 2) return true;
+  const gaps: number[] = [];
+  for (let i = 1; i < sessions.length; i++) gaps.push(calendarGapDays(sessions[i - 1].date, sessions[i].date));
+  gaps.sort((a, b) => a - b);
+  return gaps[Math.floor((gaps.length - 1) / 2)] > EXCHANGE_WEEK_GAP_DAYS;
+}
+
+/** Legal suffixes stripped so "Scout24 SE" and "Scout24 AG" name the same firm. */
+export function companyKey(name: string): string {
+  return name.toLowerCase()
+    .replace(/\b(incorporated|corporation|company|limited|holdings|holding|group|inc|corp|ltd|plc|nv|sa|se|ag|co|kg|n\.v)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+export function sameCompanyName(a: string, b: string): boolean {
+  const left = companyKey(a);
+  const right = companyKey(b);
+  // Drei Zeichen reichen für einen Firmenkern wie SGS. Kürzer ist ein abgeschnittener Rechtsform-Rest.
+  return left.length >= 3 && left === right;
+}
+
+export function isLondonSymbol(symbol: string): boolean {
+  return /\.L$/i.test(symbol.trim());
+}
+
+const OTC_EXCHANGE = /^(PNK|OTC|OBB|OQX|OEM|OQB|PINX)$/i;
+
+export function isOtcExchange(exchange: string, exchDisp: string): boolean {
+  return OTC_EXCHANGE.test(exchange.trim()) || /otc|pink/i.test(exchDisp);
+}
+
+export interface YahooSearchHit {
+  symbol: string;
+  longname: string;
+  quoteType: string;
+  exchange: string;
+  exchDisp: string;
+}
+
+/**
+ * Equity listings of the same firm, excluding the symbol we already have,
+ * London (.L: no second source) and OTC/pink books (those are the thin series).
+ * Search order is kept; the caller still ranks by traded sessions.
+ */
+export function homeListingCandidates(primary: string, companyName: string, hits: YahooSearchHit[]): YahooSearchHit[] {
+  const want = primary.trim().toUpperCase();
+  const out: YahooSearchHit[] = [];
+  for (const hit of hits) {
+    const symbol = hit.symbol.trim().toUpperCase();
+    if (!symbol || symbol === want) continue;
+    if (hit.quoteType.trim().toUpperCase() !== "EQUITY") continue;
+    if (isLondonSymbol(symbol)) continue;
+    if (isOtcExchange(hit.exchange, hit.exchDisp)) continue;
+    if (!sameCompanyName(companyName, hit.longname)) continue;
+    out.push({ ...hit, symbol });
+  }
+  return out;
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) / 2)];
+}
+
+/**
+ * Same share, not the same last print. The existing seam band (2× / 0.5×)
+ * rejects a pence book or a 10:1 ADR. A stale OTC print within that band
+ * still matches the home share.
+ */
+export function shareScaleAgrees(primary: DailyBar[], home: DailyBar[]): boolean {
+  const traded = tradedSessions(primary.filter((b) => b.close > 0));
+  const byDate = new Map(home.filter((b) => b.close > 0).map((b) => [b.date, b.close]));
+  const ratios: number[] = [];
+  for (const bar of traded) {
+    const other = byDate.get(bar.date);
+    if (other != null && other > 0) ratios.push(bar.close / other);
+  }
+  const sample = ratios.length >= VENUE_MIN_OVERLAP_DAYS
+    ? ratios
+    : (() => {
+        const left = median(traded.slice(-VENUE_MIN_OVERLAP_DAYS).map((b) => b.close));
+        const right = median(home.slice(-VENUE_MIN_OVERLAP_DAYS).map((b) => b.close));
+        return left != null && right != null && left > 0 && right > 0 ? [left / right] : [];
+      })();
+  const mid = median(sample);
+  return mid != null && mid >= 0.5 && mid <= 2;
+}
+
+function chartCompanyName(meta: unknown): string {
+  if (!meta || typeof meta !== "object") return "";
+  const row = meta as { longName?: unknown; shortName?: unknown };
+  const longName = typeof row.longName === "string" ? row.longName.trim() : "";
+  const shortName = typeof row.shortName === "string" ? row.shortName.trim() : "";
+  return longName || shortName;
+}
+
+async function yahooEquitySearch(query: string): Promise<YahooSearchHit[]> {
+  const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=16&newsCount=0`;
+  const resp = await fetch(url, {
+    signal: AbortSignal.timeout(15000),
+    headers: { "User-Agent": BROWSER_UA, Accept: "application/json" },
+  });
+  if (!resp.ok) throw new Error(`Yahoo search HTTP ${resp.status}`);
+  const json: any = await resp.json();
+  const quotes: any[] = Array.isArray(json?.quotes) ? json.quotes : [];
+  const hits: YahooSearchHit[] = [];
+  for (const quote of quotes) {
+    const symbol = String(quote?.symbol ?? "").trim();
+    if (!symbol) continue;
+    hits.push({
+      symbol,
+      longname: String(quote?.longname ?? quote?.shortname ?? "").trim(),
+      quoteType: String(quote?.quoteType ?? ""),
+      exchange: String(quote?.exchange ?? ""),
+      exchDisp: String(quote?.exchDisp ?? ""),
+    });
+  }
+  return hits;
+}
+
+/** Regional boards are not the home listing. The country exchange is tried before them. */
+const SECONDARY_EXCHANGE = /^(FRA|STU|DUS|MUN|BER|HAM|HAN|VIE|IOB|CXE|DXE)$/i;
+
+/**
+ * Yahoo exchange code of the listing country. Names and ISO codes, not tickers.
+ * The symbol suffix (.PA, .SW, .DE, …) is the one Yahoo already returns for that exchange.
+ */
+export const HOME_EXCHANGE_FOR_COUNTRY: Record<string, string> = {
+  fr: "PAR", france: "PAR",
+  de: "GER", germany: "GER", deutschland: "GER",
+  ch: "EBS", switzerland: "EBS", schweiz: "EBS",
+  nl: "AMS", netherlands: "AMS", niederlande: "AMS",
+  it: "MIL", italy: "MIL", italien: "MIL",
+  se: "STO", sweden: "STO", schweden: "STO",
+  dk: "CPH", denmark: "CPH", dänemark: "CPH", daenemark: "CPH",
+  fi: "HEL", finland: "HEL", finnland: "HEL",
+  no: "OSL", norway: "OSL", norwegen: "OSL",
+  es: "MCE", spain: "MCE", spanien: "MCE",
+  be: "BRU", belgium: "BRU", belgien: "BRU",
+  at: "VIE", austria: "VIE", österreich: "VIE", oesterreich: "VIE",
+  pt: "LIS", portugal: "LIS",
+  ie: "ISE", ireland: "ISE", irland: "ISE",
+};
+
+export function homeExchangeForCountry(country: string | null | undefined): string | null {
+  if (!country) return null;
+  return HOME_EXCHANGE_FOR_COUNTRY[country.trim().toLowerCase()] ?? null;
+}
+
+/** Home-country exchange first, then other primary venues, regional boards last. Search order is kept inside a band. */
+export function orderHomeCandidates(hits: YahooSearchHit[], country?: string | null): YahooSearchHit[] {
+  const want = homeExchangeForCountry(country);
+  const band = (hit: YahooSearchHit) => {
+    const exchange = hit.exchange.trim().toUpperCase();
+    if (want && exchange === want) return 0;
+    if (SECONDARY_EXCHANGE.test(exchange)) return 2;
+    return 1;
+  };
+  return hits.map((hit, index) => ({ hit, index, band: band(hit) }))
+    .sort((a, b) => a.band - b.band || a.index - b.index)
+    .map((row) => row.hit);
+}
+
+/** A ranked home book. ratio null means the calendars do not overlap and the book is not a candidate. */
+export interface HomeBookRank {
+  symbol: string;
+  sessions: number;
+  ratio: number | null;
+  band: number;
+}
+
+/**
+ * Keep the better home book. A missing ratio is not 1: that book is left out.
+ * Same exchange and almost the same length: the closer price wins. Otherwise the longer book wins.
+ */
+export function chooseHomeBook(current: HomeBookRank | null, next: HomeBookRank): HomeBookRank | null {
+  if (next.ratio == null) return current;
+  if (current == null || current.ratio == null) return next;
+  const sameLength = Math.abs(next.sessions - current.sessions) / Math.max(next.sessions, current.sessions) < SAME_BOOK_LENGTH;
+  const better = next.band < current.band
+    || (next.band === current.band && sameLength && Math.abs(next.ratio - 1) < Math.abs(current.ratio - 1))
+    || (next.band === current.band && !sameLength && next.sessions > current.sessions);
+  return better ? next : current;
+}
+
+/** Median primary/home close. Null when the books do not overlap. Used to tell Stamm from Vorzug. */
+export function medianCloseRatio(primary: DailyBar[], home: DailyBar[]): number | null {
+  const byDate = new Map(home.filter((b) => b.close > 0).map((b) => [b.date.slice(0, 10), b.close]));
+  const ratios: number[] = [];
+  for (const bar of primary) {
+    if (!(bar.close > 0)) continue;
+    const other = byDate.get(bar.date.slice(0, 10));
+    if (other != null && other > 0) ratios.push(bar.close / other);
+  }
+  return median(ratios);
+}
+
+/** Search already ranks the home book first. Six venues cover it plus the regional books. */
+const MAX_HOME_VENUE_LOOKUPS = 6;
+/** Same exchange and almost the same length: the closer price decides Stamm versus Vorzug. */
+const SAME_BOOK_LENGTH = 0.1;
+
+export interface HomeBook {
+  bars: DailyBar[];
+  currency: string | null;
+}
+
+/** FMP historical of the home listing, injected so this module does not import fmp.ts. */
+export type HomeBookLoader = (symbol: string, from: string, to: string) => Promise<HomeBook | null>;
+
+/**
+ * Rank inside the reference book's own absolute daily returns.
+ * 1 is that book's largest one-day move, not a chosen market percentage.
+ */
+export const REFERENCE_RETURN_PERCENTILE = 1;
+
+/** Quote, unless the history was filled from the home listing. Then the series close. */
+export function analysisPrice(quote: number, source: string | undefined, seriesClose: number | undefined): number {
+  if ((source === "fmp-home" || source === "yahoo-home") && seriesClose != null && seriesClose > 0) return seriesClose;
+  return quote;
+}
+
+/** How far a primary close may sit from that day's reference close. Null when the reference has no return. */
+export function referenceMoveLimit(homeUsd: DailyBar[]): number | null {
+  const sorted = homeUsd.filter((b) => b.close > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const moves: number[] = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const step = Math.abs(sorted[i].close / sorted[i - 1].close - 1);
+    if (Number.isFinite(step)) moves.push(step);
+  }
+  if (moves.length === 0) return null;
+  moves.sort((a, b) => a - b);
+  const rank = Math.min(moves.length - 1, Math.max(0, Math.ceil(REFERENCE_RETURN_PERCENTILE * moves.length) - 1));
+  return moves[rank];
+}
+
+export interface GapFillStats {
+  bars: DailyBar[];
+  kept: number;
+  replaced: number;
+  inserted: number;
+  /** Prints replaced by that day's reference close. */
+  outliers: number;
+  /** Prints with no reference close. They are left out. */
+  dropped: number;
+  /** Largest day-to-day close ratio, folded above 1. The existing seam band is 2. */
+  maxAdjacentRatio: number;
+}
+
+/**
+ * Keep a day that prints at least three different OHLC prices, unless that
+ * close sits further from the same-day reference than the reference book
+ * itself ever moves in one day (REFERENCE_RETURN_PERCENTILE). One or two
+ * prices are not a session. A home print with one or two prices is not a
+ * traded day either: it is not a reference and it is not inserted. Home bars
+ * are already in USD.
+ */
+export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): GapFillStats {
+  const home = new Map<string, DailyBar>();
+  for (const bar of homeUsd) {
+    if (bar.close > 0 && isWeekday(bar.date) && !isCarriedPrint(bar)) home.set(bar.date, bar);
+  }
+  const moveLimit = referenceMoveLimit(Array.from(home.values()));
+  const sorted = primary.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
+  const byDate = new Map<string, DailyBar>();
+  let kept = 0;
+  let replaced = 0;
+  let outliers = 0;
+  let dropped = 0;
+  for (const bar of sorted) {
+    const homeBar = home.get(bar.date);
+    const offReference = homeBar != null && moveLimit != null && Math.abs(bar.close / homeBar.close - 1) > moveLimit;
+    if (!isCarriedPrint(bar) && !offReference) {
+      byDate.set(bar.date, bar);
+      kept++;
+      continue;
+    }
+    if (homeBar) {
+      byDate.set(bar.date, { ...homeBar, date: bar.date });
+      replaced++;
+      outliers++;
+      continue;
+    }
+    dropped++;
+  }
+  let inserted = 0;
+  for (const [date, bar] of Array.from(home.entries())) {
+    if (byDate.has(date)) continue;
+    byDate.set(date, bar);
+    inserted++;
+  }
+  const bars = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  let maxAdjacentRatio = 1;
+  for (let i = 1; i < bars.length; i++) {
+    const ratio = bars[i].close / bars[i - 1].close;
+    if (!(ratio > 0)) continue;
+    const jump = ratio >= 1 ? ratio : 1 / ratio;
+    if (jump > maxAdjacentRatio) maxAdjacentRatio = jump;
+  }
+  return { bars, kept, replaced, inserted, outliers, dropped, maxAdjacentRatio };
+}
+
+async function dailyFxToUsd(currency: string, from: string, to: string, loadFmp?: HomeBookLoader): Promise<Map<string, number>> {
+  const cur = currency.trim().toUpperCase();
+  if (cur === "USD") return new Map();
+  if (loadFmp) {
+    try {
+      const book = await loadFmp(`${cur}USD`, from, to);
+      const rates = new Map((book?.bars ?? []).filter((b) => b.close > 0 && b.close < 1000).map((b) => [b.date, b.close]));
+      if (rates.size > 20) return rates;
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] FMP ${cur}USD: ${(err as Error)?.message ?? err}`);
+    }
+  }
+  return yahooFxCloses(cur, "USD", from, to);
+}
+
+export interface HomeChartHistory {
+  bars: DailyBar[];
+  note: string;
+  truncated: boolean;
+  homeSymbol: string;
+  priceSource: "fmp" | "yahoo";
+  kept: number;
+  replaced: number;
+  inserted: number;
+  outliers: number;
+  dropped: number;
+  maxAdjacentRatio: number;
+}
+
+/**
+ * When the primary book is thinner than an exchange week, fill carried repeats
+ * and missing weekdays from the home listing. Home prices are converted to USD
+ * with that day's FX close before the fill. FMP daily history is tried first;
+ * Yahoo is only the price-history fallback. Real primary sessions stay.
+ * Returns null for .L, ETFs, a daily primary book, a missing FX series, or a
+ * seam above the existing 2× band. Nothing is invented.
+ */
+export async function homeExchangeChartHistory(opts: {
+  symbol: string;
+  companyName?: string | null;
+  /** Listing country from the profile, used only to prefer that country's exchange. */
+  country?: string | null;
+  bars: Array<Pick<DailyBar, "date" | "open" | "high" | "low" | "close" | "volume">>;
+  isEtf?: boolean;
+  isFund?: boolean;
+  loadFmp?: HomeBookLoader;
+}): Promise<HomeChartHistory | null> {
+  const symbol = opts.symbol.trim().toUpperCase();
+  if (!symbol || isLondonSymbol(symbol) || opts.isEtf === true || opts.isFund === true) return null;
+  const primary: DailyBar[] = opts.bars
+    .filter((b) => b.close > 0 && typeof b.date === "string" && b.date.length >= 10)
+    .map((b) => ({
+      date: b.date.slice(0, 10),
+      open: b.open > 0 ? b.open : b.close,
+      high: b.high > 0 ? b.high : b.close,
+      low: b.low > 0 ? b.low : b.close,
+      close: b.close,
+      volume: b.volume > 0 ? b.volume : 0,
+      source: "fmp" as const,
+    }));
+  if (!listingHistoryIsThin(primary)) return null;
+
+  let name = (opts.companyName ?? "").trim();
+  if (!name || name.toUpperCase() === symbol) {
+    const to = new Date().toISOString().slice(0, 10);
+    const fromDate = new Date(`${to}T00:00:00Z`);
+    fromDate.setUTCDate(fromDate.getUTCDate() - 7);
+    try {
+      const chart = await yahooChart(symbol, fromDate.toISOString().slice(0, 10), to);
+      name = chartCompanyName(chart.meta);
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] ${symbol}: Name aus der Chart-Meta fehlt (${(err as Error)?.message ?? err})`);
+    }
+  }
+  if (!name) return null;
+
+  const hits = await yahooEquitySearch(name);
+  const candidates = orderHomeCandidates(homeListingCandidates(symbol, name, hits), opts.country).slice(0, MAX_HOME_VENUE_LOOKUPS);
+  if (candidates.length === 0) return null;
+
+  const from = indicatorWarmupFromDate();
+  const to = new Date().toISOString().slice(0, 10);
+  const wantedExchange = homeExchangeForCountry(opts.country);
+  const exchangeBand = (exchange: string) => {
+    const code = exchange.trim().toUpperCase();
+    if (wantedExchange && code === wantedExchange) return 0;
+    if (SECONDARY_EXCHANGE.test(code)) return 2;
+    return 1;
+  };
+  let best: { bars: DailyBar[]; sessions: number; ratio: number; exchange: string; symbol: string; currency: string; priceSource: "fmp" | "yahoo" } | null = null;
+  for (const candidate of candidates) {
+    try {
+      let bars: DailyBar[] = [];
+      let currency = "";
+      let priceSource: "fmp" | "yahoo" = "yahoo";
+      if (opts.loadFmp) {
+        try {
+          const fmp = await opts.loadFmp(candidate.symbol, from, to);
+          const fmpCurrency = fmp?.currency?.trim().toUpperCase() ?? "";
+          if (fmp && fmp.bars.length > 0 && fmpCurrency && !listingHistoryIsThin(fmp.bars)) {
+            bars = fmp.bars;
+            currency = fmpCurrency;
+            priceSource = "fmp";
+          }
+        } catch (err) {
+          console.warn(`[HISTORY-HOME] FMP ${candidate.symbol}: ${(err as Error)?.message ?? err}`);
+        }
+      }
+      if (bars.length === 0) {
+        const chart = await yahooChart(candidate.symbol, from, to);
+        currency = chart.currency?.trim().toUpperCase() ?? "";
+        bars = chart.bars;
+        priceSource = "yahoo";
+      }
+      if (!currency || bars.length === 0) continue;
+      if (currency !== "USD") {
+        const fx = await dailyFxToUsd(currency, from, to, opts.loadFmp);
+        const converted = convertVenueBars({ venue: candidate.symbol, currency, bars }, "USD", fx);
+        if (!converted || converted.length === 0) continue;
+        bars = converted;
+      }
+      bars = tradedSessions(contiguousSameScale(bars));
+      if (listingHistoryIsThin(bars)) continue;
+      if (!shareScaleAgrees(primary, bars)) {
+        console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} Skala passt nicht — verworfen`);
+        continue;
+      }
+      const sessions = bars.length;
+      const ratio = medianCloseRatio(primary, bars);
+      if (ratio == null) {
+        console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} keine Überlappung — verworfen`);
+        continue;
+      }
+      const next = { symbol: candidate.symbol, sessions, ratio, band: exchangeBand(candidate.exchange) };
+      const chosen = chooseHomeBook(best == null ? null : { symbol: best.symbol, sessions: best.sessions, ratio: best.ratio, band: exchangeBand(best.exchange) }, next);
+      if (chosen === next) {
+        best = { bars, sessions, ratio, exchange: candidate.exchange, symbol: candidate.symbol, currency, priceSource };
+      }
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} ${(err as Error)?.message ?? err}`);
+    }
+  }
+  if (!best) return null;
+  const filled = fillCarriedAndGaps(primary, best.bars);
+  if (filled.maxAdjacentRatio > 2 || listingHistoryIsThin(filled.bars)) {
+    console.warn(`[HISTORY-HOME] ${symbol}: Nahtstelle ${filled.maxAdjacentRatio.toFixed(2)} oder weiter dünn — nicht gefüllt`);
+    return null;
+  }
+  const visibleFrom = fromDateForTimeframe("10Y");
+  const truncated = !filled.bars[0] || filled.bars[0].date > visibleFrom;
+  const provider = best.priceSource === "fmp" ? "FMP" : "Yahoo";
+  const marked = filled.outliers > 0 ? `, ${filled.outliers} OTC-Drucke durch Referenzschluss ersetzt` : "";
+  const note = (best.currency === "USD"
+    ? `${provider} ${best.symbol} (USD)`
+    : `${provider} ${best.symbol} (${best.currency}→USD täglich)`) + marked;
+  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} Drucke ersetzt, ${filled.dropped} ohne Referenz weg, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
+  return {
+    bars: filled.bars,
+    note,
+    truncated,
+    homeSymbol: best.symbol,
+    priceSource: best.priceSource,
+    kept: filled.kept,
+    replaced: filled.replaced,
+    inserted: filled.inserted,
+    outliers: filled.outliers,
+    dropped: filled.dropped,
+    maxAdjacentRatio: filled.maxAdjacentRatio,
+  };
+}

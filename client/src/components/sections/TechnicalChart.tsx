@@ -1030,9 +1030,11 @@ export function TechnicalChart({
             {data.historyDataSource && data.historyDataSource !== "fmp" && (
               <span
                 className="px-2 py-1 rounded text-[10px] font-medium bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30"
-                title="Kurshistorie kombiniert aus FMP (primär) und einem Alt-Provider (füllt ältere Lücken)."
+                title={data.historySourceNote
+                  ? `${data.historySourceNote}. Tägliche Schlüsse der Heimatbörse in USD, weil die Primärhistorie lückenhaft war.`
+                  : "Kurshistorie kombiniert aus FMP (primär) und einem Alt-Provider (füllt ältere Lücken)."}
               >
-                Quelle: {data.historyDataSource}
+                Quelle: {data.historySourceNote ?? data.historyDataSource}
               </span>
             )}
             {data.historyTruncated && (

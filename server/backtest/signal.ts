@@ -76,3 +76,28 @@ export type DeriveSignalV1Input = SignalV1Input;
 export function deriveSignalV1(input: DeriveSignalV1Input) {
   return signalV1(input);
 }
+
+export interface SignalV1Disclosure {
+  value: Exclude<ReturnType<typeof deriveSignalV1>, null> | null;
+  reason: string | null;
+}
+
+/**
+ * The analyze response used to drop the signal after persisting the snapshot.
+ * This only publishes that same result. A null stays null and names the missing
+ * input. The §9 rule is not touched. Unfilled series publish nothing, so their
+ * response shape stays as it was.
+ */
+export function signalV1ForResponse(
+  historyDataSource: string | undefined,
+  input: DeriveSignalV1Input,
+): SignalV1Disclosure | undefined {
+  if (historyDataSource !== "fmp-home" && historyDataSource !== "yahoo-home") return undefined;
+  const value = deriveSignalV1(input);
+  if (value) return { value, reason: null };
+  const missing: string[] = [];
+  if (input.invDcf == null) missing.push("Reverse-DCF");
+  if (input.crv == null) missing.push("CRV");
+  if (missing.length > 0) return { value: null, reason: `${missing.join(" und ")} fehlt` };
+  return { value: null, reason: "Eingaben unvollständig" };
+}

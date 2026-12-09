@@ -673,6 +673,16 @@ export interface StockAnalysis {
     conflictTexts: string[];
   };
 
+  /**
+   * signal_v1 from the existing §9 rule, only when the price series was filled
+   * from the home listing. value null names the missing input in reason.
+   * Absent on an unfilled series.
+   */
+  signalV1?: {
+    value: "Buy" | "Accumulate" | "Hold" | "Reduce" | "Avoid" | null;
+    reason: string | null;
+  };
+
   /** Sprint D3 (WORK_REVERSE_DCF_BRIDGE.md Teil 3, §3.2–§3.6) — additiver,
    * separater Fiscal-DCF-Overlay auf den FORWARD-FCF-Pfad. Befuellt NUR wenn
    * ein qualifizierendes Fiskalprogramm (status ∈ {legislated,funded,deploying},
@@ -729,8 +739,13 @@ export interface StockAnalysis {
    *  gefuellt/nach links verlaengert (z.B. weil der FMP-Plan nur 5 Jahre
    *  liefert, der UI-Timeframe aber 10Y anfordert). Optional: fehlt bei
    *  alten Cache-Eintraegen vor diesem Ticket.
-   *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback. */
-  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo';
+   *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback.
+   *  'fmp-home' / 'yahoo-home' = wiederholte OTC-Schlüsse und fehlende Handelstage
+   *  wurden mit der Heimatbörse gefüllt, vorher taggenau nach USD. historySourceNote nennt das Symbol. */
+  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo' | 'fmp-home' | 'yahoo-home';
+
+  /** Sichtbares Quellen-Label der Kursreihe, z. B. "Yahoo G24.DE (EUR→USD täglich)". */
+  historySourceNote?: string;
 
   /** true, wenn selbst nach Alt-Provider-Fallback nicht genug Historie fuer
    *  den urspruenglich gewuenschten Zeitraum vorhanden war (ehrliche

@@ -148,7 +148,8 @@ import { getCachedRegulatoryAssessment } from "./regulatory";
 import { assessEcosystem, collectPorterNarrative, resolveEcosystem } from "./ecosystem-moat";
 import {
   fetchDailyHistory, fromDateForTimeframe, altFetchYahooThenStooq,
-  indicatorWarmupFromDate, needsIndicatorPrefix, TA_OHLCV_MAX_POINTS,
+  analysisPrice, homeExchangeChartHistory, indicatorWarmupFromDate, isLondonSymbol, needsIndicatorPrefix, TA_OHLCV_MAX_POINTS,
+  type DailyBar,
 } from "./history-fallback";
 
 // Segment-Fallback-Pipeline (2026-08): SEC EDGAR fallback for when FMP's
@@ -173,7 +174,7 @@ import { normalizePeerOverrides, buildAnalyzeCacheKey, applyPeerOverrides } from
 // die Analyze-Response — siehe try/catch-Hook unten vor res.json().
 import { replayAt } from "./backtest/replay";
 import { persistScoringSnapshot } from "./backtest/snapshot-store";
-import { deriveSignalV1 } from "./backtest/signal";
+import { deriveSignalV1, signalV1ForResponse } from "./backtest/signal";
 // Sprint B3 Phase 1b (Ticket: tickets/SPRINT_B3_PHASE1B_SHARED_CRV.md;
 // Nutzer-Praezisierung 30.08.2026): dieselben reinen CRV/DCF-Funktionen wie
 // die Live-UI (Section6.tsx via client/src/lib/calculations.ts) — EIN
@@ -271,6 +272,41 @@ function calculateBeta(stockReturns: number[], marketReturns: number[]): number 
     varM += (mR[i] - meanM) ** 2;
   }
   return varM === 0 ? 1 : cov / varM;
+}
+
+/** FMP daily book for a home listing or an FX pair. Null when the plan has no rows. */
+async function loadFmpHomeBook(symbol: string, from: string, to: string): Promise<{ bars: DailyBar[]; currency: string | null } | null> {
+  if (!isFmpAvailable()) return null;
+  try {
+    const rows = await fmpHistoricalPrices(symbol, from, to);
+    const list: any[] = Array.isArray(rows) ? rows : [];
+    const bars: DailyBar[] = [];
+    for (const row of list) {
+      const date = String(row?.date ?? "").slice(0, 10);
+      const close = Number(row?.close ?? row?.adjClose);
+      if (!date || !(close > 0)) continue;
+      const num = (value: unknown) => {
+        const parsed = Number(value);
+        return parsed > 0 ? parsed : close;
+      };
+      const volume = Number(row?.volume);
+      bars.push({
+        date,
+        open: num(row?.open),
+        high: num(row?.high),
+        low: num(row?.low),
+        close,
+        volume: volume > 0 ? volume : 0,
+        source: "fmp",
+      });
+    }
+    if (bars.length === 0) return null;
+    const profile = await fmpProfile(symbol).catch(() => null);
+    const currency = typeof profile?.currency === "string" ? profile.currency : null;
+    return { bars, currency };
+  } catch {
+    return null;
+  }
 }
 
 // ─── Full technical series (SMA / EMA / MACD / signals) ───────────────────────
@@ -665,6 +701,37 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
               console.warn(`[HISTORY-FALLBACK] Disk hit extension failed for ${upperTicker}: ${histErr?.message?.substring(0, 80)}`);
             }
           }
+          const servedBars: OHLCVPoint[] = Array.isArray(served.ohlcvData) ? served.ohlcvData : [];
+          if (servedBars.length > 0 && !isLondonSymbol(upperTicker) && served.isEtf !== true && served.isFund !== true) {
+            try {
+              const home = await homeExchangeChartHistory({
+                symbol: upperTicker,
+                companyName: typeof served.companyName === "string" ? served.companyName : upperTicker,
+                bars: servedBars,
+                isEtf: served.isEtf === true,
+                isFund: served.isFund === true,
+                loadFmp: loadFmpHomeBook,
+              });
+              if (home) {
+                const pts = home.bars.slice(-TA_OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
+                const px = pts[pts.length - 1]?.close || Number(served.currentPrice) || 0;
+                served = {
+                  ...served,
+                  currentPrice: px,
+                  ohlcvData: pts,
+                  historicalPrices: pts.map((pt) => ({ date: pt.date, close: pt.close })),
+                  technicalIndicators: buildTechnicalIndicators(pts, px),
+                  historyDataSource: home.priceSource === "fmp" ? "fmp-home" : "yahoo-home",
+                  historySourceNote: home.note,
+                  historyTruncated: home.truncated,
+                };
+                diskCacheSet(cacheKey, served);
+                console.log(`[HISTORY-HOME] Disk hit ${upperTicker}: ${pts.length} pts ${home.note}`);
+              }
+            } catch (homeErr: any) {
+              console.warn(`[HISTORY-HOME] Disk hit ${upperTicker}: ${homeErr?.message?.substring(0, 80)}`);
+            }
+          }
           served = { ...served, betaLive: await liveBetaForCloses(served.historicalPrices) };
           analysisCache.set(cacheKey, {
             result: served,
@@ -714,7 +781,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const fmpSymbol: string = (fmpData as any).fmpSymbol ?? upperTicker;
 
       // ── 2. Parse core financials ──
-      const price = parseNumber(String(quote?.price ?? 0));
+      let price = parseNumber(String(quote?.price ?? 0));
       const companyName = String(profile?.companyName ?? profile?.name ?? upperTicker);
       const description = String(profile?.description ?? "");
       const sector = String(profile?.sector ?? "");
@@ -798,7 +865,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const evEbitda = parseNumber(String(ratioLatest.enterpriseValueMultiple ?? ratioLatest.evToEbitda ?? 0));
       // dividendYield in PERCENT. Unit per FMP field, verified against DPS / price:
       // see server/dividend-yield-normalize.ts. Unclear → 0 (N/A), never a guess.
-      const dividendYield = normalizeDividendYieldPct({
+      let dividendYield = normalizeDividendYieldPct({
         price,
         ratioDividendYield: ratioLatest.dividendYield,
         ratioDividendYieldPercentage: ratioLatest.dividendYieldPercentage,
@@ -816,7 +883,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       if (!(sharesOutstanding > 0) && profileMktCap > 0 && price > 0) {
         sharesOutstanding = Math.round(profileMktCap / price);
       }
-      const marketCap = price > 0 && sharesOutstanding > 0 ? price * sharesOutstanding : profileMktCap;
+      let marketCap = price > 0 && sharesOutstanding > 0 ? price * sharesOutstanding : profileMktCap;
       const yearHigh = parseNumber(String(quote?.yearHigh ?? 0));
       const yearLow = parseNumber(String(quote?.yearLow ?? 0));
 
@@ -898,6 +965,47 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         console.warn(`[HISTORY-FALLBACK] Fallback-Versuch fehlgeschlagen fuer ${upperTicker}: ${(err as Error)?.message ?? err}`);
       }
 
+      // Eine Reihe: wiederholte OTC-Schlüsse und fehlende Handelstage aus der
+      // Heimatbörse, vorher taggenau in USD. Chart, MAs, Signale und historicalPrices
+      // lesen danach dasselbe ohlcvPoints.
+      let historySourceNote: string | undefined;
+      if (!isLondonSymbol(upperTicker) && profile?.isEtf !== true && profile?.isFund !== true) {
+        try {
+          const home = await homeExchangeChartHistory({
+            symbol: upperTicker,
+            companyName,
+            country: typeof profile?.country === "string" ? profile.country : null,
+            bars: ohlcvPoints,
+            isEtf: profile?.isEtf === true,
+            isFund: profile?.isFund === true,
+            loadFmp: loadFmpHomeBook,
+          });
+          if (home) {
+            ohlcvPoints = home.bars.slice(-OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
+            historyDataSource = home.priceSource === "fmp" ? "fmp-home" : "yahoo-home";
+            historySourceNote = home.note;
+            historyTruncated = home.truncated;
+            console.log(`[HISTORY-HOME] ${upperTicker}: ${ohlcvPoints.length} pts, ${home.note}, kept=${home.kept}, replaced=${home.replaced}, outliers=${home.outliers}, inserted=${home.inserted}, seam=${home.maxAdjacentRatio.toFixed(3)}`);
+          }
+        } catch (err) {
+          console.warn(`[HISTORY-HOME] ${upperTicker}: ${(err as Error)?.message ?? err}`);
+        }
+      }
+
+      const quotePrice = price;
+      price = analysisPrice(quotePrice, historyDataSource, ohlcvPoints[ohlcvPoints.length - 1]?.close);
+      if (price !== quotePrice) {
+        if (_epsForPE > 0) pe = price / _epsForPE;
+        if (sharesOutstanding > 0) marketCap = price * sharesOutstanding;
+        dividendYield = normalizeDividendYieldPct({
+          price,
+          ratioDividendYield: ratioLatest.dividendYield,
+          ratioDividendYieldPercentage: ratioLatest.dividendYieldPercentage,
+          ratioDividendPerShare: ratioLatest.dividendPerShare,
+          profileLastDividend: profile?.lastDividend ?? profile?.lastAnnualDividend,
+          quoteDividendYield: quote?.dividendYield,
+        }).pct;
+      }
       const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, price);
 
       console.log(`[ANALYZE] Technical: ${ohlcvPoints.length} OHLCV pts, ${technicalIndicators.signals.length} signals, buySignal=${technicalIndicators.currentStatus.buySignal}`);
@@ -1881,7 +1989,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           health,
           moatRating,
           // Trend-Booleans liegen in currentStatus (TechnicalStatus), nicht am
-          // TechnicalIndicators-Objekt selbst.
+          // TechnicalIndicators-Objekt selbst. Die Reihe ist die eine gefüllte
+          // Kurshistorie; eine saubere Füllung darf den Score ändern.
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
           price,
@@ -2106,10 +2215,14 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         maxDrawdownHistory: "—",
         maxDrawdownYear: "—",
 
-        // Section 10
+        // Section 10 — dieselbe Reihe wie historicalPrices (FMP, Yahoo, bei dünnem OTC die Füllung).
         ohlcvData: ohlcvPoints,
         // FMP-ADR: Chart kommt vom lokalen Listing (Yahoo), nicht vom ADR.
-        historyDataSource: yahooOnly || adrInfo ? "yahoo" : historyDataSource,
+        // fmp-home/yahoo-home bleibt: die Füllung ist die Kursreihe, nicht das ADR-Label.
+        historyDataSource: historyDataSource === "fmp-home" || historyDataSource === "yahoo-home"
+          ? historyDataSource
+          : (yahooOnly || adrInfo ? "yahoo" : historyDataSource),
+        historySourceNote,
         historyTruncated,
         technicalIndicators,
 
@@ -2438,7 +2551,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           g_T: gTValue,
           WC_T: wcTValue,
         });
-        const signal = deriveSignalV1({
+        const signalInput = {
           dataComplete: snapshot.dataComplete,
           dcfApplicable: snapshot.dcfApplicable,
           invDcf: snapshot.invDcf,
@@ -2447,7 +2560,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           cappedBy: snapshot.cappedBy,
           cappedBySeverity: snapshot.cappedBySeverity,
           crv: snapshot.crv,
-        });
+        };
+        const signal = deriveSignalV1(signalInput);
+        const publishedSignal = signalV1ForResponse(historyDataSource, signalInput);
+        if (publishedSignal) (analysis as any).signalV1 = publishedSignal;
         if (!requestSkipsAnalyzeUiCache(req)) persistScoringSnapshot({ ...snapshot, signal });
       } catch (snapErr: any) {
         console.warn(`[ANALYZE] Scoring-Snapshot (Backtest) fehlgeschlagen fuer ${upperTicker}: ${snapErr?.message?.substring(0, 150)}`);
