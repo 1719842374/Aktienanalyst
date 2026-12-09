@@ -13,7 +13,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SegmentChildrenList, SegmentChildrenPanel } from "../client/src/components/sections/SegmentChildren";
 import { SegmentEstimateBlock } from "../client/src/components/sections/Section2";
 import { SegmentSupplementBody } from "../client/src/components/sections/SegmentSupplementView";
+import { formatNumber } from "../client/src/lib/formatters";
 import { installFakeDom, findByTestId, reactPropsOf } from "./lib/fake-dom";
+import { chooseProductSegments } from "../server/curated-product-segments";
+import { KI_UNAVAILABLE } from "../shared/segment-children";
 import type { SegmentSupplement } from "../shared/segment-supplement";
 import type { StockAnalysis } from "../shared/schema";
 
@@ -153,9 +156,251 @@ const after = container.textContent ?? "";
 gap("click-shows-share-and-growth", after.includes("18.0") && after.includes("9.0"), after.slice(0, 300));
 await act(async () => { root.unmount(); });
 
+const CHECK_TICKERS = ["AAPL", "NVO", "ASML", "TM"] as const;
+const NA_REASON = "n/a — KI-Schätzung ohne Beleg";
+
+function analysisFor(ticker: (typeof CHECK_TICKERS)[number]): { data: StockAnalysis; markers: string[] } {
+  const geoSegments = [
+    { name: "Americas", revenue: 600, percentage: 60, growth: null },
+    { name: "Europe", revenue: 400, percentage: 40, growth: 2 },
+  ];
+  if (ticker === "AAPL") {
+    const rows = [
+      { name: "iPhone", revenue: 500, percentage: 50, growth: 3, fiscalYear: "2025" },
+      { name: "Services", revenue: 500, percentage: 50, growth: 8, fiscalYear: "2025" },
+    ];
+    return {
+      data: {
+        ticker,
+        companyName: "Apple",
+        currency: "USD",
+        description: "Fixture",
+        revenue: 1000,
+        revenueSegmentsSource: "fmp",
+        revenueSegments: rows,
+        geoSegments,
+      } as unknown as StockAnalysis,
+      markers: ["Quelle: FMP", "iPhone", "Services", "Americas", "Europe"],
+    };
+  }
+  const choice = chooseProductSegments({ ticker, fmpRows: [], revenue: 1000 });
+  if (choice.source !== "curated") throw new Error(`Filing-Liste fehlt für ${ticker}`);
+  const first = choice.rows[0];
+  return {
+    data: {
+      ticker,
+      companyName: ticker,
+      currency: first.reportedCurrency,
+      description: "Fixture",
+      revenue: 1000,
+      revenueSegmentsSource: "curated",
+      revenueSegments: choice.rows,
+      geoSegments,
+    } as unknown as StockAnalysis,
+    markers: [
+      "Quelle: Geschäftsbericht",
+      first.fiscalYear,
+      first.reportedCurrency,
+      first.filingAmountUnit,
+      formatNumber(first.filingRevenue, 1),
+      ...choice.rows.map((row) => row.name),
+      "Americas",
+      "Europe",
+    ],
+  };
+}
+
+const originalFetch = globalThis.fetch;
+const outlineBodies: { ticker?: string; kind?: string; rows?: { name?: string; growth?: number | null }[] }[] = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input);
+  if (url.includes("/api/segment-outline")) {
+    outlineBodies.push(init?.body ? JSON.parse(String(init.body)) : {});
+    return new Response(JSON.stringify({ error: KI_UNAVAILABLE }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  if (url.includes("/api/segment-supplement")) {
+    return new Response(JSON.stringify({ error: "not_found" }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  return new Response(JSON.stringify({
+    ticker: "FIXTURE",
+    business: [],
+    geographic: [],
+    source: "fixture",
+    currency: "USD",
+  }), { status: 200, headers: { "content-type": "application/json" } });
+}) as typeof fetch;
+
+try {
+  for (const ticker of CHECK_TICKERS) {
+    const { data, markers } = analysisFor(ticker);
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    const view = createRoot(host);
+    outlineBodies.length = 0;
+    await act(async () => {
+      view.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(SegmentEstimateBlock, { data })));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    const before = host.textContent ?? "";
+    const regionButton = findByTestId(host, "button-segment-outline-geo");
+    const regionProps = regionButton ? reactPropsOf(regionButton) : null;
+    const regionEnabled = !!regionButton && regionButton.getAttribute("disabled") == null;
+    if (regionButton && regionProps && typeof regionProps.onClick === "function" && regionEnabled) {
+      await act(async () => { regionProps.onClick(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    }
+    const afterText = host.textContent ?? "";
+    const errorNode = findByTestId(host, "segment-outline-error-geo");
+    const posted = outlineBodies[0];
+    gap(
+      `${ticker}-segments-stay`,
+      markers.every((marker) => before.includes(marker) && afterText.includes(marker)),
+      markers.filter((marker) => !afterText.includes(marker)).join(", ") || "sichtbar",
+    );
+    gap(
+      `${ticker}-region-one-request`,
+      outlineBodies.length === 1
+        && posted?.ticker === ticker
+        && posted.kind === "geographic"
+        && posted.rows?.length === 2
+        && posted.rows.some((row) => row.name === "Americas" && row.growth == null)
+        && posted.rows.some((row) => row.name === "Europe" && row.growth === 2),
+      JSON.stringify(outlineBodies),
+    );
+    gap(
+      `${ticker}-region-error-na`,
+      (errorNode?.textContent ?? "").includes(KI_UNAVAILABLE),
+      errorNode?.textContent ?? "kein Fehlertext",
+    );
+    await act(async () => { view.unmount(); });
+
+    const parent = data.revenueSegments?.[0]?.name ?? "";
+    const childCalls: { method: string; url: string; data?: { ticker?: string; parent?: string; child?: string } }[] = [];
+    const childHost = doc.createElement("div");
+    doc.body.appendChild(childHost);
+    const childRoot = createRoot(childHost);
+    await act(async () => {
+      childRoot.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(SegmentChildrenPanel, {
+        ticker,
+        parent,
+        kind: "product" as const,
+        context: {
+          parentRevenue: 500,
+          parentYoy: 3,
+          fiscalYear: "2025",
+          currency: "USD",
+          regions: [{ name: "Americas", revenue: 600, growth: null }],
+        },
+        request: async (method: string, url: string, data?: unknown) => {
+          const body = data && typeof data === "object" ? data as { ticker?: string; parent?: string; child?: string } : undefined;
+          childCalls.push({ method, url, data: body });
+          if (method === "GET") {
+            return new Response(JSON.stringify({
+              parent,
+              children: [{ parent, name: "Unterposten", revenue: null, shareOfParentPct: null, growthPct: null, source: "KI", basis: "Lücke" }],
+              reason: null,
+            }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return new Response(JSON.stringify({ error: NA_REASON }), {
+            status: 422,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      })));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const badge = findByTestId(childHost, "segment-child-source");
+    const badgeProps = badge ? reactPropsOf(badge) : null;
+    if (badge && badgeProps && typeof badgeProps.onClick === "function") {
+      await act(async () => { badgeProps.onClick({ stopPropagation() {} }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    }
+    const posts = childCalls.filter((call) => call.method === "POST");
+    const childError = findByTestId(childHost, "segment-child-estimate-error");
+    gap(
+      `${ticker}-badge-one-request`,
+      posts.length === 1
+        && posts[0].url.includes(`/api/segment-children/${ticker}`)
+        && posts[0].data?.parent === parent
+        && posts[0].data?.child === "Unterposten"
+        && (childHost.textContent ?? "").includes("Unterposten"),
+      `posts=${JSON.stringify(posts)} text=${(childHost.textContent ?? "").slice(0, 180)}`,
+    );
+    gap(
+      `${ticker}-badge-error-na`,
+      (childError?.textContent ?? "").includes(NA_REASON),
+      childError?.textContent ?? "kein Fehlertext",
+    );
+    await act(async () => { childRoot.unmount(); });
+
+    let confirms = 0;
+    const withNumber = supplement(4.5);
+    withNumber.growth[0].name = parent;
+    const confirmHost = doc.createElement("div");
+    doc.body.appendChild(confirmHost);
+    const confirmRoot = createRoot(confirmHost);
+    await act(async () => {
+      confirmRoot.render(createElement(SegmentSupplementBody, {
+        data: withNumber,
+        drafts: {},
+        onConfirm: () => { confirms += 1; },
+      }));
+    });
+    const confirmButton = findByTestId(confirmHost, "segment-override-confirm");
+    const confirmProps = confirmButton ? reactPropsOf(confirmButton) : null;
+    if (confirmButton && confirmProps && typeof confirmProps.onClick === "function") {
+      await act(async () => { confirmProps.onClick(); });
+    }
+    const confirmText = confirmHost.textContent ?? "";
+    gap(
+      `${ticker}-confirm-one-action`,
+      confirms === 1 && confirmText.includes(parent) && !confirmText.includes("Keine Zahl zum Bestätigen"),
+      `confirms=${confirms} ${confirmText.slice(0, 160)}`,
+    );
+    await act(async () => { confirmRoot.unmount(); });
+
+    const emptyHost = doc.createElement("div");
+    doc.body.appendChild(emptyHost);
+    const emptyRoot = createRoot(emptyHost);
+    let emptyConfirms = 0;
+    const withoutNumber = supplement(null);
+    withoutNumber.growth[0].name = parent;
+    await act(async () => {
+      emptyRoot.render(createElement(SegmentSupplementBody, {
+        data: withoutNumber,
+        drafts: {},
+        onConfirm: () => { emptyConfirms += 1; },
+      }));
+    });
+    const emptyButton = findByTestId(emptyHost, "segment-override-confirm");
+    const emptyProps = emptyButton ? reactPropsOf(emptyButton) : null;
+    if (emptyButton && emptyProps && typeof emptyProps.onClick === "function") {
+      await act(async () => { emptyProps.onClick(); });
+    }
+    gap(
+      `${ticker}-confirm-without-number`,
+      emptyConfirms === 0
+        && (emptyHost.textContent ?? "").includes(parent)
+        && (emptyHost.textContent ?? "").includes("Keine Zahl zum Bestätigen")
+        && emptyButton?.getAttribute("disabled") != null,
+      `confirms=${emptyConfirms} ${(emptyHost.textContent ?? "").slice(0, 160)}`,
+    );
+    await act(async () => { emptyRoot.unmount(); });
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
 const route = await import("../server/segment-growth-route");
 route.resetSegmentChildrenGuardsForTests();
 const prompts: string[] = [];
+let llmDown = false;
 const app = express();
 app.use(express.json());
 route.registerSegmentGrowthRoute(app, {
@@ -173,9 +418,10 @@ route.registerSegmentGrowthRoute(app, {
     currency: "USD",
   }),
   peers: async () => [],
-  rateLimit: { max: 20, windowMs: 60_000 },
+  rateLimit: { max: 40, windowMs: 60_000 },
   llm: async (opts: { prompt: string }) => {
     prompts.push(opts.prompt);
+    if (llmDown) return null;
     const region = opts.prompt.includes("Nur Regionen mit YoY");
     return {
       modelUsed: "mock-model",
@@ -289,6 +535,38 @@ try {
     regionJson.items?.length === 1 && regionJson.items[0].name === "United States" && regionJson.items[0].growthPct === 6,
     JSON.stringify(regionJson),
   );
+
+  llmDown = true;
+  for (const ticker of CHECK_TICKERS) {
+    prompts.length = 0;
+    const body = JSON.stringify({
+      parent: "Segment",
+      kind: "product",
+      child: "Unterposten",
+      knownChildren: ["Unterposten"],
+    });
+    const first = await fetch(`http://127.0.0.1:${port}/api/segment-children/${ticker}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    const second = await fetch(`http://127.0.0.1:${port}/api/segment-children/${ticker}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    const firstJson = await first.json() as { error?: string };
+    const secondJson = await second.json() as { error?: string };
+    gap(
+      `${ticker}-route-error-not-cached`,
+      first.status === 503
+        && second.status === 503
+        && firstJson.error === KI_UNAVAILABLE
+        && secondJson.error === KI_UNAVAILABLE
+        && prompts.length === 2,
+      `status=${first.status}/${second.status} prompts=${prompts.length} ${firstJson.error ?? ""}`,
+    );
+  }
 } finally {
   server.close();
 }
