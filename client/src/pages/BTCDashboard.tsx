@@ -1664,8 +1664,9 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
         );
       })()}
 
-      {/* Controls — Mobile: Preset → MAs → Signale/Volumen, Chips umbrechen (min 36px). */}
-      <div className="mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+      {/* Controls — Mobile: Preset → MAs → Signale/Volumen, Chips umbrechen.
+          Tap-Höhe unter 768px über .btc-s11-chip-row, Desktop-Klassen unverändert. */}
+      <div className="btc-s11-chip-row mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
         {/* Time range buttons */}
         <div className="flex max-w-full flex-wrap gap-1.5 sm:flex-nowrap sm:gap-0 sm:overflow-hidden sm:rounded-md sm:border sm:border-border" data-testid="btc-presets">
           {BTC_TA_RANGES.map(r => (
@@ -1777,8 +1778,8 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
         </div>
       </div>
 
-      {/* BTC-specific overlay toggles */}
-      <div className="mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1">
+      {/* BTC-specific overlay toggles. Gleicher Tap-Scope wie die Preset-/MA-Reihe. */}
+      <div className="btc-s11-chip-row mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1">
         <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:contents">
         <span className="self-center text-[11px] text-muted-foreground sm:mr-1 sm:text-[9px]">BTC-Overlays:</span>
         {BTC_OVERLAYS.map(o => (
