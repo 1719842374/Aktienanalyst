@@ -104,7 +104,7 @@ check("echtes NEUTRAL bleibt neutral", neutralRating.startsWith("Apple ist neutr
 const injected = lageOf({ ...missing, s17Verdict: "GRÜN" });
 check("ohne Rating bleibt ein gesetztes Urteil", injected.startsWith("Apple ist grün.") && ampelOf({ ...missing, s17Verdict: "GRÜN" }) === "GRÜN", injected);
 const ratingWins = lageOf({ ...missing, s17Verdict: "GRÜN", biasFix: { overallRating: "UNATTRAKTIV" } });
-check("gespeichertes Rating gewinnt vor einem gesetzten Urteil", ratingWins.startsWith("Apple ist unattraktiv."), ratingWins);
+check("ohne Rechnung gilt das gespeicherte Rating vor einem gesetzten Urteil", ratingWins.startsWith("Apple ist unattraktiv."), ratingWins);
 check("leeres Rating fällt auf n/a", s17VerdictFromAnalysis({ biasFix: { overallRating: "  " } }) === "n/a");
 
 console.log("\n=== Fixtures, byte-gleich ===");
@@ -125,15 +125,30 @@ function runFixture(label: string, path: string) {
 }
 
 const shel = runFixture("SHEL.L", "script/fixtures/analysis-SHEL.L.json");
+const shelBadge = buildBiasDecision(shel.raw).overallRating;
 check("SHEL.L Fixture-Satz vorher ist neutral", String(shel.raw.execSummary?.fazit?.lage ?? "").startsWith("Shell plc ist neutral."));
-check("SHEL.L Lage nachher folgt LEICHT ATTRAKTIV", firstClause(shel.lage) === "Shell plc ist leicht attraktiv.", shel.lage);
-check("SHEL.L Ampel nachher ist das Rating", shel.ampel === "LEICHT ATTRAKTIV", String(shel.ampel));
-check("SHEL.L Rating am Payload unverändert", shel.raw.biasFix.overallRating === "LEICHT ATTRAKTIV");
+check("SHEL.L Lage folgt dem Badge, nicht dem gespeicherten Feld", firstClause(shel.lage) === `Shell plc ist ${shelBadge.toLowerCase()}.`, `${shel.lage} / ${shelBadge} / ${shel.raw.biasFix.overallRating}`);
+check("SHEL.L Ampel ist das Badge", shel.ampel === shelBadge, String(shel.ampel));
+check("SHEL.L gespeichertes Rating bleibt byte-gleich", shel.raw.biasFix.overallRating === "LEICHT ATTRAKTIV");
 
 const msft = runFixture("MSFT", "script/fixtures/analysis-MSFT.json");
+const msftBadge = buildBiasDecision(msft.raw).overallRating;
 check("MSFT Fixture ohne gespeichertes Rating", msft.raw.biasFix?.overallRating == null && msft.raw.s17Verdict == null);
-check("MSFT Lage nachher ist n/a", firstClause(msft.lage) === "Microsoft Corporation ist n/a.", msft.lage);
-check("MSFT Ampel nachher fehlt", msft.ampel === null, String(msft.ampel));
+check("MSFT Lage folgt dem Badge", firstClause(msft.lage) === `Microsoft Corporation ist ${msftBadge.toLowerCase()}.`, msft.lage);
+check("MSFT Ampel ist das Badge", msft.ampel === msftBadge, String(msft.ampel));
+
+const asml = structuredClone(msft.raw);
+asml.ticker = "ASML";
+asml.companyName = "ASML Holding N.V.";
+asml.biasFix = { overallRating: "STARK UNATTRAKTIV", overallScore: 2.9 };
+const asmlBefore = scorePin(asml);
+const asmlBadge = buildBiasDecision(asml).overallRating;
+const asmlLage = lageOf(asml);
+check("ASML-Muster: Badge und gespeichertes Signal laufen auseinander", asmlBadge !== "STARK UNATTRAKTIV", asmlBadge);
+check("ASML-Muster: Satz folgt dem Gesamtrating", asmlLage.startsWith(`ASML Holding N.V. ist ${asmlBadge.toLowerCase()}.`), asmlLage);
+check("ASML-Muster: Satz übernimmt nicht STARK UNATTRAKTIV", !asmlLage.startsWith("ASML Holding N.V. ist stark unattraktiv."));
+check("ASML-Muster: Ampel ist das Badge", ampelOf(asml) === asmlBadge, String(ampelOf(asml)));
+check("ASML-Muster: Payload-Score bleibt byte-gleich", scorePin(asml) === asmlBefore, `${asmlBefore} / ${scorePin(asml)}`);
 let uiRating = "nicht lauffähig";
 try {
   uiRating = buildBiasDecision(structuredClone(msft.raw)).overallRating;
@@ -146,10 +161,10 @@ check("MSFT UI-Nachrechnung ändert den Payload nicht", scorePin(msft.raw) === m
 console.log("\n=== Vorher/Nachher ===");
 console.log("| Ticker | Rating | Lage vorher | Lage nachher | Ampel vorher | Ampel nachher | Score byte-gleich |");
 console.log("| --- | --- | --- | --- | --- | --- | --- |");
-const shelRating = shel.raw.biasFix.overallRating;
 const ampelCell = (v: string | null) => v ?? "leer";
-console.log(`| SHEL.L (Zusatzfixture) | ${shelRating} | ${firstClause(String(shel.raw.execSummary.fazit.lage))} | ${firstClause(shel.lage)} | leer | ${ampelCell(shel.ampel)} | ja |`);
-console.log(`| MSFT | kein biasFix.overallRating | main-Fallback „ist neutral“ (s17Verdict leer, kein gespeicherter Satz) | ${firstClause(msft.lage)} | leer | ${ampelCell(msft.ampel)} | ja |`);
+console.log(`| SHEL.L (Zusatzfixture) | Badge ${shelBadge}, gespeichert ${shel.raw.biasFix.overallRating} | ${firstClause(String(shel.raw.execSummary.fazit.lage))} | ${firstClause(shel.lage)} | leer | ${ampelCell(shel.ampel)} | ja |`);
+console.log(`| MSFT | Badge ${msftBadge}, kein biasFix | main-Fallback „ist neutral“ | ${firstClause(msft.lage)} | leer | ${ampelCell(msft.ampel)} | ja |`);
+console.log(`| ASML-Muster (MSFT-Kursdaten, gespeichert STARK UNATTRAKTIV) | Badge ${asmlBadge} | wäre „ist stark unattraktiv.“ | ASML Holding N.V. ist ${asmlBadge.toLowerCase()}. | STARK UNATTRAKTIV | ${ampelCell(ampelOf(asml))} | ja |`);
 for (const ticker of ["AAPL", "NVO", "ASML", "TM", "VOD.L", "SCOTF"]) {
   console.log(`| ${ticker} | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig |`);
 }
