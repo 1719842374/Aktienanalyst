@@ -212,10 +212,47 @@ function analysisFor(ticker: (typeof CHECK_TICKERS)[number]): { data: StockAnaly
 
 const originalFetch = globalThis.fetch;
 const outlineBodies: { ticker?: string; kind?: string; rows?: { name?: string; growth?: number | null }[] }[] = [];
+let fillChildGaps = false;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET" && url.includes("/api/segment-children/")) {
+    const parent = new URL(url, "http://local.test").searchParams.get("parent") ?? "";
+    const names = parent === "Americas"
+      ? ["United States", "Canada", "Mexico", "Brazil"]
+      : parent === "North America"
+        ? ["USA", "Kanada"]
+        : [];
+    return new Response(JSON.stringify({
+      parent,
+      reason: null,
+      children: names.map((name) => ({
+        parent,
+        name,
+        revenue: null,
+        shareOfParentPct: null,
+        growthPct: null,
+        source: "KI",
+        basis: null,
+      })),
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   if (url.includes("/api/segment-outline")) {
-    outlineBodies.push(init?.body ? JSON.parse(String(init.body)) : {});
+    const body = init?.body ? JSON.parse(String(init.body)) as { rows?: { name?: string; growth?: number | null }[] } : {};
+    outlineBodies.push(body);
+    if (fillChildGaps) {
+      const items = (body.rows ?? []).filter((row) => row.growth == null).map((row) => ({
+        name: row.name,
+        shareOfParentPct: null,
+        growthPct: row.name === "Kanada" ? 2.5 : 3.5,
+        basis: row.name === "Kanada" ? "Novo Nordisk Form 20-F 2025" : "Apple Form 10-K 2025",
+        origin: "KI",
+      }));
+      return new Response(JSON.stringify({ items, reason: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     return new Response(JSON.stringify({ error: KI_UNAVAILABLE }), {
       status: 503,
       headers: { "content-type": "application/json" },
@@ -393,6 +430,96 @@ try {
     );
     await act(async () => { emptyRoot.unmount(); });
   }
+
+  fillChildGaps = true;
+  const nested = [
+    {
+      ticker: "AAPL",
+      parent: "Americas",
+      children: ["United States", "Canada", "Mexico", "Brazil"],
+      chip: "KI-Schätzung +3.5% Apple Form 10-K 2025",
+      data: {
+        ticker: "AAPL",
+        companyName: "Apple",
+        currency: "USD",
+        description: "Fixture",
+        revenue: 1000,
+        revenueSegmentsSource: "fmp",
+        revenueSegments: [{ name: "iPhone", revenue: 500, percentage: 50, growth: 3, fiscalYear: "2025" }],
+        geoSegments: [
+          { name: "Americas", revenue: 600, percentage: 60, growth: 4 },
+          { name: "Europe", revenue: 400, percentage: 40, growth: 2 },
+        ],
+      } as unknown as StockAnalysis,
+    },
+    {
+      ticker: "NVO",
+      parent: "North America",
+      children: ["USA", "Kanada"],
+      chip: "KI-Schätzung +2.5% Novo Nordisk Form 20-F 2025",
+      data: {
+        ticker: "NVO",
+        companyName: "Novo Nordisk",
+        currency: "DKK",
+        description: "Fixture",
+        revenue: 1000,
+        revenueSegmentsSource: "curated",
+        revenueSegments: [{ name: "GLP-1 diabetes", revenue: 500, percentage: 50, growth: 2, fiscalYear: "2025", source: "curated", reportedCurrency: "DKK", filingRevenue: 152202, filingAmountUnit: "DKK million" }],
+        geoSegments: [
+          { name: "North America", revenue: 700, percentage: 70, growth: 5 },
+          { name: "Europe", revenue: 300, percentage: 30, growth: 1 },
+        ],
+      } as unknown as StockAnalysis,
+    },
+  ];
+  for (const item of nested) {
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    const view = createRoot(host);
+    outlineBodies.length = 0;
+    await act(async () => {
+      view.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(SegmentEstimateBlock, { data: item.data })));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const closed = findByTestId(host, "button-segment-outline-geo");
+    gap(
+      `${item.ticker}-region-closed-while-children-hidden`,
+      closed?.getAttribute("disabled") != null && closed?.getAttribute("title") === "Keine N/A-Zellen",
+      `disabled=${closed?.getAttribute("disabled") ?? "none"} title=${closed?.getAttribute("title") ?? ""}`,
+    );
+    const toggle = findByTestId(host, `segment-toggle-${item.parent}`);
+    const toggleProps = toggle ? reactPropsOf(toggle) : null;
+    if (toggleProps && typeof toggleProps.onClick === "function") {
+      await act(async () => { toggleProps.onClick(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    }
+    const opened = findByTestId(host, "button-segment-outline-geo");
+    const openedProps = opened ? reactPropsOf(opened) : null;
+    const text = host.textContent ?? "";
+    gap(
+      `${item.ticker}-child-na-enables-button`,
+      opened?.getAttribute("disabled") == null
+        && opened?.getAttribute("title") === "N/A mit KI schätzen"
+        && item.children.every((name) => text.includes(name)),
+      `disabled=${opened?.getAttribute("disabled") ?? "none"} title=${opened?.getAttribute("title") ?? ""} text=${text.slice(0, 220)}`,
+    );
+    if (openedProps && typeof openedProps.onClick === "function") {
+      await act(async () => { openedProps.onClick(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    }
+    const posted = outlineBodies[0];
+    const after = host.textContent ?? "";
+    gap(
+      `${item.ticker}-child-gaps-one-request`,
+      outlineBodies.length === 1
+        && item.children.every((name) => (posted?.rows ?? []).some((row) => row.name === name && row.growth == null))
+        && (posted?.rows ?? []).some((row) => row.name === item.parent && typeof row.growth === "number")
+        && after.includes(item.parent)
+        && after.includes(item.chip),
+      `bodies=${JSON.stringify(outlineBodies)} text=${after.slice(0, 280)}`,
+    );
+    await act(async () => { view.unmount(); });
+  }
 } finally {
   globalThis.fetch = originalFetch;
 }
@@ -407,21 +534,66 @@ route.registerSegmentGrowthRoute(app, {
   fmpAvailable: () => false,
   raw: async () => [],
   ki: async () => null,
-  identity: async () => ({
-    companyName: "Tesla, Inc.",
-    exchange: "NASDAQ",
-    country: "US",
-    sector: "Consumer Cyclical",
-    industry: "Auto Manufacturers",
-    description: "Tesla baut Fahrzeuge.",
-    fiscalYear: "2025",
-    currency: "USD",
-  }),
+  identity: async (ticker: string) => {
+    if (ticker.toUpperCase() === "AAPL") {
+      return {
+        companyName: "Apple Inc.",
+        exchange: "NASDAQ",
+        country: "US",
+        sector: "Technology",
+        industry: "Consumer Electronics",
+        description: "Apple verkauft Geräte.",
+        fiscalYear: "2025",
+        currency: "USD",
+      };
+    }
+    if (ticker.toUpperCase() === "NVO") {
+      return {
+        companyName: "Novo Nordisk",
+        exchange: "NYSE",
+        country: "DK",
+        sector: "Healthcare",
+        industry: "Biotechnology",
+        description: "Novo Nordisk verkauft Arzneimittel.",
+        fiscalYear: "2025",
+        currency: "DKK",
+      };
+    }
+    return {
+      companyName: "Tesla, Inc.",
+      exchange: "NASDAQ",
+      country: "US",
+      sector: "Consumer Cyclical",
+      industry: "Auto Manufacturers",
+      description: "Tesla baut Fahrzeuge.",
+      fiscalYear: "2025",
+      currency: "USD",
+    };
+  },
   peers: async () => [],
   rateLimit: { max: 40, windowMs: 60_000 },
   llm: async (opts: { prompt: string }) => {
     prompts.push(opts.prompt);
     if (llmDown) return null;
+    const regionChild = opts.prompt.includes('Schätze nur "USA"') ? "USA" : opts.prompt.includes('Schätze nur "Kanada"') ? "Kanada" : "";
+    if (regionChild) {
+      const firm = regionChild === "Kanada" ? "Novo Nordisk" : "Apple Inc.";
+      return {
+        modelUsed: "mock-model",
+        data: {
+          companyEcho: firm,
+          industryEcho: "",
+          children: [{
+            name: regionChild,
+            owner: "",
+            basis: "Umsatzregion",
+            source: regionChild === "Kanada" ? "Novo Nordisk Form 20-F 2025" : "Apple Form 10-K 2025",
+            growthPct: regionChild === "Kanada" ? 2.5 : 3.5,
+            shareOfParentPct: null,
+          }],
+        },
+      };
+    }
     const region = opts.prompt.includes("Nur Regionen mit YoY");
     return {
       modelUsed: "mock-model",
@@ -482,7 +654,7 @@ try {
   const childJson = (() => { try { return JSON.parse(childText) as { child?: { shareOfParentPct?: number; growthPct?: number }; error?: string }; } catch { return { error: childText.slice(0, 80) }; } })();
   const childPrompt = prompts[0] ?? "";
   gap("route-child-status", childRes.status === 200, `status=${childRes.status} ${childJson.error ?? ""}`);
-  gap("route-child-context", childPrompt.includes("700") && childPrompt.includes("12") && childPrompt.includes("2025") && childPrompt.includes("USD") && childPrompt.includes("United States") && childPrompt.includes("Model 3"), childPrompt.slice(0, 400) || "kein Prompt");
+  gap("route-child-context", childPrompt.includes("700") && childPrompt.includes("12") && childPrompt.includes("2025") && childPrompt.includes("USD") && childPrompt.includes("United States") && childPrompt.includes("Model 3") && childPrompt.includes('"owner":"Tesla, Inc."') && !childPrompt.includes('"owner":""'), childPrompt.slice(0, 400) || "kein Prompt");
   gap("route-child-numbers", childJson.child?.shareOfParentPct === 18 && childJson.child?.growthPct === 9, JSON.stringify(childJson));
 
   prompts.length = 0;
@@ -535,6 +707,42 @@ try {
     regionJson.items?.length === 1 && regionJson.items[0].name === "United States" && regionJson.items[0].growthPct === 6,
     JSON.stringify(regionJson),
   );
+
+  for (const item of [
+    { ticker: "AAPL", parent: "Americas", child: "USA", firm: "Apple Inc.", growth: 3.5 },
+    { ticker: "NVO", parent: "North America", child: "Kanada", firm: "Novo Nordisk", growth: 2.5 },
+  ]) {
+    prompts.length = 0;
+    const response = await fetch(`http://127.0.0.1:${port}/api/segment-children/${item.ticker}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        parent: item.parent,
+        kind: "geographic",
+        child: item.child,
+        knownChildren: [item.child],
+        parentRevenue: 600,
+        parentYoy: 4,
+        fiscalYear: "2025",
+        currency: "USD",
+      }),
+    });
+    const json = await response.json() as { child?: { name?: string; growthPct?: number }; error?: string };
+    const prompt = prompts[0] ?? "";
+    gap(
+      `${item.ticker}-region-child-status`,
+      response.status === 200 && json.child?.name === item.child && json.child.growthPct === item.growth,
+      `status=${response.status} ${JSON.stringify(json)}`,
+    );
+    gap(
+      `${item.ticker}-region-child-not-foreign-brand`,
+      prompt.includes(`"owner":"${item.firm}"`)
+        && prompt.includes("ist eine Region")
+        && !prompt.includes('"owner":""')
+        && !String(json.error ?? "").includes("Fremdmarke"),
+      `error=${json.error ?? ""} prompt=${prompt.slice(0, 240)}`,
+    );
+  }
 
   llmDown = true;
   for (const ticker of CHECK_TICKERS) {

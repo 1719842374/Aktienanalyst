@@ -5,7 +5,7 @@ import type { StockAnalysis, RevenueSegment } from "../../../../shared/schema";
 import { calculateFCFFDCF, buildDefaultDCFParams, calculateCatalystUpside, selectCatalystBase } from "../../lib/calculations";
 import { buildBiasDecision } from "../../../../shared/bias-fixes";
 import { formatPercentNoSign, formatNumber, formatCurrency, formatLargeNumber, statementCurrency } from "../../lib/formatters";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { catalystDisplayName, formatSignedPct } from "../../../../shared/catalyst-event";
 import { annotationByName } from "../../../../shared/segment-growth-calc";
 import { outlineStillCurrent } from "../../../../shared/segment-children";
@@ -13,7 +13,7 @@ import { useSegmentGrowth } from "../../hooks/useSegmentGrowth";
 import { NewsHeader, SentimentNewsList, newsBoxClass, newsSentimentCounts } from "../news/SentimentNewsList";
 import { SegmentGrowthReadout } from "./SegmentGrowthReadout";
 import { SegmentSupplementView } from "./SegmentSupplementView";
-import { SegmentChildrenPanel, SegmentLine } from "./SegmentChildren";
+import { SegmentChildrenPanel, SegmentLine, kiEstimateChipText, type ChildGrowthGap } from "./SegmentChildren";
 import { apiRequest } from "../../lib/queryClient";
 
 interface OutlineItem {
@@ -116,6 +116,35 @@ export function OutlineRows({
 
 export function segmentEstimateButtonVisible(segments: readonly unknown[] | null | undefined): boolean {
   return !segments || segments.length === 0;
+}
+
+export function regionEstimateHasGap(
+  geos: readonly { growth?: number | null }[],
+  childGapCount: number,
+): boolean {
+  return childGapCount > 0 || geos.some((seg) => typeof seg.growth !== "number");
+}
+
+/** Top-Level-Zeilen plus Unterregionen ohne YoY. Eine Zeile mit Zahl bleibt, ihr Name wird nicht doppelt geschickt. */
+export function regionRowsForEstimate(
+  geos: readonly { name: string; revenue: number; percentage: number; growth?: number | null }[],
+  childGaps: readonly ChildGrowthGap[],
+): { name: string; revenue: number | null; share: number | null; growth: number | null }[] {
+  const top = geos.map((seg) => ({
+    name: seg.name,
+    revenue: seg.revenue,
+    share: seg.percentage,
+    growth: typeof seg.growth === "number" ? seg.growth : null,
+  }));
+  const seen = new Set(top.map((row) => row.name.toLowerCase()));
+  const extra: { name: string; revenue: number | null; share: number | null; growth: number | null }[] = [];
+  for (const gap of childGaps) {
+    const key = gap.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    extra.push({ name: gap.name, revenue: gap.revenue, share: null, growth: null });
+  }
+  return [...top, ...extra];
 }
 
 /**
@@ -559,6 +588,7 @@ export function SegmentEstimateBlock({ data }: Props) {
   const [geoOutlineNote, setGeoOutlineNote] = useState<string | null>(null);
   const [outlineLoading, setOutlineLoading] = useState<"product" | "geographic" | null>(null);
   const [geoFills, setGeoFills] = useState<Record<string, OutlineItem>>({});
+  const [geoChildGaps, setGeoChildGaps] = useState<Record<string, ChildGrowthGap[]>>({});
   const tickerRef = useRef(data.ticker);
   const outlineTicket = useRef(0);
   tickerRef.current = data.ticker;
@@ -572,10 +602,19 @@ export function SegmentEstimateBlock({ data }: Props) {
     setGeoOutlineNote(null);
     setOutlineLoading(null);
     setGeoFills({});
+    setGeoChildGaps({});
     setOpenBusiness({});
     setOpenGeo({});
     outlineTicket.current += 1;
   }, [data.ticker]);
+
+  const reportChildGaps = useCallback((parent: string, gaps: ChildGrowthGap[]) => {
+    setGeoChildGaps((current) => {
+      const prev = current[parent] ?? [];
+      if (prev.length === gaps.length && prev.every((row, index) => row.name === gaps[index]?.name && row.revenue === gaps[index]?.revenue)) return current;
+      return { ...current, [parent]: gaps };
+    });
+  }, []);
 
   async function estimateOutline(kind: "product" | "geographic") {
     if (outlineLoading) return;
@@ -595,12 +634,7 @@ export function SegmentEstimateBlock({ data }: Props) {
       const res = await apiRequest("POST", "/api/segment-outline", regionsKnown ? {
         ticker: started,
         kind,
-        rows: (data.geoSegments ?? []).map((seg) => ({
-          name: seg.name,
-          revenue: seg.revenue,
-          share: seg.percentage,
-          growth: typeof seg.growth === "number" ? seg.growth : null,
-        })),
+        rows: regionRowsForEstimate(data.geoSegments ?? [], Object.values(geoChildGaps).flat()),
         context: {
           currency: data.currency || null,
           fiscalYear: data.revenueSegments?.find((seg) => seg.fiscalYear)?.fiscalYear
@@ -645,6 +679,8 @@ export function SegmentEstimateBlock({ data }: Props) {
       if (current()) setOutlineLoading(null);
     }
   }
+  const childGapCount = Object.values(geoChildGaps).reduce((sum, rows) => sum + rows.length, 0);
+  const regionGap = regionEstimateHasGap(data.geoSegments ?? [], childGapCount);
   const reportedCurrency = segmentGrowth.data?.currency || null;
   return (
     <>
@@ -797,8 +833,8 @@ export function SegmentEstimateBlock({ data }: Props) {
               <button
                 type="button"
                 data-testid="button-segment-outline-geo"
-                disabled={outlineLoading !== null || data.geoSegments!.every((seg) => typeof seg.growth === "number")}
-                title={data.geoSegments!.every((seg) => typeof seg.growth === "number") ? "Keine N/A-Zellen" : "N/A mit KI schätzen"}
+                disabled={outlineLoading !== null || !regionGap}
+                title={regionGap ? "N/A mit KI schätzen" : "Keine N/A-Zellen"}
                 onClick={() => { void estimateOutline("geographic"); }}
                 className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 disabled:opacity-50 dark:text-violet-300"
               >
@@ -844,10 +880,9 @@ export function SegmentEstimateBlock({ data }: Props) {
                       {(() => {
                         const fill = geoFills[seg.name];
                         if (!fill) return null;
-                        const growth = fill.growthPct != null ? ` ${fill.growthPct > 0 ? "+" : ""}${fill.growthPct.toFixed(1)}%` : " n/a";
                         return (
                           <span className="rounded border border-violet-500/40 bg-violet-500/10 px-1 text-[10px] text-violet-700 dark:text-violet-200" data-testid={`region-ki-${seg.name}`}>
-                            KI-Schätzung{growth}{fill.basis ? ` ${fill.basis}` : " n/a — ohne Quelle"}
+                            {kiEstimateChipText(fill.growthPct, fill.basis)}
                           </span>
                         );
                       })()}
@@ -865,6 +900,8 @@ export function SegmentEstimateBlock({ data }: Props) {
                       ticker={data.ticker}
                       parent={seg.name}
                       kind="geographic"
+                      fills={geoFills}
+                      onMissingGrowth={reportChildGaps}
                       context={{
                         parentRevenue: seg.revenue > 0 ? seg.revenue : null,
                         parentYoy: typeof seg.growth === "number" ? seg.growth : null,

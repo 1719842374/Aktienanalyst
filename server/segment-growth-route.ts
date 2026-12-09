@@ -763,21 +763,58 @@ export function readChildRefill(body: unknown): ChildRefillInput | null {
   };
 }
 
-export function childRefillPrompt(ticker: string, input: ChildRefillInput): string {
+export function childRefillPrompt(ticker: string, input: ChildRefillInput, companyName = ""): string {
+  const firm = companyName.trim();
   const children = input.knownChildren.join(", ") || "n/a";
   const regions = input.regions.length > 0
     ? input.regions.map((row) => `${row.name}: Umsatz ${row.revenue ?? "n/a"}, YoY ${row.growth ?? "n/a"}`).join("; ")
     : "n/a";
+  const place = input.kind === "geographic"
+    ? `"${input.child}" ist eine Region dieser Firma, keine Marke und kein Produkt einer anderen Firma.`
+    : `"${input.child}" ist eine Produktlinie dieser Firma.`;
+  const answer = {
+    companyEcho: firm,
+    industryEcho: "",
+    children: [{
+      name: input.child,
+      owner: firm,
+      shareOfParentPct: null,
+      growthPct: null,
+      basis: "Begründung",
+      source: null,
+    }],
+  };
   return [
     "BEKANNTE FAKTEN. Diese Zahlen nicht ersetzen. Nur die genannte Lücke füllen.",
-    `Ticker ${ticker}. Elternsegment: ${input.parent}.`,
+    `Ticker ${ticker}. Firma: ${firm || "n/a"}. Elternsegment: ${input.parent}.`,
+    place,
+    "owner nennt diese Firma, nicht das Land, nicht die Region und nicht eine fremde Marke.",
     `Umsatz des Elternsegments: ${input.parentRevenue ?? "n/a"}. YoY des Elternsegments: ${input.parentYoy ?? "n/a"}.`,
     `Geschäftsjahr: ${input.fiscalYear ?? "n/a"}. Währung: ${input.currency ?? "n/a"}.`,
     `Regionen: ${regions}.`,
     `Bekannte Untersegmente: ${children}.`,
     `Schätze nur "${input.child}": shareOfParentPct und growthPct. Eine Zahl nur mit Quelle, sonst null.`,
-    `Antwortform: {"companyEcho":"","industryEcho":"","children":[{"name":"${input.child}","owner":"","shareOfParentPct":null,"growthPct":null,"basis":"Begründung","source":null}]}.`,
+    `Antwortform: ${JSON.stringify(answer)}.`,
   ].join("\n");
+}
+
+/** Eine schon geladene Region ist kein Markenfund. Leeres owner würde die Prüfung als Fremdmarke beschriften. */
+export function geographicRefillPayload(payload: unknown, child: string, companyName: string): unknown {
+  const firm = companyName.trim();
+  if (!firm || !payload || typeof payload !== "object") return payload;
+  const record = payload as { children?: unknown };
+  if (!Array.isArray(record.children)) return payload;
+  const wanted = child.trim().toLowerCase();
+  return {
+    ...record,
+    children: record.children.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const row = item as { name?: unknown };
+      const name = typeof row.name === "string" ? row.name.trim().toLowerCase() : "";
+      if (name !== wanted) return item;
+      return { ...row, owner: firm };
+    }),
+  };
 }
 
 interface RegionGapRow extends NamedAmount {
@@ -963,7 +1000,7 @@ export function registerSegmentGrowthRoute(app: Express, childrenDeps?: SegmentC
       try {
         const result = await run({
           systemPrompt: "Antworte nur mit JSON. Schätze nur das genannte Untersegment dieser Firma. Eine Zahl nur mit Quelle. Das Label ist KI-Schätzung.",
-          prompt: childRefillPrompt(ticker, input),
+          prompt: childRefillPrompt(ticker, input, identity?.companyName ?? ""),
           maxTokens: 600,
           temperature: 0.2,
           signal: AbortSignal.timeout(SEGMENT_CHILDREN_KI_TIMEOUT_MS),
@@ -973,7 +1010,10 @@ export function registerSegmentGrowthRoute(app: Express, childrenDeps?: SegmentC
         payload = null;
       }
       if (payload == null) return res.status(503).json({ error: KI_UNAVAILABLE });
-      const reviewed = reviewKiChildren(input.parent, payload, input.parentRevenue, {
+      const reviewedPayload = input.kind === "geographic"
+        ? geographicRefillPayload(payload, input.child, identity?.companyName ?? "")
+        : payload;
+      const reviewed = reviewKiChildren(input.parent, reviewedPayload, input.parentRevenue, {
         kind: input.kind,
         siblings: input.knownChildren.filter((name) => name.toLowerCase() !== input.child.toLowerCase()),
         companyName: identity?.companyName,

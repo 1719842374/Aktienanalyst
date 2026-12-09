@@ -1,4 +1,4 @@
-import { Children, isValidElement, useState, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import {
@@ -14,6 +14,22 @@ export interface ChildEstimateContext {
   fiscalYear: string | null;
   currency: string | null;
   regions: { name: string; revenue: number | null; growth: number | null }[];
+}
+
+export interface ChildGrowthGap {
+  name: string;
+  revenue: number | null;
+}
+
+export interface ChildGrowthFill {
+  growthPct: number | null;
+  basis: string;
+}
+
+/** Gleicher Text wie der violette Chip an der Regionenzeile. */
+export function kiEstimateChipText(growthPct: number | null, basis: string | null | undefined): string {
+  const growth = growthPct != null ? ` ${growthPct > 0 ? "+" : ""}${growthPct.toFixed(1)}%` : " n/a";
+  return `KI-Schätzung${growth}${basis ? ` ${basis}` : " n/a — ohne Quelle"}`;
 }
 
 export function segmentChildrenUrl(ticker: string, parent: string, kind: "product" | "geographic"): string {
@@ -108,10 +124,12 @@ export function SegmentChildrenList({
   data,
   onEstimate,
   estimating,
+  fills,
 }: {
   data: SegmentChildrenResult;
   onEstimate?: (name: string) => void;
   estimating?: string | null;
+  fills?: Record<string, ChildGrowthFill>;
 }) {
   if (data.children.length === 0) {
     return <p className="pl-4 text-[10px] text-muted-foreground" data-testid="segment-children-empty">{data.reason ?? "n/a"}</p>;
@@ -119,7 +137,15 @@ export function SegmentChildrenList({
   return (
     <div className="max-w-full overflow-x-hidden pl-4 space-y-0.5" data-testid="segment-children">
       {data.reason ? <p className="text-[10px] text-muted-foreground" data-testid="segment-children-note">{data.reason}</p> : null}
-      {data.children.map((child) => (
+      {data.children.map((child) => {
+        const fill = fills?.[child.name];
+        const chipGrowth = typeof fill?.growthPct === "number"
+          ? fill.growthPct
+          : child.source === "KI" && typeof child.growthPct === "number"
+            ? child.growthPct
+            : null;
+        const chipBasis = fill?.basis || child.basis;
+        return (
         <div key={`${child.parent}:${child.name}`} className="flex max-w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 overflow-x-hidden text-[10px]" data-testid="segment-child">
           <span className="min-w-0 break-words">{child.name}</span>
           <span className="font-mono tabular-nums text-muted-foreground" data-testid="segment-child-share">
@@ -156,8 +182,14 @@ export function SegmentChildrenList({
           ) : (
             <span className="text-muted-foreground" data-testid="segment-child-source">{child.source}</span>
           )}
+          {chipGrowth != null ? (
+            <span className="rounded border border-violet-500/40 bg-violet-500/10 px-1 text-[10px] text-violet-700 dark:text-violet-200" data-testid={`region-ki-${child.name}`}>
+              {kiEstimateChipText(chipGrowth, chipBasis)}
+            </span>
+          ) : null}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -168,12 +200,16 @@ export function SegmentChildrenPanel({
   kind,
   request,
   context,
+  fills,
+  onMissingGrowth,
 }: {
   ticker: string;
   parent: string;
   kind: "product" | "geographic";
   request?: RequestFn;
   context?: ChildEstimateContext;
+  fills?: Record<string, ChildGrowthFill>;
+  onMissingGrowth?: (parent: string, gaps: ChildGrowthGap[]) => void;
 }) {
   const [estimating, setEstimating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -185,6 +221,17 @@ export function SegmentChildrenPanel({
     staleTime: 15 * 60 * 1000,
     queryFn: () => fetchSegmentChildren({ ticker, parent, kind }, request),
   });
+  useEffect(() => {
+    if (!onMissingGrowth) return;
+    const children = query.data?.children ?? [];
+    const gaps = kind === "geographic"
+      ? children
+        .map((child) => filled[child.name] ?? child)
+        .filter((child) => typeof (fills?.[child.name]?.growthPct ?? child.growthPct) !== "number")
+        .map((child) => ({ name: child.name, revenue: child.revenue ?? null }))
+      : [];
+    onMissingGrowth(parent, gaps);
+  }, [onMissingGrowth, kind, parent, query.data, filled, fills]);
   if (query.isLoading) return <p className="pl-4 text-[10px] text-muted-foreground" data-testid="segment-children-loading">Untersegmente …</p>;
   if (query.isError || !query.data) {
     const raw = query.error instanceof Error && query.error.message.trim()
@@ -201,6 +248,7 @@ export function SegmentChildrenPanel({
     <>
       <SegmentChildrenList
         data={data}
+        fills={fills}
         estimating={estimating}
         onEstimate={(name) => {
           if (estimating) return;
