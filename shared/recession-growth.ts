@@ -52,14 +52,12 @@ export const GROWTH_GAP_PARAMS = {
 /**
  * Holdings-Konsens. maxNames ist die Länge der Yahoo-Top-Liste und die Obergrenze der FMP-Abfragen.
  * percentAbove trennt Prozent (8,3) von Fondsanteil (0,083). Beides sind Einheiten, keine Pp-Schwellen.
- * Veröffentlicht wird der Forward nur, wenn das belegte Gewicht breiter ist als die größte einzelne Position.
- * Index-EPS aus Holdings nur ab minIndexCoverage: Mehrheit des Fonds. Darunter ist es ein Top-Snapshot, nicht der Index.
- * Herkunft der Schwelle: Stabschef 09.12.2026 zu #554 (Top-10 mit heutigem Gewicht ist nicht das S&P-EPS).
+ * Der Forward verlangt belegtes Gewicht breiter als die größte Position.
+ * Realisiertes YoY wird auf die Holdings mit Druck umbasiert. Die Abdeckung ist ein Label, keine n/a-Schwelle.
  */
 export const GROWTH_HOLDINGS_PARAMS = {
   maxNames: 10,
   percentAbove: 1,
-  minIndexCoverage: 0.5,
 } as const;
 
 export const FORWARD_FORMULA_EPS = "g_fwd = EPS_consensus / EPS_TTM − 1";
@@ -272,10 +270,29 @@ export function isNearZeroEpsBase(priorPositiveEps: number[], base: number): boo
 
 /**
  * Spec: g = EPS_t / EPS_{t-1} − 1.
- * Paare außerhalb des Jahresabstands entfallen. Negative, Null- oder zusammengebrochene Basis entfällt.
+ * Paare außerhalb des Jahresabstands entfallen. Negative oder Null-Basis entfällt.
  * Kein Strecken über ein fehlendes Jahr, kein Auffüllen mit 0.
+ * Keine Log-σ-Prüfung: der direkte ETF-Abschluss (fmpRealized) bleibt bei dieser Regel.
  */
 export function yoyFromAnnualEps(levels: { date: string; eps: number }[]): GrowthPrint[] {
+  const rows = levels
+    .filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.eps))
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const out: GrowthPrint[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const prev = rows[i - 1];
+    const cur = rows[i];
+    const days = daysBetween(cur.date, prev.date);
+    if (days < GROWTH_GAP_PARAMS.annualStepMinDays || days > GROWTH_GAP_PARAMS.annualStepMaxDays) continue;
+    if (!(prev.eps > 0) || !(cur.eps > 0)) continue;
+    out.push({ date: cur.date, yoyPct: (cur.eps / prev.eps - 1) * GROWTH_GAP_PARAMS.percentScale });
+  }
+  return out;
+}
+
+/** Wie yoyFromAnnualEps, zusätzlich ohne YoY auf einer gegen die eigene Historie zusammengebrochenen Basis. Nur Holdings. */
+export function yoyFromAnnualEpsHoldings(levels: { date: string; eps: number }[]): GrowthPrint[] {
   const rows = levels
     .filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.eps))
     .slice()
@@ -741,26 +758,14 @@ export function holdingsFundFraction(weights: { weight: number }[]): number | nu
   return max > GROWTH_HOLDINGS_PARAMS.percentAbove ? total / 100 : total;
 }
 
-/** Top-Snapshot unter der Mehrheit ist nicht das Index-EPS. weightAsOf ist der Tag des Snapshots, nicht ein historisches Jahr. */
-export function holdingsIndexGapReason(fraction: number, weightAsOf: string): string {
-  const pct = deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1);
-  const bar = deFixed(GROWTH_HOLDINGS_PARAMS.minIndexCoverage * GROWTH_GAP_PARAMS.percentScale, 0);
-  return `n/a — Top-Holdings sind nicht das Index-EPS. Abdeckung ${pct} % des Fonds, Schwelle minIndexCoverage ${bar} % (Mehrheit). Gewichte sind der Snapshot vom ${weightAsOf} und gelten für kein früheres Jahr.`;
-}
-
 /**
- * Je Kalenderjahr das gewichtete Mittel der Jahres-YoY.
- * Pro Name zählt der späteste Druck in diesem Jahr. Ein Name ohne Druck zählt nicht als 0.
- * Unter minIndexCoverage wird nichts veröffentlicht: heutige Top-Gewichte auf die Vergangenheit gelegt sind kein Index-EPS.
- * Darüber gilt zusätzlich: belegtes Gewicht des Jahres breiter als die größte Position.
+ * Je Kalenderjahr das auf die Namen mit Druck umbasierte Mittel.
+ * Ein Name ohne Druck zählt nicht als 0 und nicht als Ausschluss des Jahres.
+ * n/a nur, wenn kein Name einen Druck hat. Die Abdeckung ist das Label, keine Schwelle.
  */
 export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf = "unbekannt"): WeightedRealized {
   const listed = rows.filter(r => Number.isFinite(r.weight) && r.weight > 0);
   if (!listed.length) return { available: false, reason: "n/a — Holdings ohne positives Gewicht" };
-  const fraction = holdingsFundFraction(listed);
-  if (fraction == null || !(fraction > GROWTH_HOLDINGS_PARAMS.minIndexCoverage)) {
-    return { available: false, reason: holdingsIndexGapReason(fraction ?? 0, weightAsOf) };
-  }
   const byYear = new Map<string, { symbol: string; weight: number; yoyPct: number; date: string }[]>();
   for (const row of listed) {
     const latestByYear = new Map<string, GrowthPrint>();
@@ -780,37 +785,26 @@ export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf 
   }
   const prints: GrowthPrint[] = [];
   const used = new Set<string>();
-  let skipped = 0;
   for (const year of Array.from(byYear.keys()).sort()) {
     const bucket = byYear.get(year) ?? [];
+    if (!bucket.length) continue;
     const included = bucket.reduce((s, r) => s + r.weight, 0);
-    const largest = bucket.reduce((m, r) => Math.max(m, r.weight), 0);
-    if (!(included > largest)) {
-      skipped++;
-      continue;
-    }
+    if (!(included > 0)) continue;
     const yoyPct = bucket.reduce((s, r) => s + r.weight * r.yoyPct, 0) / included;
     const date = bucket.reduce((d, r) => (r.date > d ? r.date : d), bucket[0].date);
     for (const row of bucket) used.add(row.symbol);
     prints.push({ date, yoyPct });
   }
   if (!prints.length) {
-    return {
-      available: false,
-      reason: skipped
-        ? "n/a — kein Jahr, in dem das belegte Gewicht breiter ist als die größte Position"
-        : "n/a — kein Holding mit Jahres-EPS-YoY",
-    };
+    return { available: false, reason: "n/a — kein Holding mit Jahres-EPS-YoY" };
   }
   const lastYear = prints[prints.length - 1].date.slice(0, 4);
   const lastBucket = byYear.get(lastYear) ?? [];
-  const included = lastBucket.reduce((s, r) => s + r.weight, 0);
-  const maxListed = listed.reduce((m, r) => Math.max(m, r.weight), 0);
-  const fundFraction = maxListed > GROWTH_HOLDINGS_PARAMS.percentAbove ? included / 100 : included;
-  const coverage = fundFraction <= 1.05 ? fundFraction * GROWTH_GAP_PARAMS.percentScale : null;
-  const note = coverage != null
-    ? `Deckung ${deFixed(coverage, 1)} % des Fonds im letzten Druck, ${lastBucket.length} Namen, ${prints.length} Jahresdrucke, ${skipped} Jahre ohne Deckung`
-    : `${prints.length} Jahresdrucke, ${lastBucket.length} Namen im letzten Druck, Regel belegtes Gewicht > größte Position, ${skipped} Jahre ohne Deckung`;
+  const fraction = holdingsFundFraction(lastBucket);
+  const coverageLabel = fraction != null && fraction <= 1.05
+    ? `Abdeckung ${deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1)} %`
+    : "Abdeckung der gelisteten Gewichte";
+  const note = `${coverageLabel} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
   return {
     available: true,
     prints,

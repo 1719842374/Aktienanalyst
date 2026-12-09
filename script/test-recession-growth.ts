@@ -31,6 +31,7 @@ import {
   weightedHoldingsRealized,
   isNearZeroEpsBase,
   yoyFromAnnualEps,
+  yoyFromAnnualEpsHoldings,
   type RecessionGrowthBody,
 } from "../shared/recession-growth";
 
@@ -472,43 +473,49 @@ function annualIncome(base: number): { date: string; epsDiluted: number }[] {
   return rows;
 }
 
-await ok("unter der Mehrheit des Fonds kein Index-YoY, fehlendes Jahr wird nicht mit 0 gefüllt", () => {
+await ok("Abdeckung ist Label, ein einzelner Name bleibt, ein fehlender Druck wird nicht 0", () => {
   const thin = weightedHoldingsRealized([
     { symbol: "AAA", weight: 20, prints: [{ date: "2024-12-31", yoyPct: 10 }] },
   ], "2026-12-09");
-  assert.equal(thin.available, false);
-  if (!thin.available) {
-    assert.match(thin.reason, /minIndexCoverage/);
-    assert.match(thin.reason, /2026-12-09/);
-    assert.match(thin.reason, /kein früheres Jahr/);
+  assert.equal(thin.available, true);
+  if (thin.available) {
+    assert.equal(thin.prints[0].yoyPct, 10);
+    assert.match(thin.note, /Abdeckung 20,0 %/);
+    assert.match(thin.note, /2026-12-09/);
+    assert.match(thin.note, /umbasiert/);
   }
+  const none = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: [] },
+  ], "2026-12-09");
+  assert.equal(none.available, false);
+  if (!none.available) assert.match(none.reason, /kein Holding mit Jahres-EPS-YoY/);
   const mixed = weightedHoldingsRealized([
     { symbol: "AAA", weight: 40, prints: [{ date: "2023-12-31", yoyPct: 10 }, { date: "2024-12-31", yoyPct: 20 }] },
     { symbol: "BBB", weight: 25, prints: [{ date: "2024-12-31", yoyPct: 5 }] },
   ], "2026-12-09");
   assert.equal(mixed.available, true);
   if (mixed.available) {
-    assert.deepEqual(mixed.prints.map(p => p.date), ["2024-12-31"]);
-    assert.ok(Math.abs(mixed.prints[0].yoyPct - (40 * 20 + 25 * 5) / 65) < 1e-9);
+    assert.deepEqual(mixed.prints.map(p => p.date), ["2023-12-31", "2024-12-31"]);
+    assert.equal(mixed.prints[0].yoyPct, 10);
+    assert.ok(Math.abs(mixed.prints[1].yoyPct - (40 * 20 + 25 * 5) / 65) < 1e-9);
     assert.equal(mixed.formula, REALIZED_FORMULA_HOLDINGS);
-    assert.match(mixed.note, /Snapshot|Deckung|Namen/);
+    assert.match(mixed.note, /Abdeckung/);
   }
 });
 
-await ok("YoY auf zusammengebrochener Basis entfällt, der Einbruch von einer normalen Basis bleibt", () => {
+await ok("direkter Jahres-YoY behält die zusammengebrochene Basis, Holdings verwerfen sie", () => {
   const levels: { date: string; eps: number }[] = [];
   for (let year = 2012; year <= 2020; year++) levels.push({ date: `${year}-12-31`, eps: 10 });
   levels.push({ date: "2021-12-31", eps: 0.2 });
   levels.push({ date: "2022-12-31", eps: 10 });
-  const prints = yoyFromAnnualEps(levels);
-  assert.equal(prints.some(p => p.date === "2021-12-31"), true);
-  assert.equal(prints.some(p => p.date === "2022-12-31"), false);
+  const direct = yoyFromAnnualEps(levels);
+  const holdings = yoyFromAnnualEpsHoldings(levels);
+  assert.equal(direct.some(p => p.date === "2021-12-31"), true);
+  assert.equal(direct.some(p => p.date === "2022-12-31"), true);
+  assert.equal(holdings.some(p => p.date === "2021-12-31"), true);
+  assert.equal(holdings.some(p => p.date === "2022-12-31"), false);
+  assert.equal(direct.length, holdings.length + 1);
   assert.equal(isNearZeroEpsBase(levels.filter(r => r.date <= "2021-12-31").map(r => r.eps), 0.2), true);
-  const calm = yoyFromAnnualEps([
-    { date: "2020-12-31", eps: 10 },
-    { date: "2021-12-31", eps: 11 },
-  ]);
-  assert.equal(calm.length, 1);
   const negative = yoyFromAnnualEps([
     { date: "2020-12-31", eps: -1 },
     { date: "2021-12-31", eps: 5 },
@@ -516,7 +523,7 @@ await ok("YoY auf zusammengebrochener Basis entfällt, der Einbruch von einer no
   assert.equal(negative.length, 0);
 });
 
-await ok("Top-Holdings unter der Mehrheit bleiben n/a, Forward und g* unverändert", async () => {
+await ok("Holdings unter der Mehrheit liefern YoY mit Abdeckung, g* bleibt aus", async () => {
   const { loadRecessionGrowth } = await import("../server/recession-growth");
   const body = await loadRecessionGrowth("VGK", {
     loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 70 }], source: "yahoo" as const, error: null }),
@@ -552,13 +559,15 @@ await ok("Top-Holdings unter der Mehrheit bleiben n/a, Forward und g* unverände
     fmpAvailable: true,
     today: "2026-12-09",
   });
-  assert.equal(body.stats.available, false);
-  if (!body.stats.available) assert.match(body.stats.reason, /minIndexCoverage/);
-  assert.match(body.realizedError ?? "", /minIndexCoverage/);
-  assert.match(body.realizedError ?? "", /2026-12-09/);
-  assert.equal(body.realized.length, 0);
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  if (body.stats.available) assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
+  assert.match(body.realizedSource, /Abdeckung/);
+  assert.match(body.realizedSource, /2026-12-09/);
+  assert.match(body.realizedSource, /umbasiert/);
+  assert.match(body.consensusTrace, /statt ASML\.AS/);
   assert.equal(body.forward.available, true);
-  assert.equal(body.growthGap.available, false);
+  assert.equal(body.growthGap.available, true);
   assert.equal(body.gStar.available, false);
   if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
   assert.equal(body.impliedGap.available, false);

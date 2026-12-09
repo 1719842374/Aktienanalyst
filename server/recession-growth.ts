@@ -25,14 +25,13 @@ import {
   epsPairFromYahooHtml,
   forwardFromYahooQuoteSummary,
   holdingsFromYahooHtml,
-  holdingsFundFraction,
-  holdingsIndexGapReason,
   multplGrowthPrints,
   nextConsensusEps,
   weightsFromHoldingsPayload,
   weightedHoldingsForward,
   weightedHoldingsRealized,
   yoyFromAnnualEps,
+  yoyFromAnnualEpsHoldings,
   type ForwardReading,
   type GrowthBuildInput,
   type GrowthFrequency,
@@ -220,7 +219,7 @@ async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]):
       if (i < candidates.length - 1 && (res.status === 402 || res.status === 404 || res.status === 400)) continue;
       return [];
     }
-    const prints = yoyFromAnnualEps(epsLevels(res.json));
+    const prints = yoyFromAnnualEpsHoldings(epsLevels(res.json));
     const via = candidate === symbol ? label : `${label} statt ${symbol}`;
     notes.push(`${via} HTTP 200, ${res.json.length} Zeilen, ${prints.length} YoY`);
     if (prints.length) return prints;
@@ -245,16 +244,6 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
       trace,
     };
   }
-  const fraction = holdingsFundFraction(book.weights);
-  if (fraction == null || !(fraction > GROWTH_HOLDINGS_PARAMS.minIndexCoverage)) {
-    return {
-      prints: [],
-      source: "FMP Holdings",
-      error: holdingsIndexGapReason(fraction ?? 0, deps.today),
-      frequency: null,
-      trace,
-    };
-  }
   const incomeNotes: string[] = [];
   const rows: HoldingRealizedRow[] = [];
   for (const row of book.weights) {
@@ -269,10 +258,10 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
   }
   return {
     prints: weighted.prints,
-    source: `FMP ${weighted.formula} · Gewichte ${book.origin} · ${weighted.note} · ${weighted.used.join(", ")}`,
+    source: `${weighted.note} · Gewichte ${book.origin} · ${weighted.used.join(", ")}`,
     error: null,
     frequency: "annual",
-    trace,
+    trace: [trace, incomeTrace].filter(part => part.length > 0).join(" || "),
   };
 }
 
