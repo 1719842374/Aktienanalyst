@@ -148,7 +148,7 @@ import { getCachedRegulatoryAssessment } from "./regulatory";
 import { assessEcosystem, collectPorterNarrative, resolveEcosystem } from "./ecosystem-moat";
 import {
   fetchDailyHistory, fromDateForTimeframe, altFetchYahooThenStooq,
-  homeExchangeChartHistory, indicatorWarmupFromDate, isLondonSymbol, needsIndicatorPrefix, TA_OHLCV_MAX_POINTS,
+  analysisPrice, homeExchangeChartHistory, indicatorWarmupFromDate, isLondonSymbol, needsIndicatorPrefix, TA_OHLCV_MAX_POINTS,
   type DailyBar,
 } from "./history-fallback";
 
@@ -780,7 +780,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const fmpSymbol: string = (fmpData as any).fmpSymbol ?? upperTicker;
 
       // ── 2. Parse core financials ──
-      const price = parseNumber(String(quote?.price ?? 0));
+      let price = parseNumber(String(quote?.price ?? 0));
       const companyName = String(profile?.companyName ?? profile?.name ?? upperTicker);
       const description = String(profile?.description ?? "");
       const sector = String(profile?.sector ?? "");
@@ -864,7 +864,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const evEbitda = parseNumber(String(ratioLatest.enterpriseValueMultiple ?? ratioLatest.evToEbitda ?? 0));
       // dividendYield in PERCENT. Unit per FMP field, verified against DPS / price:
       // see server/dividend-yield-normalize.ts. Unclear → 0 (N/A), never a guess.
-      const dividendYield = normalizeDividendYieldPct({
+      let dividendYield = normalizeDividendYieldPct({
         price,
         ratioDividendYield: ratioLatest.dividendYield,
         ratioDividendYieldPercentage: ratioLatest.dividendYieldPercentage,
@@ -882,7 +882,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       if (!(sharesOutstanding > 0) && profileMktCap > 0 && price > 0) {
         sharesOutstanding = Math.round(profileMktCap / price);
       }
-      const marketCap = price > 0 && sharesOutstanding > 0 ? price * sharesOutstanding : profileMktCap;
+      let marketCap = price > 0 && sharesOutstanding > 0 ? price * sharesOutstanding : profileMktCap;
       const yearHigh = parseNumber(String(quote?.yearHigh ?? 0));
       const yearLow = parseNumber(String(quote?.yearLow ?? 0));
 
@@ -990,11 +990,21 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         }
       }
 
-      const seriesClose = ohlcvPoints[ohlcvPoints.length - 1]?.close;
-      const seriesPrice = (historyDataSource === "fmp-home" || historyDataSource === "yahoo-home") && seriesClose > 0
-        ? seriesClose
-        : price;
-      const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, seriesPrice);
+      const quotePrice = price;
+      price = analysisPrice(quotePrice, historyDataSource, ohlcvPoints[ohlcvPoints.length - 1]?.close);
+      if (price !== quotePrice) {
+        if (_epsForPE > 0) pe = price / _epsForPE;
+        if (sharesOutstanding > 0) marketCap = price * sharesOutstanding;
+        dividendYield = normalizeDividendYieldPct({
+          price,
+          ratioDividendYield: ratioLatest.dividendYield,
+          ratioDividendYieldPercentage: ratioLatest.dividendYieldPercentage,
+          ratioDividendPerShare: ratioLatest.dividendPerShare,
+          profileLastDividend: profile?.lastDividend ?? profile?.lastAnnualDividend,
+          quoteDividendYield: quote?.dividendYield,
+        }).pct;
+      }
+      const technicalIndicators: TechnicalIndicators = buildTechnicalIndicators(ohlcvPoints, price);
 
       console.log(`[ANALYZE] Technical: ${ohlcvPoints.length} OHLCV pts, ${technicalIndicators.signals.length} signals, buySignal=${technicalIndicators.currentStatus.buySignal}`);
 
@@ -1981,7 +1991,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           // Kurshistorie; eine saubere Füllung darf den Score ändern.
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
-          price: seriesPrice,
+          price,
           asOfDate: new Date().toISOString().slice(0, 10),
         });
       } catch (scErr: any) {
@@ -2078,7 +2088,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         isEtf: profile?.isEtf === true,
         isFund: profile?.isFund === true,
         description,
-        currentPrice: seriesPrice,
+        currentPrice: price,
         priceTimestamp: new Date().toISOString(),
         currency: reportedCurrency || "USD",
         // Tester #252-Prod (VOW3.DE): Yahoo ohne quoteSummary liefert keine Market Cap → null (UI n/a), nicht 0.
@@ -2515,7 +2525,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           moatRating,
           technicalIndicators: technicalIndicators?.currentStatus ?? null,
           catalysts,
-          price: seriesPrice,
+          price,
           fcfTTM: fcfAvailable ? fcfTTM : null,
           sector: effectiveSector,
           industry: effectiveIndustry,

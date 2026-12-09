@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import {
+  analysisPrice,
   companyKey,
   fillCarriedAndGaps,
   homeExchangeChartHistory,
@@ -165,6 +166,15 @@ const noDense = await homeExchangeChartHistory({ symbol: "AAPL", companyName: "A
 check("keine zweite .L-Quelle", noLondon === null);
 check("ETF bleibt gesperrt", noEtf === null);
 check("dichte Reihe bleibt", noDense === null);
+
+console.log("\n=== Analysekurs: nur die gefüllte Reihe wechselt ===");
+for (const ticker of ["AAPL", "NVO", "ASML", "TM", "VOD.L", "SPY"]) {
+  for (const source of ["fmp", "fmp+yahoo", "yahoo", undefined] as const) {
+    check(`${ticker} ${source ?? "ohne Quelle"} bleibt der Quote`, analysisPrice(100, source, 98.75) === 100);
+  }
+}
+check("gefüllte Reihe nimmt den Schluss", analysisPrice(76.49, "yahoo-home", 98.75) === 98.75 && analysisPrice(76.49, "fmp-home", 98.75) === 98.75);
+check("gefüllte Reihe ohne Schluss bleibt der Quote", analysisPrice(76.49, "yahoo-home", undefined) === 76.49);
 
 if (process.env.HOME_HISTORY_LIVE === "1") {
   console.log("\n=== live SCOTF / AAPL / NVO / ASML / TM ===");

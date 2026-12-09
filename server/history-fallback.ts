@@ -771,6 +771,12 @@ function carriedRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
  */
 export const REFERENCE_RETURN_PERCENTILE = 1;
 
+/** Quote, unless the history was filled from the home listing. Then the series close. */
+export function analysisPrice(quote: number, source: string | undefined, seriesClose: number | undefined): number {
+  if ((source === "fmp-home" || source === "yahoo-home") && seriesClose != null && seriesClose > 0) return seriesClose;
+  return quote;
+}
+
 /** How far a primary close may sit from that day's reference close. Null when the reference has no return. */
 export function referenceMoveLimit(homeUsd: DailyBar[]): number | null {
   const sorted = homeUsd.filter((b) => b.close > 0).sort((a, b) => a.date.localeCompare(b.date));
