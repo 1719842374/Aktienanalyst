@@ -69,10 +69,13 @@ function clip(err: unknown): string {
 function quoteHtmlShape(page: { status: number | null; html: string | null; error: string | null }): string {
   const html = page.html ?? "";
   const head = html.slice(0, 1500).toLowerCase();
+  const title = (html.match(/<title[^>]*>([^<]{0,60})/i)?.[1] ?? "").replace(/\s+/g, " ").trim();
   const bits = [
     `HTTP ${page.status ?? "n/a"}`,
     `${html.length} Bytes`,
     html.includes("holdingPercent") ? "holdingPercent" : "ohne holdingPercent",
+    html.charCodeAt(0) === 0x1f ? "gzip-magic" : "",
+    title ? `Titel ${title}` : "",
     /consent|guce/.test(head) ? "consent" : "",
     /captcha|just a moment|cf-browser|enable javascript/.test(head) ? "challenge" : "",
     page.error ? clip(page.error) : "",
