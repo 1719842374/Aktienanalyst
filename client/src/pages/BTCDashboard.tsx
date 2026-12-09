@@ -1,4 +1,4 @@
-import { Fragment, useState, useRef, useCallback, useMemo, useEffect } from "react";
+import { Fragment, cloneElement, useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { ChatWidget } from "@/components/chat/ChatWidget";
 import { visibleTopOf } from "@/lib/activeSection";
 import { buildBtcChatContext, enrichChatContext } from "@shared/chat-context";
@@ -11,6 +11,8 @@ import { SectionCard } from "@/components/SectionCard";
 import { Section13Miner, useMinerData } from "@/components/sections/Section13Miner";
 import { MinerMapPanel } from "@/components/researcher/MinerMapPanel";
 import { StablecoinLiquidityPanel } from "@/components/btc/StablecoinLiquidityPanel";
+import { CrowdingChart, CrowdingDetail } from "@/components/btc/CrowdingPositioningPane";
+import { useBtcPositioning } from "@/hooks/useBtcPositioning";
 import { AssetConflictSummary } from "@/components/sections/AssetConflictSummary";
 import { btcConflictMatrix } from "@shared/asset-conflict-matrix";
 import {
@@ -42,6 +44,18 @@ import {
 import { BTC_SPOT_SOURCE_LABEL, BTC_VOLUME_SOURCE_LABEL, formatBtcVolumeUsd, normalizeBtcVolumeBars } from "@shared/btc-spot";
 import { snapBtcSignalsToChart } from "@shared/btc-signals";
 import { BtcDividendNa, QeQtBandsToggle, QeQtPhaseList, qeQtBandNodes, qeQtUnavailableText, useQeQtOverlay } from "@/components/qeQtBands";
+import {
+  MarketPhaseList,
+  MarketPhasesToggle,
+  buildMarketPhaseBoxes,
+  formatLogPriceTick,
+  logAxis,
+  marketPhaseAt,
+  marketPhaseBoxNodes,
+  marketPhaseLabelNodes,
+  marketPhaseTooltipLines,
+  useMarketPhases,
+} from "@/components/marketPhases";
 import type { BtcLiquidityBlock } from "@shared/btc-liquidity";
 import {
   Sun, Moon, Bitcoin, TrendingUp, TrendingDown, Activity, Calculator,
@@ -154,7 +168,7 @@ interface BTCAnalysis {
   currentSignal: number | null;
   fearGreedHistory: { date: string; value: number; classification: string; }[];
   fearGreedStats: { avg30: number | null; avg90: number | null; avg365: number | null; yearHigh: number | null; yearLow: number | null; };
-  historicalVol?: {
+  historicalVol: {
     vol30d: number; vol90d: number; vol365d: number;
     volAnn30d: number; volAnn90d: number; volAnn365d: number;
   };
@@ -1011,6 +1025,16 @@ type TimeRange = BtcTaRange;
 // StatusPill: ausgelagert nach TaStatusPill (Markup unveraendert), Gold nutzt dieselbe Karte.
 const StatusPill = TaStatusPill;
 
+/** QE/QT bleibt in qeQtBands.tsx. Wenn die Phasen dazu kommen, nur hier auf die Hälfte dimmen. */
+function dimQeBands(nodes: ReturnType<typeof qeQtBandNodes>, dim: boolean) {
+  if (!dim || !nodes) return nodes;
+  return nodes.map(node => {
+    const opacity = (node.props as { fillOpacity?: unknown }).fillOpacity;
+    if (typeof opacity !== "number") return node;
+    return cloneElement(node, { fillOpacity: opacity * 0.5 });
+  });
+}
+
 /**
  * timeRange/onTimeRangeChange sind OPTIONAL (additiv): werden sie vom Parent
  * (BTCDashboard) übergeben, teilt sich Section 10 den Timeframe-State mit
@@ -1033,6 +1057,8 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
   });
   const [showSignals, setShowSignals] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
+  const [showCrowding, setShowCrowding] = useState(false);
+  const positioningQuery = useBtcPositioning(showCrowding);
   // Analog zum Gold-Chart standardmaessig sichtbar, aber separat abschaltbar.
   const [showReal10y, setShowReal10y] = useState(true);
   const [showM2Yoy, setShowM2Yoy] = useState(true);
@@ -1043,6 +1069,11 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
   // Fed-Bilanz (WALCL) aus dem Liquiditätsblock — wie die absoluten M2-Linien nur manuell an.
   const [showWalcl, setShowWalcl] = useState(false);
   const [showQeQt, setShowQeQt] = useState(false);
+  // Philip 09.12.2026: Log-Skala hängt am Chip. An = logarithmisch und Boxen, aus = linear wie bisher.
+  // Kein eigener Log-Chip, keine Persistenz.
+  const [showMarketPhases, setShowMarketPhases] = useState(false);
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [plotWidthPx, setPlotWidthPx] = useState(0);
   const [internalTimeRange, setInternalTimeRange] = useState<TimeRange>("1Y");
   const timeRange = timeRangeProp ?? internalTimeRange;
   const setTimeRange = onTimeRangeChange ?? setInternalTimeRange;
@@ -1135,6 +1166,24 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
   const qeDates = useMemo(() => chartData.map(d => d.date), [chartData]);
   const { view: qeQt, phases: qePhases } = useQeQtOverlay(qePoints, qeDates, data.walclOverlay?.points);
   const qeUnavailable = qeQtUnavailableText(qeQt.unavailableReason, "btc");
+  const phasePoints = useMemo(
+    () => fullChart.map(point => ({ date: point.date, price: point.price })),
+    [fullChart],
+  );
+  const marketPhases = useMarketPhases(phasePoints, "crypto", qeDates);
+  const phasesOn = showMarketPhases && marketPhases.status === "ready";
+  const logScale = phasesOn;
+  const phasePriceByDate = useMemo(() => {
+    const prices = new Map<string, number>();
+    for (const point of chartData) {
+      if (point.price > 0) prices.set(point.date, point.price);
+    }
+    return prices;
+  }, [chartData]);
+  const phaseBoxes = useMemo(
+    () => (phasesOn ? buildMarketPhaseBoxes(marketPhases.view, qeDates, phasePriceByDate) : []),
+    [phasesOn, marketPhases.view, qeDates, phasePriceByDate],
+  );
 
   const hasReal10y = useMemo(() => chartData.some(d => d.real10y != null), [chartData]);
   const hasM2Yoy = useMemo(() => chartData.some(d => d.m2Yoy != null), [chartData]);
@@ -1229,6 +1278,78 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
       m2ImpliedBtc: m2ImpliedPrice(m2Implied, d.m2AbsoluteLagged),
     }));
   }, [chartData, m2Implied]);
+
+  const priceChartData = useMemo(() => {
+    if (!logScale) return chartDataWithRSI;
+    return chartDataWithRSI.map(row => {
+      const next: typeof row = { ...row };
+      if (!(next.price > 0)) return next;
+      for (const ma of MA_LINES) {
+        const value = next[ma.key];
+        if (typeof value === "number" && !(value > 0)) next[ma.key] = null;
+      }
+      for (const overlay of BTC_OVERLAYS) {
+        const value = next[overlay.key];
+        if (typeof value === "number" && !(value > 0)) next[overlay.key] = null;
+      }
+      if (typeof next.m2ImpliedBtc === "number" && !(next.m2ImpliedBtc > 0)) next.m2ImpliedBtc = null;
+      return next;
+    });
+  }, [logScale, chartDataWithRSI]);
+
+  const logSpec = useMemo(() => {
+    if (!logScale) return null;
+    const values: number[] = [];
+    for (const point of chartDataWithRSI) {
+      if (point.price > 0) values.push(point.price);
+      for (const ma of MA_LINES) {
+        if (!visibleMAs.has(ma.key)) continue;
+        const value = point[ma.key];
+        if (typeof value === "number" && value > 0) values.push(value);
+      }
+      for (const overlay of BTC_OVERLAYS) {
+        if (!visibleOverlays.has(overlay.key)) continue;
+        const value = point[overlay.key];
+        if (typeof value === "number" && value > 0) values.push(value);
+      }
+      if (showM2AbsoluteLagged && typeof point.m2ImpliedBtc === "number" && point.m2ImpliedBtc > 0) {
+        values.push(point.m2ImpliedBtc);
+      }
+    }
+    for (const box of phaseBoxes) {
+      if (box.y1 > 0) values.push(box.y1);
+      if (box.y2 > 0) values.push(box.y2);
+    }
+    if (capitulationResolvedFull && breakevenNowForChart != null && breakevenNowForChart > 0) {
+      values.push(breakevenNowForChart, breakevenNowForChart * 1.2);
+    }
+    return logAxis(values, { narrow });
+  }, [
+    logScale,
+    chartDataWithRSI,
+    visibleMAs,
+    visibleOverlays,
+    showM2AbsoluteLagged,
+    phaseBoxes,
+    capitulationResolvedFull,
+    breakevenNowForChart,
+    narrow,
+  ]);
+
+  useEffect(() => {
+    if (!phasesOn) return;
+    const node = plotRef.current;
+    if (!node) return;
+    const measure = () => {
+      const axis = 55 + (narrow ? 8 : 106);
+      setPlotWidthPx(Math.max(0, node.clientWidth - axis));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [phasesOn, narrow]);
 
   // Filter signals within the displayed time range. Gezeichnet wird auf dem
   // nächsten Punkt der verdichteten Reihe, sonst fehlt die Linie, sobald der
@@ -1543,8 +1664,9 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
         );
       })()}
 
-      {/* Controls — Mobile: Preset → MAs → Signale/Volumen, Chips umbrechen (min 36px). */}
-      <div className="mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+      {/* Controls — Mobile: Preset → MAs → Signale/Volumen, Chips umbrechen.
+          Tap-Höhe unter 768px über .btc-s11-chip-row, Desktop-Klassen unverändert. */}
+      <div className="btc-s11-chip-row mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
         {/* Time range buttons */}
         <div className="flex max-w-full flex-wrap gap-1.5 sm:flex-nowrap sm:gap-0 sm:overflow-hidden sm:rounded-md sm:border sm:border-border" data-testid="btc-presets">
           {BTC_TA_RANGES.map(r => (
@@ -1639,11 +1761,25 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
           {showVolume ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
           Volumen
         </button>
+        <button
+          type="button"
+          onClick={() => setShowCrowding(value => !value)}
+          aria-pressed={showCrowding}
+          data-testid="toggle-btc-crowding"
+          className={`inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-[11px] transition-colors sm:min-h-8 sm:py-0.5 sm:text-[10px] ${
+            showCrowding
+              ? "border-[#0f766e] text-[#0f766e] dark:border-[#2dd4bf] dark:text-[#2dd4bf]"
+              : "border-border text-muted-foreground opacity-50"
+          }`}
+        >
+          {showCrowding ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
+          Crowding
+        </button>
         </div>
       </div>
 
-      {/* BTC-specific overlay toggles */}
-      <div className="mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1">
+      {/* BTC-specific overlay toggles. Gleicher Tap-Scope wie die Preset-/MA-Reihe. */}
+      <div className="btc-s11-chip-row mb-3 flex max-w-full flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1">
         <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:contents">
         <span className="self-center text-[11px] text-muted-foreground sm:mr-1 sm:text-[9px]">BTC-Overlays:</span>
         {BTC_OVERLAYS.map(o => (
@@ -1743,6 +1879,18 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
         </div>
 
         <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:contents">
+        <span className="mx-1 hidden self-center text-muted-foreground/30 sm:inline">|</span>
+        <span className="self-center text-[11px] text-muted-foreground sm:mr-1 sm:text-[9px]">Zyklus:</span>
+        <MarketPhasesToggle
+          view={marketPhases.view}
+          show={phasesOn}
+          onToggle={() => setShowMarketPhases(value => !value)}
+          status={marketPhases.status}
+          testId="chip-market-phases"
+        />
+        </div>
+
+        <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:contents">
         {/* Measurement tool toggle */}
         <span className="mx-1 hidden self-center text-muted-foreground/30 sm:inline">|</span>
         <button
@@ -1796,10 +1944,10 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
 
       {/* Price Chart with MAs + BTC overlays */}
       <TaPlotScroll minWidth={plotMinWidth} testId="btc-ta-plot-scroll">
-      <div className={`h-[380px] sm:h-[420px] md:h-[460px] w-full shrink-0 ${isMeasuring ? "cursor-crosshair" : ""}`}>
+      <div ref={plotRef} className={`h-[380px] sm:h-[420px] md:h-[460px] w-full shrink-0 ${isMeasuring ? "cursor-crosshair" : ""}`}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
-            data={chartDataWithRSI}
+            data={priceChartData}
             margin={priceMargin}
             onClick={(e: any) => {
               if (!isMeasuring || !e?.activePayload?.[0]?.payload) return;
@@ -1828,13 +1976,17 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
               axisLine={{ stroke: "var(--border)" }}
             />
             <YAxis
-              domain={yDomain}
+              domain={logScale && logSpec ? logSpec.domain : yDomain}
               allowDataOverflow
               tick={xTick}
-              tickFormatter={formatYAxis}
+              tickFormatter={logScale && logSpec ? formatLogPriceTick : formatYAxis}
               width={55}
               axisLine={{ stroke: "var(--border)" }}
-              {...(narrow ? { ticks: narrowPriceTicks(yDomain[0], yDomain[1], 5) } : {})}
+              {...(logScale && logSpec
+                ? { scale: "log" as const, ticks: logSpec.ticks }
+                : narrow
+                  ? { ticks: narrowPriceTicks(yDomain[0], yDomain[1], 5) }
+                  : {})}
             />
             {/* Hidden right axis for volume normalisation */}
             <YAxis yAxisId="vol" hide domain={[0, 1]} orientation="right" />
@@ -1897,8 +2049,18 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
                 const volPoint = chartDataWithRSI.find(d => d.date === label);
+                const hoverPhase = phasesOn ? marketPhaseAt(marketPhases.view.phases, String(label)) : null;
+                const phaseTip = hoverPhase
+                  ? marketPhaseTooltipLines(hoverPhase, marketPhases.view.params, String(label))
+                  : null;
                 return (
                   <div className="bg-card border border-border rounded-lg p-2 shadow-lg text-[10px]">
+                    {phaseTip && (
+                      <div className="mb-1 border-b border-border pb-1" data-testid="market-phase-tooltip">
+                        <div className={`font-semibold ${phaseTip.tone === "bear" ? "text-red-400" : "text-emerald-400"}`}>{phaseTip.title}</div>
+                        {phaseTip.lines.map(line => <div key={line}>{line}</div>)}
+                      </div>
+                    )}
                     <div className="font-semibold mb-1">{formatDateFull(label)}</div>
                     {payload.filter((p: any) => p.dataKey !== "_volNorm" && p.dataKey !== "m2ImpliedBtc").map((p: any) => (
                       <div key={p.dataKey} className="flex justify-between gap-3">
@@ -1963,7 +2125,7 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
               />
             )}
 
-            {qeQtBandNodes(qeQt.bands, showQeQt)}
+            {dimQeBands(qeQtBandNodes(qeQt.bands, showQeQt), phasesOn && showQeQt)}
 
             {/* Miner-Kapitulation über den QE/QT-Flächen: orange Schraffur und
                 gestrichelter Rand. Die Bänder selbst bleiben Grün/Rot/Grau.
@@ -1981,6 +2143,8 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
                 ifOverflow="hidden"
               />
             ))}
+
+            {marketPhaseBoxNodes(phaseBoxes, phasesOn)}
 
             {/* Price line */}
             <Line
@@ -2112,6 +2276,13 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
               />
             )}
 
+            {marketPhaseLabelNodes(phaseBoxes, phasesOn, {
+              narrow,
+              plotWidthPx,
+              domainStart: chartData[0]?.date,
+              domainEnd: chartData[chartData.length - 1]?.date,
+            })}
+
             {/* Buy/Sell signal markers — senkrechte Linien, keine Kreise auf dem Kurs. */}
             {showSignals && plottedSignals.map((s, i) => (
               <Fragment key={`sig-${i}`}>
@@ -2155,6 +2326,12 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
       {!showQeQt && qeUnavailable && (
         <QeQtPhaseList phases={[]} unavailable={qeUnavailable} testId="btc-qe-qt-phases" />
       )}
+      <MarketPhaseList
+        view={marketPhases.view}
+        show={phasesOn}
+        status={marketPhases.status}
+        testId="btc-market-phases"
+      />
 
       {hiddenMacroSeries.length > 0 && (
         <div className="sticky left-0 mt-1 flex max-w-full flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="macro-axis-note">
@@ -2311,7 +2488,21 @@ function Section10TechnicalChart({ data, timeRange: timeRangeProp, onTimeRangeCh
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {showCrowding && (
+        <CrowdingChart
+          dates={chartDataWithRSI.map(point => point.date)}
+          narrow={narrow}
+          margin={priceMargin}
+          yAxisWidth={55}
+          rightAxisWidth={narrow ? visibleRightWidth : desktopRightAxes}
+          formatDate={formatDate}
+          xTick={xTick}
+          xInterval={xInterval}
+          query={positioningQuery}
+        />
+      )}
       </TaPlotScroll>
+      {showCrowding && <CrowdingDetail query={positioningQuery} />}
 
       {/* Recent Signals Table */}
       {visibleSignals.length > 0 && (

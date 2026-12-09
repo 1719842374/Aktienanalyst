@@ -431,8 +431,10 @@ export function lastReportedQuarterLabel(input: {
   return `FY${year}`;
 }
 
-export function parseNumber(s: string | undefined): number {
-  if (!s) return 0;
+export function parseNumber(s: string | undefined): number;
+export function parseNumber(s: string | undefined, missingAsNull: true): number | null;
+export function parseNumber(s: string | undefined, missingAsNull?: boolean): number | null {
+  if (!s) return missingAsNull ? null : 0;
   let cleaned = s.replace(/,/g, "").replace(/\$/g, "").replace(/%/g, "").trim();
   let multiplier = 1;
   if (/[Tt]$/.test(cleaned)) { multiplier = 1e12; cleaned = cleaned.slice(0, -1); }
@@ -441,7 +443,8 @@ export function parseNumber(s: string | undefined): number {
   else if (/[Kk]$/.test(cleaned)) { multiplier = 1e3; cleaned = cleaned.slice(0, -1); }
   if (cleaned.startsWith("(") && cleaned.endsWith(")")) cleaned = "-" + cleaned.slice(1, -1);
   const n = parseFloat(cleaned);
-  return isNaN(n) ? 0 : n * multiplier;
+  if (isNaN(n)) return missingAsNull ? null : 0;
+  return n * multiplier;
 }
 
 export function parseCSVFromUrl(csvUrl: string): Record<string, string>[] {
@@ -609,15 +612,15 @@ export async function getFmpFallbackData(ticker: string, opts: { yahooOn402?: bo
 export type FmpViaAdrDeps = {
   snapshot: typeof getYahooSnapshot;
   fetchAdr: (symbol: string) => ReturnType<typeof getFmpFallbackData>;
-  fxToUsd: (currency: string) => Promise<number>;
+  fxToUsd: (currency: string) => Promise<number | null>;
   toUsd: (ticker: string, data: any) => Promise<any>;
 };
 const defaultAdrDeps: FmpViaAdrDeps = {
   snapshot: getYahooSnapshot,
   fetchAdr: (symbol) => getFmpFallbackData(symbol, { yahooOn402: false }),
   fxToUsd: async (cur) => {
-    let fx = await getFxRateToUsd(cur).catch(() => 1);
-    if (!(fx > 0) || fx === 1) fx = (await fetchYahooFxToUsd(cur).catch(() => null)) ?? fx;
+    let fx = await getFxRateToUsd(cur).catch(() => null);
+    if (typeof fx !== "number" || !(fx > 0) || fx === 1) fx = (await fetchYahooFxToUsd(cur).catch(() => null)) ?? fx;
     return fx;
   },
   toUsd: (ticker, data) => listingToUsd(ticker, data, { barsInMajor: true }),
@@ -637,8 +640,8 @@ export async function fmpViaAdrData(ticker: string, deps: FmpViaAdrDeps = defaul
   if (!snap || !(snap.price > 0)) { console.warn(`[FMP-ADR] ${ticker}: kein lokaler Yahoo-Kurs → Yahoo-Fallback`); return null; }
   const cur = snap.currency ? snap.currency.trim().toUpperCase() : "";
   if (!cur || minorUnitInfo(snap.currency as string)) { console.warn(`[FMP-ADR] ${ticker}: Listing-Währung ${cur || "fehlt"} nicht nutzbar → Yahoo-Fallback`); return null; }
-  const fx = cur === "USD" ? 1 : await deps.fxToUsd(cur).catch(() => 1);
-  if (cur !== "USD" && !(fx > 0 && fx !== 1)) { console.warn(`[FMP-ADR] ${ticker}: FX ${cur}USD fehlt → Yahoo-Fallback`); return null; }
+  const fx = cur === "USD" ? 1 : await deps.fxToUsd(cur).catch(() => null);
+  if (typeof fx !== "number" || !(fx > 0) || (cur !== "USD" && fx === 1)) { console.warn(`[FMP-ADR] ${ticker}: FX ${cur}USD fehlt → Yahoo-Fallback`); return null; }
   for (const c of candidates) {
     const res: any = await deps.fetchAdr(c.symbol).catch((e: any) => ({ failure: { errorCode: "FMP_UNREACHABLE", fmpStatus: null, message: String(e?.message ?? e) } }));
     if ("failure" in res || !adrBundleHasData(res)) {
@@ -713,9 +716,10 @@ async function listingToUsd<T extends Parameters<typeof normalizeListingToUsd>[0
   if (!code || code === "USD") return data;
   const minor = minorUnitInfo(code);
   const major = minor?.major ?? code.toUpperCase();
-  let majorToUsd = await getFxRateToUsd(major).catch(() => 1);
-  if (!(majorToUsd > 0) || majorToUsd === 1) {
-    // FMP ohne FX-Kurs (getFxRateToUsd → 1) → Yahoo-FX als Ersatz; fehlt auch der, bleibt die Listing-Währung markiert.
+  let majorToUsd = await getFxRateToUsd(major).catch(() => null);
+  if (typeof majorToUsd !== "number" || !(majorToUsd > 0) || majorToUsd === 1) {
+    // Fehlschlag ist null. Kurs 1 ist für die Listing-Normalisierung kein Faktor (normalizeListingToUsd),
+    // darum Yahoo. Ein echter Statement-Kurs 1 wird in convertFmpRowsToUsd multipliziert, nicht hier.
     const y = await fetchYahooFxToUsd(major).catch(() => null);
     if (y != null) { console.log(`[FX-LISTING] ${ticker}: ${major}USD von Yahoo = ${y}`); majorToUsd = y; }
   }

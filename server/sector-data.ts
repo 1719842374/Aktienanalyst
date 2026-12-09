@@ -370,6 +370,7 @@ export const TAM_ALIASES: Array<{ test: RegExp; catalog: keyof typeof TAM_CATALO
   { test: /\b(?:fashion|leather|luxury|couture|apparel)\b/, catalog: 'LUXURY' },
   { test: /\b(?:pharma(?:ceuticals?)?|drugs?|oncol\w*|vaccines?|therapeutics?)\b/, catalog: 'PHARMA' },
   { test: /\b(?:semiconductors?|chips?|wafers?|foundry|foundries)\b/, catalog: 'SEMICONDUCTOR' },
+  { test: /\bhigh performance comput\w*/, catalog: 'AI_DATACENTER' },
   { test: /\b(?:data centers?|datacenters?|artificial intelligence)\b|\bai\b/, catalog: 'AI_DATACENTER' },
   { test: /\b(?:networking|infrastructure software)\b/, catalog: 'AI_DATACENTER' },
   { test: /\b(?:automotive|automobiles?|vehicles?|mobility|auto)\b/, catalog: 'AUTOMOTIVE' },
