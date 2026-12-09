@@ -10,10 +10,12 @@
  * Spec-Beispiel https://example.test die URL
  * https://example.test/api/refresh-risks machen.
  *
- * Sichtbares Fehlerverhalten bleibt: Netzwerkfehler und ein Body, den res.json()
- * nicht liest, ändern die Risiken nicht und setzen keine KI-Fehlermeldung.
- * apiRequest wirft auf diesem Stand bei !res.ok nicht (throwIfResNotOk ist
- * unbenutzt). Der leere catch fängt beides gleich.
+ * Sichtbares Fehlerverhalten der Tabelle bleibt: Netzwerkfehler und ein Body,
+ * den res.json() nicht liest, ändern die Risiken nicht und setzen keine
+ * KI-Fehlermeldung. apiRequest wirft bei !res.ok nicht (throwIfResNotOk ist
+ * unbenutzt). Der Catch von main loggt die Klasse und lässt die Tabelle stehen.
+ * Das 15s-Abort der Karte (CARD_REFRESH_WAIT_MS) geht als externalSignal an
+ * apiRequest, damit der Timeout AbortError bleibt und nicht der 90s-Timeout.
  *
  * Run: npx tsx --tsconfig script/tsconfig.jsx.json script/test-k48-refresh-risks-api-base.ts
  */
@@ -233,7 +235,16 @@ check("Quelle nutzt apiRequest für den Refresh", src.includes('apiRequest("POST
 check("Quelle enthält kein rohes fetch auf /api/refresh-risks", !src.includes('fetch("/api/refresh-risks"') && !src.includes("fetch('/api/refresh-risks'"));
 check("K-49 nicht mitgezogen: Body liest data.revenueGrowth || 0", /revenueGrowth:\s*data\.revenueGrowth\s*\|\|\s*0/.test(src));
 check("K-47 nicht mitgezogen: kein onRisksRefreshed", !src.includes("onRisksRefreshed"));
-check("K-50 nicht mitgezogen: riskAdjTarget ohne Clamp", src.includes("analystPT * (1 - totalExpectedDamage / 100)"));
+check(
+  "K-50 nicht mitgezogen: Zielkurs bleibt riskAdjustedTarget von main",
+  src.includes("riskAdjustedTarget(analystPT, totalExpectedDamage, data.currentPrice)"),
+);
+check(
+  "15s-Abort der Karte bleibt an apiRequest gebunden",
+  /apiRequest\("POST", "\/api\/refresh-risks", \{[\s\S]*?\}, 90_000, undefined, controller\.signal\)/.test(src)
+    && src.includes("setTimeout(() => controller.abort(), CARD_REFRESH_WAIT_MS)")
+    && src.includes('err.name === "AbortError"'),
+);
 
 console.log = quiet;
 if (failed) {
@@ -241,3 +252,4 @@ if (failed) {
   process.exit(1);
 }
 console.log("\nalle Checks grün");
+process.exit(0);

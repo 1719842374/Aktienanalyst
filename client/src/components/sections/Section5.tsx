@@ -6,6 +6,9 @@ import {
   sectorImpliedBetaFromAnalysis, betaForDcfSource, dcfBetaDivergedFromMarket,
   type DcfBetaSource, type FCFFDCFParams, type FCFFDCFResult
 } from "../../lib/calculations";
+import { buildBiasDecision } from "../../../../shared/bias-fixes";
+import { isFxRateUnavailable } from "@shared/data-source";
+import { DCF_CALIBRATION, calibrationLineText, calibrationSumText, tvExtrapolationHint } from "../../../../shared/dcf-calibration";
 import { currencySymbol, formatCurrency, formatNumber, formatPercentNoSign, statementCurrency } from "../../lib/formatters";
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { usePublishChatSection } from "@/lib/chatSectionData";
@@ -134,15 +137,22 @@ export function Section5({ data }: Props) {
     waccOverride: waccOverrideEnabled ? waccOverrideValue : null,
   }), [params, waccOverrideEnabled, waccOverrideValue]);
 
-  // Calculate main FCFF DCF
-  const mainResult = useMemo(() => calculateFCFFDCF(effectiveParams), [effectiveParams]);
+  // Calculate main FCFF DCF. Fehlender FX-Kurs: keine Rechnung aus Umsatz 0.
+  const fxNa = isFxRateUnavailable(data);
+  const mainResult = useMemo(() => (fxNa ? null : calculateFCFFDCF(effectiveParams)), [fxNa, effectiveParams]);
+  // Neu aus health, nicht aus data.calibration (alte Caches ohne das Feld, kein gespeicherter Zielwert).
+  const calibration = useMemo(
+    () => (DCF_CALIBRATION.enabled ? buildBiasDecision(data).calibration ?? null : null),
+    [data],
+  );
+  const tvHint = calibration ? tvExtrapolationHint(calibration.tvSharePct) : null;
 
   // Detect if WACC was capped (compare raw CAPM to final)
   const rawRe = params.riskFreeRate + params.beta * params.erp;
   const dvCalc = Math.min(params.debtRatio, 60) / 100;
   const evCalc = 1 - dvCalc;
   const rawWaccCalc = evCalc * rawRe + dvCalc * params.costOfDebt * (1 - params.taxRate / 100);
-  const waccWasCapped = !waccOverrideEnabled && Math.abs(mainResult.wacc - rawWaccCalc) > 0.01;
+  const waccWasCapped = mainResult != null && !waccOverrideEnabled && Math.abs(mainResult.wacc - rawWaccCalc - (effectiveParams.waccHealthAddPp ?? 0)) > 0.01;
 
   // Build 3 scenarios: Conservative (main), Optimistic, Macro-Stress
   const optimisticParams = useMemo<FCFFDCFParams>(() => ({
@@ -167,18 +177,20 @@ export function Section5({ data }: Props) {
     waccOverride: waccOverrideEnabled ? waccOverrideValue + 2 : null,
   }), [effectiveParams, waccOverrideEnabled, waccOverrideValue]);
 
-  const optResult = useMemo(() => calculateFCFFDCF(optimisticParams), [optimisticParams]);
-  const stressResult = useMemo(() => calculateFCFFDCF(stressParams), [stressParams]);
+  const optResult = useMemo(() => (fxNa ? null : calculateFCFFDCF(optimisticParams)), [fxNa, optimisticParams]);
+  const stressResult = useMemo(() => (fxNa ? null : calculateFCFFDCF(stressParams)), [fxNa, stressParams]);
 
+  const dcfReady = !fxNa && mainResult != null && optResult != null && stressResult != null;
   // Risk-adjusted DCF
-  const riskAdjDCF = (mainResult.perShare + stressResult.perShare) / 2;
-  const invertedBelowPrice = riskAdjDCF < data.currentPrice;
-  const safetyMarginDCF = mainResult.perShare * 0.7;
+  const riskAdjDCF = dcfReady ? (mainResult.perShare + stressResult.perShare) / 2 : Number.NaN;
+  const invertedBelowPrice = dcfReady ? riskAdjDCF < data.currentPrice : false;
+  const safetyMarginDCF = dcfReady ? mainResult.perShare * 0.7 : Number.NaN;
 
   // Legacy sensitivity matrix (uses the old calculateDCF for simplicity)
   const netDebt = data.totalDebt - data.cashEquivalents;
   // Fix 3: Sensitivity-Matrix nutzt calculateFCFFDCF (gleiche Pipeline wie mainResult) statt Legacy-calculateDCF
   const sensitivityMatrix = useMemo(() => {
+    if (!mainResult) return [];
     const waccDeltas = [-1, 0, 1];
     const growthDeltas = [-2, 0, 2];
     const results: { waccLabel: string; growthLabel: string; value: number }[] = [];
@@ -198,24 +210,24 @@ export function Section5({ data }: Props) {
       }
     }
     return results;
-  }, [params, mainResult.wacc]);
+  }, [params, mainResult?.wacc]);
 
-  const scenarios = [
+  const scenarios = dcfReady ? [
     { name: "Conservative", result: mainResult, color: "border-primary/20 bg-primary/5" },
     { name: "Optimistic", result: optResult, color: "border-emerald-500/20 bg-emerald-500/5" },
     { name: "Macro-Stress", result: stressResult, color: "border-red-500/20 bg-red-500/5" },
-  ];
+  ] : [];
 
   const bmWarnings = businessModelWarnings(data);
   // PR 3 (Chat-Kontext): genau die angezeigten Werte veröffentlichen — keine eigene Rechnung.
   const fin = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
   const pctVsPrice = (fv: number) => (Number.isFinite(fv) && data.currentPrice > 0 ? +((fv / data.currentPrice - 1) * 100).toFixed(1) : null);
   // Bewertungsurteil nur aus den angezeigten Vergleichen (grün/rot je Szenario, Warnbox) — keine neue Rechnung.
-  const dcfVerdict = !(data.currentPrice > 0) || !Number.isFinite(mainResult.perShare) ? null
+  const dcfVerdict = !dcfReady || !mainResult || !(data.currentPrice > 0) || !Number.isFinite(mainResult.perShare) ? null
     : mainResult.perShare < data.currentPrice
       ? `Überbewertung laut S7: Conservative-FV ${fin(mainResult.perShare)} < Kurs ${fin(data.currentPrice)} (${pctVsPrice(mainResult.perShare)}%)${invertedBelowPrice ? `, Risk-adj. DCF ${fin(riskAdjDCF)} < Kurs (Warnbox)` : ""}`
       : `Unterbewertung laut S7: Conservative-FV ${fin(mainResult.perShare)} > Kurs ${fin(data.currentPrice)} (+${pctVsPrice(mainResult.perShare)}%)${invertedBelowPrice ? `, aber Risk-adj. DCF ${fin(riskAdjDCF)} < Kurs (Warnbox)` : ""}`;
-  usePublishChatSection("stock", "7", {
+  usePublishChatSection("stock", "7", !dcfReady || !mainResult || !optResult || !stressResult ? null : {
     fairValue_konservativ: fin(mainResult.perShare), fairValue_optimistisch: fin(optResult.perShare),
     fairValue_makroStress: fin(stressResult.perShare), fairValue_riskAdjInverted: fin(riskAdjDCF),
     fairValue_safetyMargin30: fin(safetyMarginDCF), dcfWaehrung: statementCurrency(data) ?? null,
@@ -241,6 +253,14 @@ export function Section5({ data }: Props) {
       isModified ? "Parameter vom Nutzer angepasst (custom)" : "",
     ].filter(Boolean).join("; ") || null,
   });
+
+  if (!dcfReady || !mainResult || !optResult || !stressResult) {
+    return (
+      <SectionCard number={7} title="DCF-MODELL (FCFF)">
+        <div className="text-xs text-muted-foreground" data-testid="dcf-fx-na">n/a — {data.dcfNaReason}</div>
+      </SectionCard>
+    );
+  }
 
   return (
     <SectionCard number={7} title="DCF-MODELL (FCFF)">
@@ -533,6 +553,14 @@ export function Section5({ data }: Props) {
           </div>
         );
       })()}
+
+      {calibration ? (
+        <div className="text-[11px] bg-muted/40 rounded-md px-2 py-1.5 border border-border/60" data-testid="dcf-calibration-line">
+          {calibrationLineText(calibration)}
+          <div className="text-[10px] text-muted-foreground mt-0.5">{calibrationSumText(calibration)}</div>
+          {tvHint ? <div className="text-[10px] text-amber-500 mt-0.5" data-testid="dcf-tv-warn">{tvHint}</div> : null}
+        </div>
+      ) : null}
 
       {/* Three scenario cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
