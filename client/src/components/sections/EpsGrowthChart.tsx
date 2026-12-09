@@ -19,7 +19,8 @@ export default function EpsGrowthChart({ data }: { data: StockAnalysis }) {
     if (!epsHistory || epsHistory.length < 3) return [];
     const years = new Set(epsHistory.map(h => h.year));
     if (peerAvgEpsHistory) peerAvgEpsHistory.forEach(h => years.add(h.year));
-    const sortedYears = [...years].sort();
+    // Beleg: years ist das Set der EPS-Jahre aus epsHistory und peerAvgEpsHistory. Spread bleibt das Set.
+    const sortedYears = [...(years as unknown as number[])].sort();
 
     // Limit to last ~8 historical + forward
     const lastHistorical = epsHistory.filter(h => !h.isEstimate);
@@ -255,10 +256,9 @@ export default function EpsGrowthChart({ data }: { data: StockAnalysis }) {
         )}
       </div>
 
-      {Math.abs((histGrowth ?? 0) - (data.epsGrowth5Y ?? 0)) > 15 && (
-        <div className="text-[10px] text-muted-foreground bg-muted/30 rounded px-2 py-1 mt-1">
-          ℹ️ Hist. EPS-CAGR ({histGrowth?.toFixed(1)}%) weicht vom 5Y-Konsens ({data.epsGrowth5Y?.toFixed(1)}%) ab —
-          möglicherweise durch Basiseffekte (Verlustjahr → Gewinnjahr). PEG-Berechnung basiert auf Konsens-Schätzung.
+      {histGrowth != null && data.epsCagrFromIncome !== false && Math.abs(histGrowth - (data.epsGrowth5Y ?? 0)) > 15 && (
+        <div className="text-[10px] text-muted-foreground bg-muted/30 rounded px-2 py-1 mt-1" data-testid="eps-cagr-source-gap">
+          Chart-Fenster-CAGR ({histGrowth.toFixed(1)}%) und EPS-CAGR 5Y aus der Income-Statement-Historie ({data.epsGrowth5Y.toFixed(1)}%) sind zwei Fenster derselben Quelle. PEG in den Bewertungskennzahlen nutzt die Income-Statement-CAGR.
         </div>
       )}
     </div>

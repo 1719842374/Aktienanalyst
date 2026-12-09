@@ -28,6 +28,11 @@ import {
   convertFinancials,
   generatePESTELAnalysis,
   computeFcfTTM,
+  highCapexFcfHint,
+  applyScalePermanentCapitalMoat,
+  alternativesMetricsNote,
+  tallyAnalystGrades,
+  lastReportedQuarterLabel,
 } from "./analyze-helpers";
 
 import {
@@ -40,6 +45,8 @@ import {
   dcfGrowthCapFromTam,
 } from "./sector-data";
 import { generateMacroCorrelations } from "./macro-correlations";
+import { normalizeDividendYieldPct } from "./dividend-yield-normalize";
+import { liveBetaForCloses } from "./live-beta";
 
 import {
   calcImpliedGStar,
@@ -57,8 +64,8 @@ import {
   reconcileNewsSentiment,
   fetchPeerComparisonFromTickers,
   fetchPeerComparison,
-  filterAndSelectPeers,
 } from "./news-peers";
+import { loadFmpPeerProfile, resolveAdaptivePeerTickers } from "./peer-adaptive";
 
 import {
   analyzeRequestSchema,
@@ -79,6 +86,8 @@ import {
   type RevenueSegment,
 } from "../shared/schema";
 import { clampPorterThreat, porterThreatRatingDe, toSchemaPorterForce } from "../shared/porter-score";
+import { chooseProductSegments } from "./curated-product-segments";
+import { assessPeerSet } from "../shared/peer-material";
 
 import {
   generateCatalystsAndMatchNews,
@@ -94,6 +103,7 @@ import {
   isLLMAvailable,
 } from "./llm-openrouter";
 import { requestTamNaFills } from "./tam-na-fill";
+import { requestPeerNaFills } from "./peer-na-fill";
 
 import {
   isFmpAvailable,
@@ -114,12 +124,26 @@ import {
   fmpQuote,
   fmpEarningsCalendar,
   convertFmpRowsToUsd,
+  FX_RATE_UNAVAILABLE_REASON,
+  statementFxMissingMark,
+  readStatementFxSource,
+  reportedAmount,
+  reportedGrowthPct,
+  reportedSharePct,
+  reportedCrossSharePct,
   dedupeSegmentsByName,
-  normalizeSegmentAliasKey,
+  filterGeographicDuplicates,
+  dropAliasRevenueDuplicates,
+  geographicDedupNote,
+  geographicOnlyMessage,
+  promoteNonGeoRowsToBusiness,
 } from "./fmp";
 import { buildScoringForAnalysis } from "./scoring-integration";
 import { applyFactPackFromFmpContext } from "./factpack-apply";
 import { attachExecSummary } from "./exec-summary-attach";
+import { applyBiasFix } from "../shared/bias-fixes";
+import { isYahooOnly, YAHOO_NO_VALUATION_NOTICE } from "../shared/data-source";
+import { currencyFromTickerSuffix, currencyInfoFromListingFx, scaleBarsToUsd } from "../shared/listing-units";
 import { getCachedRegulatoryAssessment } from "./regulatory";
 import { assessEcosystem, collectPorterNarrative, resolveEcosystem } from "./ecosystem-moat";
 import {
@@ -131,7 +155,8 @@ import {
 // /revenue-product-segmentation returns [] (verified for IREN). Additive-only
 // module, see server/sec-segments.ts for the full fallback-chain rationale.
 import { fetchSecBusinessSegments } from "./sec-segments";
-import { diskResearcherGet, diskResearcherSet } from "./disk-cache";
+import { diskResearcherGet, diskResearcherSet, diskCacheGet, diskCacheSet, diskCacheDelete } from "./disk-cache";
+import { attachFragility, responseWithFragility } from "./fragility-attach";
 import {
   findFiscalResearchMatches,
   allocateProgramToFcf,
@@ -175,6 +200,38 @@ interface CachedAnalysis {
 }
 const analysisCache = new Map<string, CachedAnalysis>();
 const CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes
+
+/**
+ * Der Aktien-Podcast braucht einen frischen Analyze-Lauf mit useLLM, darf den
+ * 20-Minuten-Cache und den Disk-Cache der sichtbaren Analyse aber nicht
+ * beschreiben oder verwerfen. Das Symbol steht nur auf dem synthetischen
+ * Request von runAnalyzeIsolated, nicht im JSON-Body und nicht im Schema.
+ */
+export const PODCAST_ANALYZE_ISOLATE = Symbol.for("aktienanalyst.podcastAnalyzeIsolate");
+
+export function requestSkipsAnalyzeUiCache(req: object): boolean {
+  return Boolean((req as Record<symbol, unknown>)[PODCAST_ANALYZE_ISOLATE]);
+}
+
+let analyzeHttpHandler: ((req: Request, res: Response) => Promise<unknown>) | null = null;
+
+export async function runAnalyzeIsolated(ticker: string): Promise<{ status: number; body: any }> {
+  if (!analyzeHttpHandler) {
+    return { status: 503, body: { error: "Analyze-Route nicht registriert", errorCode: "LLM_UNAVAILABLE" } };
+  }
+  const req = {
+    body: { ticker, useLLM: true, force: true },
+    [PODCAST_ANALYZE_ISOLATE]: true,
+  } as unknown as Request;
+  let status = 200;
+  let payload: any = null;
+  const res = {
+    status(code: number) { status = code; return this; },
+    json(body: any) { payload = body; return this; },
+  } as unknown as Response;
+  await analyzeHttpHandler(req, res);
+  return { status, body: payload };
+}
 
 // ─── RSI + MA helpers ─────────────────────────────────────────────────────────
 function calculateRSI(closes: number[], period = 14): number {
@@ -487,7 +544,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
   });
 
   // ── /api/analyze ────────────────────────────────────────────────────────────
-  app.post("/api/analyze", async (req: Request, res: Response) => {
+  const handleAnalyzePost = async (req: Request, res: Response) => {
     try {
       const parsed = analyzeRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -523,7 +580,14 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // (oder umgekehrt: der naechste User ohne Override erhaelt versehentlich
       // die mit LLY angereicherte Version).
       const cacheKey = buildAnalyzeCacheKey(upperTicker, useLLM, peerAddList, peerRemoveList);
-      if (!forceRefresh) {
+      // force=true: L1 (20 min) und L2 (7 Tage, gleicher cacheKey) verwerfen, dann voller Lauf.
+      const isolateFromUiCache = requestSkipsAnalyzeUiCache(req);
+      if (forceRefresh && !isolateFromUiCache) {
+        analysisCache.delete(cacheKey);
+        diskCacheDelete(cacheKey);
+        console.log(`[ANALYZE] Force refresh — dropped L1+L2 for ${cacheKey}`);
+      }
+      if (!forceRefresh && !isolateFromUiCache) {
         const cached = analysisCache.get(cacheKey);
         const cacheHit = !!(cached && Date.now() - cached.timestamp < CACHE_TTL_MS && cacheLLMModeMatches(cached.usedLLM, useLLM));
         if (hasPeerOverrides || cached) {
@@ -531,7 +595,84 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         }
         if (cacheHit) {
           console.log(`[ANALYZE] Cache hit for ${upperTicker}`);
-          return res.json(cached!.result);
+          return res.json(responseWithFragility(cached!.result));
+        }
+        // RAM-Miss: 7-Tage-Disk (gleicher Key). KI-Blöcke bleiben, kurze HP wird einmal nachgeladen.
+        const diskHit = diskCacheGet(cacheKey);
+        if (diskHit) {
+          const {
+            _cached, _cacheAge, _cacheDate, _diskCache, _schemaVersion, _needsOhlcv,
+            ...diskResult
+          } = diskHit;
+          let served: any = diskResult;
+          const hpLen = Array.isArray(diskResult.historicalPrices) ? diskResult.historicalPrices.length : 0;
+          if (_needsOhlcv || hpLen < 50) {
+            try {
+              const rawHp = await fmpHistoricalPrices(upperTicker);
+              const rows: any[] = Array.isArray(rawHp) ? rawHp : (rawHp as any)?.historical ?? [];
+              const sorted = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+              const ohlcvPoints = sorted.slice(-TA_OHLCV_MAX_POINTS).map((r: any) => ({
+                date: String(r.date ?? "").slice(0, 10),
+                open: parseFloat(String(r.open)) || 0,
+                high: parseFloat(String(r.high)) || 0,
+                low: parseFloat(String(r.low)) || 0,
+                close: parseFloat(String(r.close)) || 0,
+                volume: parseFloat(String(r.volume ?? 0)) || 0,
+              })).filter((pt: any) => pt.close > 0 && pt.date.length === 10);
+              if (ohlcvPoints.length >= 50) {
+                const px = Number(served.currentPrice) || ohlcvPoints[ohlcvPoints.length - 1].close;
+                served = {
+                  ...served,
+                  historicalPrices: ohlcvPoints.map((pt: any) => ({ date: pt.date, close: pt.close })),
+                  ohlcvData: ohlcvPoints,
+                  technicalIndicators: buildTechnicalIndicators(ohlcvPoints, px),
+                };
+                diskCacheSet(cacheKey, served);
+                console.log(`[ANALYZE] Disk hit ${upperTicker}: OHLCV refreshed (${ohlcvPoints.length} pts), KI reused`);
+              }
+            } catch (ohlcvErr: any) {
+              console.warn(`[ANALYZE] Disk hit OHLCV refresh failed for ${upperTicker}: ${ohlcvErr?.message?.substring(0, 80)}`);
+            }
+          }
+          // A cached result still flagged incomplete gets one left-extension attempt.
+          // Converted listings are skipped: cached bars are USD, alt bars would be listing currency.
+          const cachedBars: OHLCVPoint[] = Array.isArray(served.ohlcvData) ? served.ohlcvData : [];
+          if (served.historyTruncated === true && cachedBars.length > 0 && served.currencyInfo?.converted !== true) {
+            try {
+              const { bars, source, truncated } = await fetchDailyHistory({
+                symbol: upperTicker,
+                timeframe: "10Y",
+                fetchFrom: indicatorWarmupFromDate(),
+                fmpFetch: async () => cachedBars.map((p) => ({ ...p, source: "fmp" as const })),
+                altFetch: (from, to) => altFetchYahooThenStooq(upperTicker, from, to),
+              });
+              if (bars.length > 0 && bars[0].date < cachedBars[0].date) {
+                const ohlcvPoints = bars.slice(-TA_OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
+                const px = Number(served.currentPrice) || ohlcvPoints[ohlcvPoints.length - 1].close;
+                served = {
+                  ...served,
+                  historicalPrices: ohlcvPoints.map((pt) => ({ date: pt.date, close: pt.close })),
+                  ohlcvData: ohlcvPoints,
+                  technicalIndicators: buildTechnicalIndicators(ohlcvPoints, px),
+                  historyDataSource: source === "fmp+onvista" ? "fmp+onvista"
+                    : source === "fmp+nasdaq" ? "fmp+nasdaq" : source === "fmp+alt" ? "fmp+yahoo" : served.historyDataSource,
+                  historyTruncated: truncated,
+                };
+                diskCacheSet(cacheKey, served);
+                console.log(`[HISTORY-FALLBACK] Disk hit ${upperTicker}: source=${served.historyDataSource} truncated=${truncated} points=${ohlcvPoints.length}`);
+              }
+            } catch (histErr: any) {
+              console.warn(`[HISTORY-FALLBACK] Disk hit extension failed for ${upperTicker}: ${histErr?.message?.substring(0, 80)}`);
+            }
+          }
+          served = { ...served, betaLive: await liveBetaForCloses(served.historicalPrices) };
+          analysisCache.set(cacheKey, {
+            result: served,
+            timestamp: Date.now(),
+            usedLLM: !!(served.llmMode ?? served._useLLM ?? useLLM),
+          });
+          console.log(`[ANALYZE] Disk cache hit for ${upperTicker} (age=${_cacheAge}min)`);
+          return res.json(responseWithFragility(served));
         }
       }
 
@@ -563,6 +704,14 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // geoSegments was added in commit cd79678 (fmp.ts:fmpGeoSegments +
       // analyze-helpers.ts wiring). fmpData carries it through to us.
       const { quote, profile, financials, analyst, ohlcv, segments, geoSegments, peers, ratios } = fmpData as any;
+      const statementFxMark = statementFxMissingMark(financials, analyst?.estimates);
+      const statementFxMissing = statementFxMark != null;
+      // C1 (#252): FMP 402 → Yahoo-Fallback ohne Statements. Dann keine Bewertung (DCF/Score/Rating null).
+      const yahooOnly = (fmpData as any).source === "yahoo";
+      // FMP-ADR: 402-Listing mit Fundamentaldaten über das US-/ADR-Symbol (analyze-helpers fmpViaAdrData). Volle
+      // Bewertung (source 'fmp'); weitere FMP-Calls dieses Laufs gehen an das ADR-Symbol, Kurs/Chart bleiben lokal.
+      const adrInfo = (fmpData as any).adr ?? null;
+      const fmpSymbol: string = (fmpData as any).fmpSymbol ?? upperTicker;
 
       // ── 2. Parse core financials ──
       const price = parseNumber(String(quote?.price ?? 0));
@@ -574,14 +723,20 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const exchange = String(profile?.exchange ?? "");
       const website = String(profile?.website ?? "");
       const image = String(profile?.image ?? "");
-      const reportedCurrency = String(profile?.currency ?? "USD");
+      // DCF-FX / Tester #252-Prod: Im Yahoo-Pfad fehlt die Währung, wenn quoteSummary leer ist. Nicht still „USD“
+      // setzen, sondern aus dem Börsen-Suffix ableiten (.DE → EUR, .TO → CAD …). FMP-Pfad unverändert.
+      // DCF-FX: Umrechnungsmetadaten aus analyze-helpers listingToUsd (profile._listingFx); null bei USD-Listings.
+      const listingCurrencyInfo = currencyInfoFromListingFx((profile as any)?._listingFx);
+      const reportedCurrency = String(profile?.currency ?? (yahooOnly ? currencyFromTickerSuffix(upperTicker) : null) ?? "USD");
 
       // Income statement (most recent year)
       const incomeLatest = financials.income[0] ?? {};
       const incomeY1 = financials.income[1] ?? {};
       const revenue = parseNumber(String(incomeLatest.revenue ?? incomeLatest.totalRevenue ?? 0));
       const revenueY1 = parseNumber(String(incomeY1.revenue ?? incomeY1.totalRevenue ?? 0));
-      const revenueGrowth = revenueY1 > 0 ? ((revenue - revenueY1) / revenueY1) * 100 : 0;
+      const revenueGrowth = statementFxMissing
+        ? (reportedGrowthPct(incomeLatest, incomeY1, "revenue") ?? 0)
+        : (revenueY1 > 0 ? ((revenue - revenueY1) / revenueY1) * 100 : 0);
       const netIncome = parseNumber(String(incomeLatest.netIncome ?? 0));
       const ebitda = parseNumber(String(incomeLatest.ebitda ?? 0));
       const grossProfit = parseNumber(String(incomeLatest.grossProfit ?? 0));
@@ -619,6 +774,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const totalEquity = parseNumber(String(bsLatest.totalStockholdersEquity ?? bsLatest.totalEquity ?? 0));
       const totalAssets = parseNumber(String(bsLatest.totalAssets ?? 0));
       const netDebt = totalDebt - cashEquivalents;
+      const fxOut = (value: number, rawMissing: boolean): number | null =>
+        statementFxMissing && rawMissing ? null : value;
 
       // Ratios
       const ratioLatest = ratios[0] ?? {};
@@ -639,21 +796,16 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       const pbRatio = parseNumber(String(ratioLatest.priceToBookRatio ?? 0));
       const evEbitda = parseNumber(String(ratioLatest.enterpriseValueMultiple ?? ratioLatest.evToEbitda ?? 0));
-      // dividendYield: FMP inconsistently returns either a decimal (0.036 = 3.6%)
-      // or an already-percent value (3.6 = 3.6%). Detect by magnitude: any value
-      // < 1 must be decimal form, so multiply by 100. This replaces the older
-      // check `> 1 ? 0.01 : 1` which mis-scaled 0.036 to 0.036% instead of 3.6%.
-      const _divRaw = parseNumber(String(quote?.dividendYield ?? ratioLatest.dividendYield ?? profile?.lastAnnualDividend ?? 0));
-      const _divYield = (() => {
-        if (_divRaw <= 0) return 0;
-        // Value < 1 is definitely a decimal (0.036 → 3.6%). Value ≥ 1 is already
-        // in percent (3.6 stays 3.6). Yields > 25% are implausible for equities
-        // so treat those as raw dividend-per-share divided by price.
-        if (_divRaw < 1) return _divRaw * 100;
-        if (_divRaw > 25 && price > 0) return (_divRaw / price) * 100;
-        return _divRaw;
-      })();
-      const dividendYield = _divYield;
+      // dividendYield in PERCENT. Unit per FMP field, verified against DPS / price:
+      // see server/dividend-yield-normalize.ts. Unclear → 0 (N/A), never a guess.
+      const dividendYield = normalizeDividendYieldPct({
+        price,
+        ratioDividendYield: ratioLatest.dividendYield,
+        ratioDividendYieldPercentage: ratioLatest.dividendYieldPercentage,
+        ratioDividendPerShare: ratioLatest.dividendPerShare,
+        profileLastDividend: profile?.lastDividend ?? profile?.lastAnnualDividend,
+        quoteDividendYield: quote?.dividendYield,
+      }).pct;
       const returnOnEquity = parseNumber(String(ratioLatest.returnOnEquity ?? 0));
       const beta = parseNumber(String(profile?.beta ?? quote?.beta ?? 1));
 
@@ -669,10 +821,18 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const yearLow = parseNumber(String(quote?.yearLow ?? 0));
 
       // Derived margins
-      const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
-      const operatingMargin = revenue > 0 ? (operatingIncome / revenue) * 100 : 0;
-      const netMargin = revenue > 0 ? (netIncome / revenue) * 100 : 0;
-      const fcfMargin = fcfAvailable && revenue > 0 ? (fcfTTM / revenue) * 100 : 0;
+      const grossMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "grossProfit", "revenue") ?? 0)
+        : (revenue > 0 ? (grossProfit / revenue) * 100 : 0);
+      const operatingMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "operatingIncome", "revenue") ?? 0)
+        : (revenue > 0 ? (operatingIncome / revenue) * 100 : 0);
+      const netMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "netIncome", "revenue") ?? 0)
+        : (revenue > 0 ? (netIncome / revenue) * 100 : 0);
+      const fcfMargin = statementFxMissing
+        ? (reportedCrossSharePct(cfLatest, "freeCashFlow", incomeLatest, "revenue") ?? 0)
+        : (fcfAvailable && revenue > 0 ? (fcfTTM / revenue) * 100 : 0);
 
       // FX (non-USD stocks)
       let fxRate = 1;
@@ -720,12 +880,17 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             timeframe: "10Y",
             fetchFrom: indicatorWarmupFromDate(),
             fmpFetch: async () => ohlcvPoints.map((p) => ({ ...p, source: "fmp" as const })),
-            altFetch: (from, to) => altFetchYahooThenStooq(upperTicker, from, to),
+            // DCF-FX: FMP-Bars sind nach USD umgerechnet (listingToUsd) → Alt-Bars (Major-Listing-Währung) mit
+            // demselben Kurs, sonst entstünde links eine Serie in EUR/CAD/GBP neben USD. USD-Titel: Faktor 1.
+            altFetch: async (from, to) => scaleBarsToUsd(await altFetchYahooThenStooq(upperTicker, from, to), (profile as any)?._listingFx),
           });
           if (bars.length > ohlcvPoints.length) {
             ohlcvPoints = bars.slice(-OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
           }
-          historyDataSource = (source === "fmp+alt" ? "fmp+yahoo" : "fmp") as StockAnalysis["historyDataSource"];
+          historyDataSource = (
+            source === "fmp+onvista" ? "fmp+onvista"
+              : source === "fmp+nasdaq" ? "fmp+nasdaq" : source === "fmp+alt" ? "fmp+yahoo" : "fmp"
+          ) as StockAnalysis["historyDataSource"];
           historyTruncated = truncated;
           console.log(`[HISTORY-FALLBACK] ${upperTicker}: source=${historyDataSource} truncated=${historyTruncated} points=${ohlcvPoints.length}`);
         }
@@ -741,9 +906,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // Nur echte zukünftige Kalendertermine werden gezeigt. Fehlt FMPs Termin,
       // bleibt das Feld null; die UI zeigt transparent "n/a" statt einer Schätzung.
       const todayIso = new Date().toISOString().slice(0, 10);
-      const earningsRows = await fmpEarningsCalendar(upperTicker).catch(() => []);
+      const earningsRows = await fmpEarningsCalendar(fmpSymbol).catch(() => []);
       const nextEarnings = earningsRows
-        .filter((r: any) => (!r?.symbol || String(r.symbol).toUpperCase() === upperTicker) && typeof r?.date === "string" && r.date.slice(0, 10) > todayIso)
+        .filter((r: any) => (!r?.symbol || String(r.symbol).toUpperCase() === fmpSymbol) && typeof r?.date === "string" && r.date.slice(0, 10) > todayIso)
         .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))[0] ?? null;
       const nextEarningsDate = nextEarnings?.date ? String(nextEarnings.date).slice(0, 10) : null;
       const nextEarningsTimeRaw = String(nextEarnings?.time ?? "").toLowerCase();
@@ -754,8 +919,13 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         : undefined;
       const latestFiscalYear = String(incomeLatest?.fiscalYear ?? incomeLatest?.calendarYear ?? "").trim();
       const latestPeriodRaw = String(incomeLatest?.period ?? "FY").trim();
-      const latestPeriod = /^fy$/i.test(latestPeriodRaw) ? "Q4" : latestPeriodRaw;
-      const lastReportedQuarter = latestFiscalYear ? `${latestPeriod} FY${latestFiscalYear}` : null;
+      // Annual FY is not Q4. The label is replaced once quarterly rows exist.
+      let lastReportedQuarter = lastReportedQuarterLabel({
+        todayIso,
+        earningsRows,
+        annualPeriod: latestPeriodRaw,
+        annualFiscalYear: latestFiscalYear,
+      });
 
       // Definition: FCF-Yield = FCF / Market Cap. Für die Vorjahresbasis wird
       // der historische Kurs am/kurz vor FY-Ende mit den damals gemeldeten
@@ -791,7 +961,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const analystPTMedian = parseNumber(String(analyst.priceTarget?.targetMedian ?? analyst.priceTarget?.priceTarget ?? 0));
       const analystPTHigh = parseNumber(String(analyst.priceTarget?.targetHigh ?? 0));
       const analystPTLow = parseNumber(String(analyst.priceTarget?.targetLow ?? 0));
-      const analystCount = Number(analyst.priceTarget?.numberOfAnalysts ?? analyst.grades?.length ?? 0);
+      let analystCount = Number(analyst.priceTarget?.numberOfAnalysts ?? 0);
 
       const latestGrade = analyst.grades?.[0];
       const analystConsensus = String(latestGrade?.recommendationMean ?? latestGrade?.action ?? "Hold");
@@ -848,17 +1018,24 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // though EPS CAGR is still ~11%.
       const _rawEpsFY = parseNumber(String(incomeLatest.epsDiluted ?? incomeLatest.eps ?? 0));
       let epsGrowth5Y = revenueGrowth;
+      let epsCagrFromIncome = false;
       if (financials.income.length >= 3) {
         const oldest = financials.income[financials.income.length - 1] ?? {};
-        const oldEps = parseNumber(String((oldest as any).epsDiluted ?? (oldest as any).eps ?? 0));
-        if (oldEps > 0 && _rawEpsFY > 0) {
+        const oldEps = statementFxMissing
+          ? (reportedAmount(oldest, "epsDiluted") ?? reportedAmount(oldest, "eps") ?? 0)
+          : parseNumber(String((oldest as any).epsDiluted ?? (oldest as any).eps ?? 0));
+        const newEps = statementFxMissing
+          ? (reportedAmount(incomeLatest, "epsDiluted") ?? reportedAmount(incomeLatest, "eps") ?? 0)
+          : _rawEpsFY;
+        if (oldEps > 0 && newEps > 0) {
           const n = financials.income.length - 1;
-          epsGrowth5Y = ((Math.pow(_rawEpsFY / oldEps, 1 / n) - 1) * 100);
+          epsGrowth5Y = ((Math.pow(newEps / oldEps, 1 / n) - 1) * 100);
+          epsCagrFromIncome = true;
         }
       }
       const lynchClass = classifyLynch({ epsGrowth5Y, revenueGrowth, sector: effectiveSector, industry, dividendYield, fcfMargin, pe, forwardPE, pbRatio });
       const { peg, pegBasis } = calcLynchPEG({ lynchClass, pe, forwardPE, epsGrowth5Y, epsGrowthFwd, revenueGrowth, dividendYield });
-      const impliedGStar = calcImpliedGStar({ price, sharesOutstanding, netDebt, fcf: fcfTTM, wacc });
+      const impliedGStar = calcImpliedGStar({ price, sharesOutstanding, netDebt, fcf: fcfTTM, wacc, company: { beta5Y: beta, totalDebt, marketCap, lynchClass } });
 
       // ── 7. Revenue segments ──
       // fmpSegments() (called upstream in getFmpFallbackData) already returns a
@@ -919,90 +1096,20 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             .slice(0, 8)
         : [];
 
-      // FMP has NO product-segmentation data for many ADRs (NVO, ASML, TSM,
-      // NESN, etc.) — the endpoint returns []. For a curated set of the most
-      // frequently-analysed foreign filers, derive segments proportionally from
-      // their reported total revenue using the split from each company's
-      // latest annual report. Percentages match published FY figures; revenue
-      // is scaled to the current-year total so it stays consistent.
-      //
-      // ONLY used as a fallback when FMP returns 0 rows. NEVER overrides live
-      // FMP data. Extend cautiously — numbers here must be sourced from an
-      // official filing and dated in the comment.
-      if (revenueSegments.length === 0 && revenue > 0) {
-        const productFallback: Record<string, Array<{ name: string; pct: number }>> = {
-          // Novo Nordisk FY2024 (annual report): Diabetes & obesity care 91.7%
-          // (GLP-1 Diabetes 43.6%, Obesity care 22.4%, Insulin 8.6%, Other D&O 17.1%),
-          // Rare disease 5.4%, Other 2.9%. Simplified into the 4 major buckets.
-          NVO: [
-            { name: "GLP-1 Diabetes (Ozempic/Rybelsus)", pct: 43.6 },
-            { name: "Obesity Care (Wegovy/Saxenda)", pct: 22.4 },
-            { name: "Insulin & Other Diabetes", pct: 25.7 },
-            { name: "Rare Disease", pct: 5.4 },
-            { name: "Other", pct: 2.9 },
-          ],
-          // ASML FY2024: EUV 40%, ArFi 26%, ArF Dry 4%, KrF 8%, Metrology & Inspection 3%,
-          // Installed Base Mgmt (Service) 19%.
-          ASML: [
-            { name: "EUV Lithography", pct: 40 },
-            { name: "ArFi Immersion", pct: 26 },
-            { name: "Installed Base Mgmt (Service)", pct: 19 },
-            { name: "KrF Lithography", pct: 8 },
-            { name: "ArF Dry", pct: 4 },
-            { name: "Metrology & Inspection", pct: 3 },
-          ],
-          // TSMC FY2024: HPC 51%, Smartphone 35%, IoT 6%, Automotive 5%, DCE 1%, Other 2%.
-          TSM: [
-            { name: "HPC (AI & Data Center)", pct: 51 },
-            { name: "Smartphone", pct: 35 },
-            { name: "IoT", pct: 6 },
-            { name: "Automotive", pct: 5 },
-            { name: "Digital Consumer Electronics", pct: 1 },
-            { name: "Other", pct: 2 },
-          ],
-          // Nestle FY2024: Powdered & Liquid Beverages 26%, PetCare 21%, Nutrition & Health Science 17%,
-          // Prepared Dishes & Cooking 12%, Milk & Ice cream 10%, Confectionery 8%, Water 4%, Other 2%.
-          NSRGY: [
-            { name: "Powdered & Liquid Beverages", pct: 26 },
-            { name: "PetCare", pct: 21 },
-            { name: "Nutrition & Health Science", pct: 17 },
-            { name: "Prepared Dishes & Cooking", pct: 12 },
-            { name: "Milk Products & Ice Cream", pct: 10 },
-            { name: "Confectionery", pct: 8 },
-            { name: "Water", pct: 4 },
-            { name: "Other", pct: 2 },
-          ],
-          // SAP FY2024: Cloud 45%, Software licenses & support 40%, Services 15%.
-          SAP: [
-            { name: "Cloud", pct: 45 },
-            { name: "Software Licenses & Support", pct: 40 },
-            { name: "Services", pct: 15 },
-          ],
-          // LVMH FY2024: Fashion & Leather Goods 48%, Wines & Spirits 8%, Perfumes & Cosmetics 10%,
-          // Watches & Jewelry 13%, Selective Retailing 21%.
-          LVMUY: [
-            { name: "Fashion & Leather Goods", pct: 48 },
-            { name: "Selective Retailing", pct: 21 },
-            { name: "Watches & Jewelry", pct: 13 },
-            { name: "Perfumes & Cosmetics", pct: 10 },
-            { name: "Wines & Spirits", pct: 8 },
-          ],
-          // Toyota FY2024 (Mar 2025 fiscal): Automotive 90%, Financial Services 7%, Other 3%.
-          TM: [
-            { name: "Automotive", pct: 90 },
-            { name: "Financial Services", pct: 7 },
-            { name: "Other", pct: 3 },
-          ],
-        };
-        const fb = productFallback[upperTicker];
-        if (fb) {
-          revenueSegments = fb.map(row => ({
-            name: row.name,
-            revenue: Math.round(revenue * row.pct / 100),
-            percentage: row.pct,
-          }));
-          console.log(`[SEGMENTS] Using curated fallback for ${upperTicker} (FMP had no product data)`);
-        }
+      // Liegt für den Ticker eine Filing-Liste vor, hat sie Vorrang vor den
+      // FMP-Produktzeilen. FMP bleibt der Fallback, wenn keine Liste da ist.
+      // revenue bleibt Konzernumsatz × Anteil. filingRevenue trägt den Betrag
+      // aus dem Bericht. Bei revenue <= 0 wird die Liste nicht eingesetzt,
+      // damit keine $0-Zeilen entstehen.
+      const productChoice = chooseProductSegments({
+        ticker: upperTicker,
+        alternateTicker: adrInfo ? fmpSymbol : undefined,
+        fmpRows: revenueSegments,
+        revenue,
+      });
+      if (productChoice.source === "curated") {
+        revenueSegments = productChoice.rows;
+        console.log(`[SEGMENTS] Filing-Liste vor FMP-Produktzeilen für ${upperTicker} (${productChoice.sourceLabel}, FMP-Zeilen ${Array.isArray(segments) ? segments.length : 0})`);
       }
 
       // ── 7b. SEC EDGAR fallback for business segments (Segment-Fallback-Pipeline, 2026-08) ──
@@ -1016,9 +1123,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // than "this data source doesn't have it".
       //
       // Fallback order (ticker-agnostic, no IREN special-case):
-      //   (a) FMP fmpSegments() — already tried above, fastest & free
-      //   (b) curated static map — already tried above, covers foreign ADRs
-      //       FMP structurally never reports on
+      //   (a) Filing-Liste, wenn für den Ticker eine vorliegt — schon oben
+      //   (b) FMP fmpSegments() — nur ohne Filing-Liste
       //   (c) THIS BLOCK: SEC EDGAR full-text 10-K/20-F extraction via LLM —
       //       ticker-agnostic, works for any SEC-registered filer (US listing
       //       OR foreign private issuer filing 20-F)
@@ -1033,28 +1139,20 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       let secFiscalYearLabel: string | undefined;
 
       if (revenueSegments.length > 0) {
-        // Rows already came from fmpSegments() (step 7 above) or the curated
-        // map. Distinguish which one so the UI can show the right "Quelle:".
-        revenueSegmentsSource = Array.isArray(segments) && segments.length > 0 ? "fmp" : "curated";
+        // Quelle aus der Auswahl. Nicht aus der Rohzahl der FMP-Zeilen,
+        // sonst bliebe das Badge „Quelle: FMP“, obwohl die Zeilen aus dem Bericht kommen.
+        revenueSegmentsSource = productChoice.source === "curated" ? "curated" : "fmp";
 
-        // Auftrag 09.08.2026 ("Segment-Wachstum aus SEC-/Geschäftsberichten
-        // extrahieren"): der curated Fallback (NVO, ASML, TSM, ...) liefert nur
-        // { name, revenue, percentage } -- KEIN growth/prevRevenue, weil er aus
-        // einer statischen Prozent-Aufteilung ohne Vorjahresbezug abgeleitet
-        // wird. Ohne diese Anreicherung zeigt die UI dauerhaft "n/a" und der
-        // Thesis-Score-Segment-Score bleibt bei 0, obwohl echte YoY-Zahlen im
-        // 10-K/20-F stehen. Additiv, ticker-agnostisch: ruft die bestehende
-        // SEC-EDGAR-Pipeline zusaetzlich auf, WENN der curated Fallback aktiv
-        // ist UND kein Segment bereits ein growth-Feld hat -- matched per
-        // normalisiertem Namens-Substring, ueberschreibt NIE die curated
-        // Prozente/Revenue-Werte, ergaenzt nur growth/prevRevenue additiv.
+        // Die kuratierte Zeile trägt growth und prevPercentage aus dem Bericht.
+        // Die SEC-Anreicherung läuft nur, wenn jede Zeile noch ohne Wachstum ist.
+        // Sie überschreibt die Berichtsanteile nicht.
         const needsGrowthEnrichment = revenueSegmentsSource === "curated" && revenueSegments.every(s => s.growth == null);
         if (needsGrowthEnrichment) {
           try {
             const enrichCacheKey = `segments_growth__${upperTicker}`;
             let enrichResult = diskResearcherGet(enrichCacheKey) as { segments: RevenueSegment[]; _empty?: boolean } | null;
             if (!enrichResult) {
-              const fetched = await fetchSecBusinessSegments(upperTicker, companyName);
+              const fetched = await fetchSecBusinessSegments(fmpSymbol, companyName);
               enrichResult = fetched && fetched.segments.length > 0
                 ? { segments: fetched.segments.map(s => ({ name: s.name, revenue: s.revenue, percentage: s.percentage, ...(typeof s.prevRevenue === "number" && s.prevRevenue > 0 && !s.noPriorYearMatch ? { prevRevenue: s.prevRevenue } : {}) })) }
                 : { segments: [], _empty: true };
@@ -1099,7 +1197,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           | null;
 
         if (!secResult) {
-          const fetched = await fetchSecBusinessSegments(upperTicker, companyName);
+          const fetched = await fetchSecBusinessSegments(fmpSymbol, companyName);
           if (fetched && fetched.segments.length > 0) {
             const total = fetched.segments.reduce((sum, s) => sum + s.revenue, 0);
             secResult = {
@@ -1145,15 +1243,31 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           secFiscalYearLabel = secResultFinal.fiscalYear;
           console.log(`[SEGMENTS] SEC EDGAR fallback succeeded for ${upperTicker}: ${secResultFinal.formType ?? "10-K/20-F"} (${secResultFinal.fiscalYear ?? "unknown FY"}), ${secResultFinal.segments.length} segments`);
         } else {
-          // (d) Nothing found anywhere — clear message, NEVER a fake/generic fallback.
-          // Distinguish "company only reports geographically" (geoSegments present)
-          // from "no segment data at all" (neither present) per hard requirement #1.
-          revenueSegmentsSource = "none";
-          revenueSegmentsMessage = (Array.isArray(geoSegments) && geoSegments.length > 0)
-            ? "Unternehmen berichtet nur geografisch — kein separates Geschäftssegment-Reporting im letzten 10-K/20-F gefunden."
-            : "Segmentreporting nicht in den letzten 10-K/20-F enthalten.";
-          console.log(`[SEGMENTS] No business-segment data found for ${upperTicker} via FMP, curated map, or SEC EDGAR`);
+          // (d) Nothing found in FMP product segmentation, the curated map, or SEC.
+          // A non-geo name sitting in the geographic feed is still business data:
+          // promote it and do not say the company reports only geographically.
+          const promoted = promoteNonGeoRowsToBusiness(revenueSegments, geoSegments);
+          if (promoted.length > 0) {
+            revenueSegments = promoted;
+            revenueSegmentsSource = "fmp";
+            console.log(`[SEGMENTS] Promoted ${promoted.length} non-geo geographic rows into business segments for ${upperTicker}`);
+          } else {
+            revenueSegmentsSource = "none";
+            const onlyGeo = geographicOnlyMessage(0, geoSegments);
+            revenueSegmentsMessage = onlyGeo
+              ?? "Segmentreporting nicht in den letzten 10-K/20-F enthalten.";
+            console.log(`[SEGMENTS] No business-segment data found for ${upperTicker} via FMP, curated map, or SEC EDGAR`);
+          }
         }
+      }
+
+      const mergedNonGeo = promoteNonGeoRowsToBusiness(revenueSegments, geoSegments);
+      if (mergedNonGeo.length > revenueSegments.length) {
+        const added = mergedNonGeo.length - revenueSegments.length;
+        revenueSegments = mergedNonGeo;
+        if (revenueSegmentsSource === "none") revenueSegmentsSource = "fmp";
+        revenueSegmentsMessage = undefined;
+        console.log(`[SEGMENTS] Merged ${added} missing non-geo geographic rows into business segments for ${upperTicker}`);
       }
 
       revenueSegments = dedupeSegmentsByName(revenueSegments);
@@ -1162,19 +1276,31 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const tamAnalysis = generateTAMAnalysis(effectiveSector, industry, description, revenue, revenueGrowth, revenueSegments);
 
       // ── 9. Peers ──
-      // Auftrag 05.08.2026: FMP /stock-peers liefert Kandidaten rein aus
-      // Kursbewegungs-/Marktkap-Aehnlichkeit, NICHT aus Sector/Industry. Live-
-      // Beispiel BYDDY: FMP mischt Richemont/Dior (Luxury Goods) unter die
-      // "Peers" eines Auto-Herstellers. filterAndSelectPeers() prueft jeden
-      // Kandidaten gegen die Subjekt-Industry (sector/industry aus Schritt 2
-      // oben bereits verfuegbar) und greift bei Bedarf auf eine kuratierte
-      // Fallback-Liste zurueck (nur fuer bekannte Problemfaelle, nur wenn die
-      // FMP-Peers den Filter nicht bestehen). ROIC-Berechnung, Scoring-Gate-
-      // Logik und alle anderen Peer-Spalten bleiben unveraendert.
+      // Offen_WORK_PEER_ADAPTIVE.md: Seeds = fmpPeers aus dem Analyze-Bundle.
+      // Die ersten 5 Seeds werden höchstens alle 7 Tage gehopt (peers2hop:{TICKER}).
+      // D: gleiche Industry oder gleicher Sector, Cap-Band 5 %–20×, bestehende
+      // Luxury-vs-Auto-Regel. Rang: exakte Industry, dann |log Cap|, dann
+      // Token-Überlapp aus Beschreibung und Segmentnamen. Take 5.
+      // CURATED_PEER_FALLBACK nur wenn F leer ist, die Map wächst nicht.
+      // +/- Overrides bleiben danach, Deckel 8.
       const rawPeerTickers: string[] = Array.isArray(peers) ? peers.map((p: any) => String(p.symbol ?? p ?? "")).filter(Boolean) : [];
       let peerTickers: string[] = rawPeerTickers.slice(0, 5);
+      let peerProfiles: Awaited<ReturnType<typeof resolveAdaptivePeerTickers>>["profiles"]; // PR B: nur Anzeige/Filter
       try {
-        peerTickers = await filterAndSelectPeers(upperTicker, sector, industry, rawPeerTickers, 5);
+        const resolved = await resolveAdaptivePeerTickers({
+          subject: upperTicker,
+          subjectSector: sector,
+          subjectIndustry: industry,
+          subjectMarketCap: marketCap,
+          subjectDescription: description,
+          subjectSegmentNames: revenueSegments.map(segment => segment.name).filter(Boolean),
+          seeds: rawPeerTickers,
+          fmpPeers,
+          loadProfile: loadFmpPeerProfile,
+        });
+        peerTickers = resolved.tickers;
+        peerProfiles = resolved.profiles;
+        console.log(`[PEERS-2HOP] ticker=${upperTicker} hopCalls=${resolved.hopCalls} F=[${peerTickers.join(",")}]`);
       } catch (peerFilterErr: any) {
         console.warn(`[ANALYZE] Peer-Filter fehlgeschlagen fuer ${upperTicker}, verwende ungefilterte FMP-Peers: ${peerFilterErr?.message?.substring(0, 100)}`);
       }
@@ -1389,7 +1515,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // Abhaengigkeit) -- vorher lief scoreMoat() erst in Schritt 15, NACH
       // der These. Die urspruengliche Zeile in Schritt 15 referenziert jetzt
       // dieselbe Variable statt sie neu zu berechnen (kein doppelter Call).
-      const moatAssessment = scoreMoat(grossMargin, fcfMargin, returnOnEquity, revenueGrowth, description);
+      const moatAssessment = applyScalePermanentCapitalMoat(
+        scoreMoat(grossMargin, fcfMargin, returnOnEquity, revenueGrowth, description) as any,
+        description,
+        effectiveSector,
+        effectiveIndustry,
+      );
 
       let growthThesis: string | null = null;
       let growthThesisFingerprintValue: string | null = null;
@@ -1406,7 +1537,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           // gibt Peer-Gap dann mit. Beide Aufrufer teilen sich jetzt dieselbe
           // Helper-Funktion (generateThesisWithFingerprintCache) fuer
           // Segment-Ableitung, GB-Summe, Fingerprint-Vergleich und Cache-Hit.
-          const prevCached = analysisCache.get(cacheKey)?.result;
+          const prevCached = requestSkipsAnalyzeUiCache(req) ? undefined : analysisCache.get(cacheKey)?.result;
           const thesisResult = await generateThesisWithFingerprintCache({
             ticker: upperTicker, companyName, description, sector: effectiveSector, industry,
             revenueGrowth, fcfMargin, grossMargin, operatingMargin, forwardPE, evEbitda,
@@ -1496,17 +1627,24 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // history (income is sorted newest-first). Fallback null if no prior FY.
       // NOTE: use _rawEpsFY (declared in step 6) — the alias `rawEpsFY` is
       // defined later in the flow, referencing it here would trip the TDZ.
-      const _priorFyEps = parseNumber(String((financials.income[1] as any)?.epsDiluted ?? (financials.income[1] as any)?.eps ?? 0));
-      const subjectEpsGrowth1Y = _priorFyEps > 0 && _rawEpsFY > 0
-        ? +(((_rawEpsFY / _priorFyEps) - 1) * 100).toFixed(1)
+      const _priorFyEps = statementFxMissing
+        ? (reportedAmount(financials.income[1], "epsDiluted") ?? reportedAmount(financials.income[1], "eps") ?? 0)
+        : parseNumber(String((financials.income[1] as any)?.epsDiluted ?? (financials.income[1] as any)?.eps ?? 0));
+      const _epsNowForGrowth = statementFxMissing
+        ? (reportedAmount(incomeLatest, "epsDiluted") ?? reportedAmount(incomeLatest, "eps") ?? 0)
+        : _rawEpsFY;
+      const subjectEpsGrowth1Y = _priorFyEps > 0 && _epsNowForGrowth > 0
+        ? +(((_epsNowForGrowth / _priorFyEps) - 1) * 100).toFixed(1)
         : null;
 
       // Quartalsumsaetze fuer Realized-8Q (Scoring-Pipeline, §17.8) — 16 Quartale,
       // FMP liefert newest-first, calcRealizedGrowth8QServer erwartet chronologisch.
       let quarterlyRevenueChronological: number[] | null = null;
+      let quarterlyIncomeRows: any[] = [];
       try {
-        const qRows: any[] = await fmpIncomeStatementQuarterly(upperTicker, 16);
+        const qRows: any[] = await fmpIncomeStatementQuarterly(fmpSymbol, 16);
         if (Array.isArray(qRows) && qRows.length > 0) {
+          quarterlyIncomeRows = qRows;
           quarterlyRevenueChronological = qRows
             .map(r => Number(r?.revenue))
             .filter(v => isFinite(v) && v > 0)
@@ -1515,13 +1653,22 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       } catch (qErr: any) {
         console.warn(`[ANALYZE] Quarterly revenue fetch failed: ${qErr?.message?.substring(0, 80)}`);
       }
+      const reportedQuarter = lastReportedQuarterLabel({
+        todayIso,
+        quarterlyRows: quarterlyIncomeRows,
+        earningsRows,
+        annualPeriod: latestPeriodRaw,
+        annualFiscalYear: latestFiscalYear,
+      });
+      if (reportedQuarter) lastReportedQuarter = reportedQuarter;
 
       let peerComparison: any = null;
       if (peerTickers.length > 0) {
         try {
           peerComparison = await fetchPeerComparisonFromTickers(
             upperTicker, peerTickers, pe, peg ?? 0, revenue, marketCap, revenueGrowth, epsGrowth5Y,
-            { pb: subjectPB, epsGrowth1Y: subjectEpsGrowth1Y }
+            { pb: subjectPB, epsGrowth1Y: subjectEpsGrowth1Y },
+            peerProfiles,
           );
         } catch (peerErr: any) {
           console.warn(`[ANALYZE] Peer comparison failed: ${peerErr?.message?.substring(0, 80)}`);
@@ -1552,8 +1699,13 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const dcfGrowthRate = Math.min(Math.max(revenueGrowth / 100, -0.05), 0.25);
       const dcfTerminalGrowth = 0.025;
       const dcfYears = 5;
-      let dcfFairValue = 0;
-      if (fcfTTM > 0 && sharesOutstanding > 0 && dcfWacc > dcfTerminalGrowth) {
+      // #326: Ohne berechenbaren FCF-DCF bleibt der Wert null (n/a) statt einer erfundenen 0.
+      // Negativer FCF bekommt den Grund 'negativer FCF' (gleiche Regel wie dcfApplicable §3.3).
+      let dcfFairValue: number | null = null;
+      const dcfNaReason: "negativer FCF" | typeof FX_RATE_UNAVAILABLE_REASON | null = statementFxMissing
+        ? FX_RATE_UNAVAILABLE_REASON
+        : (fcfTTM < 0 ? "negativer FCF" : null);
+      if (!statementFxMissing && fcfTTM > 0 && sharesOutstanding > 0 && dcfWacc > dcfTerminalGrowth) {
         let pvFCF = 0;
         for (let y = 1; y <= dcfYears; y++) {
           pvFCF += fcfTTM * Math.pow(1 + dcfGrowthRate, y) / Math.pow(1 + dcfWacc, y);
@@ -1562,7 +1714,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         dcfFairValue = Math.round((pvFCF + terminalValue - netDebt) / sharesOutstanding * 100) / 100;
       }
 
-      const upsidePotential = dcfFairValue > 0 && price > 0
+      const upsidePotential = dcfFairValue != null && dcfFairValue > 0 && price > 0
         ? Math.round((dcfFairValue / price - 1) * 1000) / 10
         : analystPTMedian > 0 && price > 0
           ? Math.round((analystPTMedian / price - 1) * 1000) / 10
@@ -1572,8 +1724,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // Full matrix (indices, VIX, ISM, rates, energy, metals, crypto, FX).
       // Inputs match the historical call site: sector/industry already corrected
       // by getEffectiveSector, beta stored on the payload as beta5Y.
+      // DCF-FX (Befund A): Kurse sind nach listingToUsd in USD, das Währungsrisiko bleibt aber das der Listing-Währung
+      // → FX-Korrelation (GBP/USD, CAD/USD …) aus der Original-Major-Währung (currencyInfo.reportedCurrency), wie auf main.
       const macroCorrelations = generateMacroCorrelations(
-        effectiveSector, effectiveIndustry, description, beta, reportedCurrency
+        effectiveSector, effectiveIndustry, description, beta, listingCurrencyInfo?.reportedCurrency ?? reportedCurrency
       );
 
       // ── 20. Assemble final result ──
@@ -1599,10 +1753,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // epsGrowth5Y was computed earlier from the income-statement history
       // (see step 6 — needed for classifyLynch). No refinement needed here.
 
-      // Ratings — map buy/hold/sell distribution from analyst.grades.
-      const ratingsBuy = analyst.grades.filter((g: any) => /buy|outperform|overweight/i.test(String(g.newGrade ?? g.gradeCompany ?? ""))).length;
-      const ratingsSell = analyst.grades.filter((g: any) => /sell|underperform|underweight/i.test(String(g.newGrade ?? g.gradeCompany ?? ""))).length;
-      const ratingsHold = Math.max(0, analyst.grades.length - ratingsBuy - ratingsSell);
+      // Ratings — one row per analyst firm when every grade names a firm.
+      // Otherwise the counts are grade events and the UI says so.
+      const gradeTally = tallyAnalystGrades(analyst.grades);
+      if (!(analystCount > 0) && gradeTally.basis === "analysts") {
+        analystCount = gradeTally.buy + gradeTally.hold + gradeTally.sell;
+      }
 
       // Sector profile — the shape Section5/Section6 depend on.
       const sectorProfile = {
@@ -1628,12 +1784,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const currentLiab = parseNumber(String(bsLatest.totalCurrentLiabilities ?? 0));
       const currentRatio = currentLiab > 0 ? currentAssets / currentLiab : 0;
       const totalLiab = parseNumber(String(bsLatest.totalLiabilities ?? Math.max(0, totalAssets - totalEquity)));
-      const ebitdaMargin = revenue > 0 ? (ebitda / revenue) * 100 : 0;
+      const ebitdaMargin = statementFxMissing
+        ? (reportedSharePct(incomeLatest, "ebitda", "revenue") ?? 0)
+        : (revenue > 0 ? (ebitda / revenue) * 100 : 0);
       const fcfPerShare = sharesOutstanding > 0 ? fcfTTM / sharesOutstanding : 0;
-      const rawEpsGrowth = (() => {
-        const prevEps = parseNumber(String((incomeY1 as any).epsDiluted ?? (incomeY1 as any).eps ?? 0));
-        return prevEps > 0 && rawEpsFY > 0 ? ((rawEpsFY / prevEps - 1) * 100) : 0;
-      })();
       const healthReasons: string[] = [];
       if (fcfMargin > 15) healthReasons.push("Starke FCF-Marge > 15%");
       else if (fcfMargin < 5 && fcfMargin > 0) healthReasons.push("Schwache FCF-Marge < 5%");
@@ -1649,20 +1803,31 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       const financialStatements = {
         incomeStatement: {
-          revenue, revenueGrowth,
-          grossProfit, grossMargin,
-          operatingIncome, operatingMargin,
-          netIncome, netMargin,
-          ebitda, ebitdaMargin,
-          eps: epsTTM, epsGrowth: rawEpsGrowth,
+          revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+          revenueGrowth,
+          grossProfit: fxOut(grossProfit, incomeLatest.grossProfit == null),
+          grossMargin,
+          operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+          operatingMargin,
+          netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+          netMargin,
+          ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+          ebitdaMargin,
+          eps: epsTTM, epsGrowth: epsGrowth5Y,
         },
         balanceSheet: {
-          totalAssets, totalLiabilities: totalLiab, totalEquity,
-          cashEquivalents, totalDebt, netDebt,
+          totalAssets: fxOut(totalAssets, bsLatest.totalAssets == null),
+          totalLiabilities: totalLiab, 
+          totalEquity: fxOut(totalEquity, bsLatest.totalStockholdersEquity == null && bsLatest.totalEquity == null),
+          cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
+          totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+          netDebt: fxOut(netDebt, bsLatest.totalDebt == null && bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
           debtToEquity, currentRatio,
         },
         cashFlow: {
-          operatingCashFlow: operatingCF, capex, fcf: fcfTTM,
+          operatingCashFlow: fxOut(operatingCF, cfLatest.operatingCashFlow == null && cfLatest.netCashProvidedByOperatingActivities == null),
+          capex: fxOut(capex, cfLatest.capitalExpenditure == null && cfLatest.capitalExpenditures == null),
+          fcf: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
           fcfMargin, fcfPerShare,
         },
         health,
@@ -1671,6 +1836,16 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       // Moat rating — legacy string form used by Section2 / Summary.
       const moatRating = moatAssessment.moatStrength ?? "None";
+
+      // peerMaterial (Moat None/Narrow oder Rivalität hoch) und |F|≥3.
+      // Sonst ist RELATIVE_GROWTH nicht score-wirksam. Unvollständiges
+      // materiales Set setzt den Banner „Peer-Set unvollständig“.
+      const peerCount = Array.isArray(peerComparison?.peers) ? peerComparison.peers.length : 0;
+      const peerSet = assessPeerSet({
+        moatRating,
+        porterForces: Array.isArray(moatAssessment?.porterForces) ? moatAssessment.porterForces : [],
+        peerCount,
+      });
 
       // ── Scoring-Pipeline (WORK_SCORING_VORLAGE.md §0 + §17) ──
       // Verdrahtet mit ECHTEN Analyse-Daten: g* (calcImpliedGStar, oben),
@@ -1690,7 +1865,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
       let scoring: StockAnalysis["scoring"] = undefined;
       try {
-        scoring = buildScoringForAnalysis({
+        scoring = yahooOnly || statementFxMissing ? undefined : buildScoringForAnalysis({
           ctx: {
             impliedGStar,
             quarterlyRevenueChronological,
@@ -1701,6 +1876,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
               ? (peerComparison.peers as any[]).map(p => p?.revenueGrowth ?? null)
               : null,
             regulatoryGate,
+            relativeScoreApplies: peerSet.relativeApplies,
           },
           health,
           moatRating,
@@ -1773,25 +1949,38 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         };
       }
 
-      // A4 (WORK_IMPLEMENTIERUNG_OFFEN.md "A4 Segment-Dedup Rest"): beide
-      // Vergleichsseiten (Produkt-Segmente vs. Geo-Segmente) nutzen denselben
-      // normalizeSegmentAliasKey() aus fmp.ts, damit z.B. "AWS" (Produkt) und
-      // "Amazon Web Services" (Geo, falls FMP das so liefert) als dasselbe
-      // Segment erkannt und aus geoWithoutOverlap herausgefiltert werden.
+      // Geographic duplicates are removed before the response:
+      // name + revenue (±1%), NON_GEO_PATTERN, then alias keys at the same
+      // revenue band (AWS / Amazon Web Services, Azure, GCP).
       const rawGeo = Array.isArray(geoSegments) ? geoSegments : [];
       const geoSegmentsClean = dedupeSegmentsByName(rawGeo);
-      const productKeys = new Set(
-        revenueSegments.map(s => normalizeSegmentAliasKey(s.name))
-      );
-      const geoWithoutOverlap = geoSegmentsClean.filter(g => {
-        const key = normalizeSegmentAliasKey(g.name);
-        return !productKeys.has(key);
+      // Name + revenue (±1%) and NON_GEO_PATTERN run before the UI.
+      // Alias pairs (AWS / Amazon Web Services, Azure, GCP) still drop, but
+      // only when revenue is within 1% — the same gate as the name match —
+      // so a different-sized row is not treated as a duplicate.
+      const specGeo = filterGeographicDuplicates(revenueSegments, geoSegmentsClean);
+      const aliasGeo = dropAliasRevenueDuplicates(revenueSegments, specGeo.geographic);
+      const geoWithoutOverlap = aliasGeo.geographic;
+      const geoCrossRemoved = specGeo.removedCount + aliasGeo.removedCount;
+      const geoSegmentsNote = geographicDedupNote(geoCrossRemoved);
+      // Fragilität nach der Geo-Bereinigung. Nur Anzeige. Cache-Treffer
+      // laufen oben zurück und bekommen das Feld nicht nachgerechnet.
+      const fragility = attachFragility({
+        revenueSegments,
+        geoSegments: geoWithoutOverlap,
+        revenueSegmentsSource,
+        porterForces: Array.isArray(moatAssessmentOut.porterForces) ? moatAssessmentOut.porterForces : [],
+        ticker: upperTicker,
+        sector: effectiveSector,
       });
+      const fcfCapexHint = highCapexFcfHint(sector, industry) ?? highCapexFcfHint(effectiveSector, effectiveIndustry);
+      const alternativesNote = alternativesMetricsNote(description, effectiveSector, effectiveIndustry);
 
       // NOTE: Cast to any at the end because we intentionally include a few
       // legacy-compatible extras (analystPTMedian etc.) alongside the canonical
       // schema fields. shared/schema.ts:StockAnalysis is the source of truth
       // for what the frontend actually reads.
+      const betaLive = await liveBetaForCloses(historicalPrices);
       const analysis = {
         // ─── Section 1: Datenaktualität (Section1.tsx) ───
         ticker: upperTicker,
@@ -1799,12 +1988,30 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         exchange,
         sector: effectiveSector,
         industry: effectiveIndustry,
+        isEtf: profile?.isEtf === true,
+        isFund: profile?.isFund === true,
         description,
         currentPrice: price,
         priceTimestamp: new Date().toISOString(),
         currency: reportedCurrency || "USD",
-        marketCap,
+        // Tester #252-Prod (VOW3.DE): Yahoo ohne quoteSummary liefert keine Market Cap → null (UI n/a), nicht 0.
+        marketCap: yahooOnly && !(marketCap > 0) ? null : marketCap,
         sharesOutstanding,
+        // DCF-FX: Umrechnungs-Transparenz (Section1-Hinweis). Nur bei Nicht-USD-Listings gesetzt, USD-Titel unverändert.
+        ...(listingCurrencyInfo
+          ? { currencyInfo: listingCurrencyInfo }
+          : statementFxMark
+            ? {
+                currencyInfo: currencyInfoFromListingFx({
+                  from: statementFxMark.from,
+                  major: statementFxMark.from,
+                  factor: 1,
+                  rate: null,
+                  converted: false,
+                  warning: statementFxMark.reason,
+                }) ?? undefined,
+              }
+            : {}),
 
         // Analyst data (schema: analystPT + ratings objects, NOT flat fields)
         analystPT: {
@@ -1813,16 +2020,23 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           low: analystPTLow,
           count: analystCount,
         },
-        ratings: { buy: ratingsBuy, hold: ratingsHold, sell: ratingsSell },
+        ratings: {
+          buy: gradeTally.buy,
+          hold: gradeTally.hold,
+          sell: gradeTally.sell,
+          basis: gradeTally.basis,
+        },
 
         // Earnings (schema: peRatio, forwardPE, pegRatio — NOT pe)
-        epsTTM,
+        // Tester #252-Prod (VOW3.DE): Yahoo ohne EPS/KGV → null (UI n/a) statt 0 bzw. „Discount −100 %“. FMP unverändert.
+        epsTTM: yahooOnly && quote?.eps == null && profile?.eps == null ? null : epsTTM,
         epsAdjFY,
         epsConsensusNextFY,
         epsGrowth5Y,
+        epsCagrFromIncome,
 
-        peRatio: pe,
-        forwardPE,
+        peRatio: yahooOnly && !(pe > 0) ? null : pe,
+        forwardPE: yahooOnly && !(forwardPE > 0) ? null : forwardPE,
         pegRatio: peg ?? 0,
         peg: peg ?? null,
         lynchClass,
@@ -1830,9 +2044,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         evEbitda,
         beta5Y: beta,
         beta,
-        fcfTTM,
+        betaLive,
+        fcfTTM: statementFxMissing && fcfTTMRaw == null ? null : fcfTTM,
         fcfMargin,
         fcfAvailable,
+        ...(fcfCapexHint ? { fcfCapexHint } : {}),
+        ...(alternativesNote ? { alternativesMetricsNote: alternativesNote } : {}),
         nextEarningsDate,
         ...(nextEarningsTime ? { nextEarningsTime } : {}),
         ...(nextEarningsIsEstimate !== undefined ? { nextEarningsIsEstimate } : {}),
@@ -1842,12 +2059,12 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         fcfYieldYoyAvailable,
         fcfMarginYoyPp,
         fcfMarginYoyAvailable,
-        revenue,
-        ebitda,
-        operatingIncome,
-        netIncome,
-        totalDebt,
-        cashEquivalents,
+        revenue: fxOut(revenue, incomeLatest.revenue == null && incomeLatest.totalRevenue == null),
+        ebitda: fxOut(ebitda, incomeLatest.ebitda == null),
+        operatingIncome: fxOut(operatingIncome, incomeLatest.operatingIncome == null),
+        netIncome: fxOut(netIncome, incomeLatest.netIncome == null),
+        totalDebt: fxOut(totalDebt, bsLatest.totalDebt == null),
+        cashEquivalents: fxOut(cashEquivalents, bsLatest.cashAndCashEquivalents == null && bsLatest.cashAndShortTermInvestments == null),
         enterpriseValue: marketCap + Math.max(0, netDebt),
 
         // Section 10: TechnicalChart reads historicalPrices[]
@@ -1891,7 +2108,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
         // Section 10
         ohlcvData: ohlcvPoints,
-        historyDataSource,
+        // FMP-ADR: Chart kommt vom lokalen Listing (Yahoo), nicht vom ADR.
+        historyDataSource: yahooOnly || adrInfo ? "yahoo" : historyDataSource,
         historyTruncated,
         technicalIndicators,
 
@@ -1944,19 +2162,26 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         // Section 17 / Peer view
         revenueSegments,
         geoSegments: geoWithoutOverlap,
+        ...(geoSegmentsNote ? { geoSegmentsNote } : {}),
         // Segment-Fallback-Pipeline (2026-08): lets the UI show "Quelle: FMP"
         // vs. "Quelle: 10-K FY2025" vs. a clear "not available" message instead
         // of a silent/empty block. See step 7b above for the fallback chain.
         revenueSegmentsSource,
         revenueSegmentsMessage,
+        fragility,
         peerComparison: peerComparisonOut,
+        peerSet,
         activePeerOverrides: hasPeerOverrides ? { add: peerAddList, remove: peerRemoveList } : { add: [], remove: [] },
         catalystDeepDives: catalystDeepDives ?? [],
 
         // KI mode signalling for Dashboard state
         llmMode: useLLM,
         llmModelUsed,
-        dataSource: "fmp" as const,
+        dataSource: yahooOnly ? "yahoo" as const : "fmp" as const,
+        ...(yahooOnly ? { valuationNotice: YAHOO_NO_VALUATION_NOTICE } : {}),
+        ...(!yahooOnly && statementFxMissing ? { valuationNotice: FX_RATE_UNAVAILABLE_REASON } : {}),
+        fxSource: statementFxMissing ? null : readStatementFxSource(financials, analyst?.estimates),
+        ...(adrInfo ? { adrSource: adrInfo } : {}),
         dataTimestamp: new Date().toISOString(),
         _useLLM: useLLM,
 
@@ -1970,9 +2195,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         dividendYield,
         returnOnEquity,
         wacc,
-        dcfFairValue,
-        upsidePotential,
-        impliedGStar: impliedGStar ?? 0,
+        dcfFairValue: yahooOnly || statementFxMissing ? null : dcfFairValue,
+        ...(!yahooOnly && dcfNaReason ? { dcfNaReason } : {}),
+        upsidePotential: yahooOnly ? null : upsidePotential,
+        impliedGStar: yahooOnly || statementFxMissing ? null : (impliedGStar ?? 0),
         pbRatio,
         yearHigh,
         yearLow,
@@ -2063,7 +2289,9 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         console.warn(`[ANALYZE] fiscalOverlay-Berechnung fehlgeschlagen fuer ${upperTicker}: ${fiscalOverlayErr?.message?.substring(0, 120)}`);
       }
 
-      analysisCache.set(cacheKey, { result: analysis, timestamp: Date.now(), usedLLM: useLLM });
+      if (!requestSkipsAnalyzeUiCache(req)) {
+        analysisCache.set(cacheKey, { result: analysis, timestamp: Date.now(), usedLLM: useLLM });
+      }
 
       console.log(`[ANALYZE] Done for ${upperTicker} (LLM=${useLLM}, cats=${catalysts.length}, risks=${risks.length}, ohlcv=${ohlcvPoints.length})`);
 
@@ -2075,7 +2303,8 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // legt die Grundlage fuer Phase 2 (PIT-Universum). Laeuft NIEMALS auf
       // dem kritischen Antwortpfad: try/catch, kein Effekt auf `analysis`
       // oder die Response, falls SQLite/Scoring hier fehlschlaegt.
-      try {
+      // C1 (#252): bei Yahoo-Daten weder Server-CRV noch Backtest-Snapshot (keine 0-Werte ins Scoring).
+      if (!yahooOnly && !statementFxMissing) try {
         // Sprint B3 Phase 1b (Ticket: tickets/SPRINT_B3_PHASE1B_SHARED_CRV.md;
         // Nutzer-Praezisierung 30.08.2026): invDcf/CRV jetzt ECHT serverseitig
         // berechnen — ueber dieselben reinen Funktionen wie die Live-UI
@@ -2190,6 +2419,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
               ? (peerComparison.peers as any[]).map(p => p?.revenueGrowth ?? null)
               : null,
             regulatoryGate,
+            relativeScoreApplies: peerSet.relativeApplies,
           },
           health,
           moatRating,
@@ -2218,18 +2448,37 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           cappedBySeverity: snapshot.cappedBySeverity,
           crv: snapshot.crv,
         });
-        persistScoringSnapshot({ ...snapshot, signal });
+        if (!requestSkipsAnalyzeUiCache(req)) persistScoringSnapshot({ ...snapshot, signal });
       } catch (snapErr: any) {
         console.warn(`[ANALYZE] Scoring-Snapshot (Backtest) fehlgeschlagen fuer ${upperTicker}: ${snapErr?.message?.substring(0, 150)}`);
       }
 
-      attachExecSummary(analysis);
+      if (!yahooOnly && !statementFxMissing) {
+        applyBiasFix(analysis);
+        attachExecSummary(analysis);
+      }
+      if (requestSkipsAnalyzeUiCache(req)) {
+        const trustedFx = !reportedCurrency || reportedCurrency === "USD"
+          ? 1
+          : (fetchFXRate(reportedCurrency) ?? null);
+        (analysis as any)._podcastInternals = {
+          revenueY1: revenueY1 > 0 ? revenueY1 : null,
+          fiscalYear: /^\d{4}$/.test(latestFiscalYear) ? latestFiscalYear : null,
+          fxRateToUsd: trustedFx,
+          reportedCurrency: reportedCurrency || "USD",
+        };
+      }
+      // Nach Assemble (CRV-Felder + ExecSummary): L2 hält dieselbe Payload wie die Response. L1 zeigt schon auf dasselbe Objekt.
+      // Der Podcast-Lauf schreibt weder L1 noch L2, damit die sichtbare Analyse ihren Cache behält.
+      if (!requestSkipsAnalyzeUiCache(req)) diskCacheSet(cacheKey, analysis);
       return res.json(analysis);
     } catch (err: any) {
       console.error(`[/api/analyze] Unhandled error: ${err?.message?.substring(0, 300)}`);
       return res.status(500).json({ error: err?.message ?? "Internal server error" });
     }
-  });
+  };
+  analyzeHttpHandler = handleAnalyzePost;
+  app.post("/api/analyze", (req, res) => handleAnalyzePost(req, res));
 
   // ── /api/catalyst-enrich ──────────────────────────────────────────────
   // Frontend (CatalystsSection.tsx) sends only { ticker, useLLM, force } and
@@ -2434,9 +2683,14 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       // invertedDcf, die sich durch Enrichment NICHT aendern) -- ein
       // erneuter Aufruf auf "updated" zieht automatisch die neuen
       // Katalysatoren mit ein, ohne Logik zu duplizieren.
-      updated = attachExecSummary(updated);
+      if (!isYahooOnly(updated)) {
+        updated = applyBiasFix(updated);
+        updated = attachExecSummary(updated);
+      }
 
       analysisCache.set(cacheKeyUsed, { ...cached, result: updated });
+      // Enrich überlebt die 20-min-RAM-TTL und einen Restart (gleicher Analyze-Key).
+      diskCacheSet(cacheKeyUsed, updated);
       invalidateThesisStrengthCache(ticker);
 
       return res.json({
@@ -2506,9 +2760,10 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
 
   // ── POST /api/analyze/:ticker/tam-na-fill ────────────────────
   // Session-only KI estimates for Segment-TAM n/a cells (Spec v2).
-  // Success only when Rest-n/a in Wachstum·TAM·CAGR·Anteil am TAM·vs. TAM is 0;
-  // otherwise 422 INCOMPLETE_FILL and no overlay. Fact coverage, quality,
-  // tamTotal, weighted CAGR and the DCF gate are echoed, never recomputed.
+  // Partial-apply: valid fills are returned when at least one in-scope cell closes.
+  // Other cells stay n/a. 422 INCOMPLETE_FILL only when nothing usable comes back.
+  // Revenue null/0 is out of scope. Fact coverage, quality, tamTotal, weighted CAGR
+  // and the DCF gate are echoed, never recomputed.
   // This handler does not write the fact cache.
   app.post("/api/analyze/:ticker/tam-na-fill", async (req: Request, res: Response) => {
     try {
@@ -2535,6 +2790,42 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       });
     } catch (err: any) {
       console.error(`[/api/analyze/tam-na-fill] ${err?.message?.substring(0, 300)}`);
+      return res.status(500).json({ error: err?.message ?? "Internal server error" });
+    }
+  });
+
+  // ── POST /api/analyze/:ticker/peer-na-fill ───────────────────
+  // OpenRouter names missing peer tickers only. Kennzahlen come from FMP.
+  // A ticker without FMP data is not filled with invented numbers. Success
+  // only when enough FMP-backed rows close the gap to 3; otherwise 422
+  // INCOMPLETE_FILL and no overlay. Does not write the cache or the score.
+  app.post("/api/analyze/:ticker/peer-na-fill", async (req: Request, res: Response) => {
+    try {
+      const rawTicker = req.params.ticker;
+      const ticker = (Array.isArray(rawTicker) ? rawTicker[0] : rawTicker) ?? "";
+      const b = req.body ?? {};
+      const result = await requestPeerNaFills({
+        ticker,
+        companyName: b.companyName,
+        sector: b.sector,
+        industry: b.industry,
+        description: b.description,
+        existingPeers: Array.isArray(b.existingPeers) ? b.existingPeers : [],
+        relativeApplies: typeof b.relativeApplies === "boolean" ? b.relativeApplies : null,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error, code: result.code });
+      }
+      return res.json({
+        fills: result.fills,
+        needed: result.needed,
+        factPeerCount: result.factPeerCount,
+        relativeApplies: result.relativeApplies,
+        note: result.note,
+        modelUsed: result.modelUsed,
+      });
+    } catch (err: any) {
+      console.error(`[/api/analyze/peer-na-fill] ${err?.message?.substring(0, 300)}`);
       return res.status(500).json({ error: err?.message ?? "Internal server error" });
     }
   });

@@ -16,6 +16,10 @@
 // so budget accounting is authoritative, not sprinkled call-site by call-site.
 
 import { trackFmpCall, isFmpBudgetLow } from "./analyze-helpers";
+import { FX_RATE_UNAVAILABLE_REASON } from "../shared/data-source";
+import { fetchYahooFxToUsd } from "./yahoo-fetcher";
+
+export { FX_RATE_UNAVAILABLE_REASON };
 
 const FMP_BASE = "https://financialmodelingprep.com/stable";
 
@@ -28,7 +32,7 @@ export const FMP_CONFIG = {
 };
 
 function getApiKey(): string {
-  return process.env.FMP_API_KEY || "";
+  return process.env.FMP_API_KEY || process.env.FMP_API_key || "";
 }
 
 // Simple in-process serialiser: guarantees FMP_MIN_INTERVAL_MS between outbound
@@ -84,6 +88,61 @@ async function fmpFetch(path: string, params: Record<string, string> = {}): Prom
     }
   }
   throw lastErr ?? new Error(`FMP fetch failed: ${path}`);
+}
+
+function redactFmpText(text: string, key: string): string {
+  const stripped = key ? text.split(key).join("") : text;
+  return stripped.replace(/apikey=[^&\s]+/gi, "apikey=").replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
+/**
+ * Dieselbe Stable-Basis wie fmpFetch, aber mit HTTP-Status und Vendor-Text.
+ * Der Key steht weder im Detail noch in einem Log. Für die Growth-Karte, damit ein 402
+ * vom Symbol oder vom Endpunkt unterscheidbar bleibt, ohne den Score-Pfad zu ändern.
+ */
+export async function fmpObserved(
+  path: string,
+  params: Record<string, string> = {},
+): Promise<{ status: number; json: unknown | null; detail: string }> {
+  const key = getApiKey();
+  if (!key) return { status: 0, json: null, detail: "FMP_API_KEY not set" };
+  const url = new URL(`${FMP_BASE}${path}`);
+  url.searchParams.set("apikey", key);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  let lastStatus = 0;
+  let lastDetail = "";
+  for (let attempt = 0; attempt <= FMP_CONFIG.maxRetries; attempt++) {
+    await spaceOutgoingCall();
+    trackFmpCall(1);
+    try {
+      const resp = await fetch(url.toString(), {
+        signal: AbortSignal.timeout(15000),
+        headers: { "User-Agent": "StockAnalystPro/1.0" },
+      });
+      const text = await resp.text();
+      const detail = redactFmpText(text, key);
+      if ((resp.status === 429 || resp.status === 503) && attempt < FMP_CONFIG.maxRetries) {
+        lastStatus = resp.status;
+        lastDetail = detail;
+        await new Promise((r) => setTimeout(r, 500 * Math.pow(2, attempt)));
+        continue;
+      }
+      if (!resp.ok) return { status: resp.status, json: null, detail };
+      try {
+        return { status: resp.status, json: JSON.parse(text) as unknown, detail: "" };
+      } catch {
+        return { status: resp.status, json: null, detail: "JSON nicht lesbar" };
+      }
+    } catch (err: any) {
+      const detail = redactFmpText(String(err?.message ?? err), key);
+      if (attempt < FMP_CONFIG.maxRetries && (err?.name === "AbortError" || err?.name === "TimeoutError")) {
+        await new Promise((r) => setTimeout(r, 500 * Math.pow(2, attempt)));
+        continue;
+      }
+      return { status: lastStatus, json: null, detail: detail || lastDetail || "FMP fetch failed" };
+    }
+  }
+  return { status: lastStatus, json: null, detail: lastDetail || "FMP fetch failed" };
 }
 
 // Cheap guard for /api/analyze — returns true when a full analysis run would
@@ -163,6 +222,13 @@ export async function fmpHistoricalPrices(symbol: string, from?: string, to?: st
   return data?.historical || [];
 }
 
+/** GET /stable/dividends?symbol=AAPL — dividend history (newest-first). Throws on HTTP errors so the caller can fall back. */
+export async function fmpDividends(symbol: string): Promise<any[]> {
+  const data = await fmpFetch(`/dividends`, { symbol });
+  if (Array.isArray(data)) return data;
+  return data?.historical || [];
+}
+
 export async function fmpAnalystEstimates(symbol: string, limit = 5) {
   // GET /stable/analyst-estimates?symbol=AAPL&period=annual&limit=5
   return fmpFetch(`/analyst-estimates`, { symbol, limit: String(limit), period: "annual" });
@@ -204,6 +270,21 @@ export interface FmpSegmentRow {
    *  dieser Wert komplett, obwohl prevRevenue pro Segment schon vorlag.
    *  undefined, wenn keine Vorperiode gefunden wurde (kein Fake-0). */
   prevPercentage?: number;
+  /** Berichtswährung der neuesten Segmentzeile, nur wenn das Feld dort steht. */
+  reportedCurrency?: string;
+}
+
+/** Vorjahresumsatz auch bei anderer Großschreibung, sonst bleibt das Fakt-YoY leer. */
+export function priorSegmentRevenue(name: string, prevMap: Record<string, number>): number | undefined {
+  const direct = prevMap[name];
+  if (typeof direct === "number" && Number.isFinite(direct)) return direct;
+  const wanted = name.toLowerCase().replace(/\s+/g, " ").trim();
+  const keys = Object.keys(prevMap);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key.toLowerCase().replace(/\s+/g, " ").trim() === wanted) return prevMap[key];
+  }
+  return undefined;
 }
 
 /**
@@ -273,13 +354,16 @@ function normaliseSegmentRows(rows: any[]): FmpSegmentRow[] {
     .sort((a, b) => curMap[b] - curMap[a])
     .map(name => {
       const revenue = curMap[name];
-      const prevRevenue = prevMap[name];
+      const prevRevenue = priorSegmentRevenue(name, prevMap);
       const hasPrev = typeof prevRevenue === "number" && isFinite(prevRevenue) && prevRevenue > 0;
       const growth = hasPrev
         ? Math.round(((revenue / prevRevenue) - 1) * 1000) / 10
         : null;
       const prevPercentage = hasPrev && prevTotal > 0
         ? Math.round((prevRevenue / prevTotal) * 1000) / 10
+        : undefined;
+      const reportedCurrency = typeof latest?.reportedCurrency === "string" && /^[A-Za-z]{3}$/.test(latest.reportedCurrency.trim())
+        ? latest.reportedCurrency.trim().toUpperCase()
         : undefined;
       return {
         name,
@@ -289,6 +373,7 @@ function normaliseSegmentRows(rows: any[]): FmpSegmentRow[] {
         growth,
         ...(hasPrev ? { prevRevenue, prevDate: prevKey } : {}),
         ...(prevPercentage !== undefined ? { prevPercentage } : {}),
+        ...(reportedCurrency ? { reportedCurrency } : {}),
       };
     });
 }
@@ -362,6 +447,169 @@ export function dedupeSegmentsByName<T extends { name: string; revenue: number }
   );
 }
 
+// Offen_WORK_SECTION4_DATA_BUGS.md §5. Cross-list rule, ticker-agnostic.
+// 1) same normalized name and revenue within 1%
+// 2) NON_GEO_PATTERN (a business line sitting in the geographic bucket)
+export const NON_GEO_PATTERN =
+  /web services|aws|cloud|advertising|subscription|asset management|private equity|infrastructure|real estate|wealth solutions|fee.?related|corporate( activities)?|\benergy\b/i;
+
+export const GEO_SEGMENT_DEDUP_NOTE =
+  "Einige reportable Segments (z. B. globale Geschäftsbereiche) sind unter Business Segments geführt, nicht unter Regionen.";
+
+export function normSegmentDisplayName(name: string): string {
+  return name.toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+export function geographicDedupNote(removedCount: number): string | null {
+  return removedCount > 0 ? GEO_SEGMENT_DEDUP_NOTE : null;
+}
+
+/**
+ * Drops geographic rows that repeat a business segment.
+ * Rule 1: normalized name matches and revenue is within 1%.
+ * Rule 2: the geographic name matches NON_GEO_PATTERN.
+ * Does not mutate the inputs and does not rewrite the business list.
+ */
+export function filterGeographicDuplicates<T extends { name: string; revenue: number }>(
+  businessSegments: readonly T[] | null | undefined,
+  geographicSegments: readonly T[] | null | undefined,
+): { geographic: T[]; removedCount: number } {
+  const business = Array.isArray(businessSegments) ? businessSegments : [];
+  const geographic = Array.isArray(geographicSegments) ? geographicSegments : [];
+  const kept: T[] = [];
+  let removedCount = 0;
+
+  for (const g of geographic) {
+    if (!g || typeof g.name !== "string" || !g.name.trim()) continue;
+
+    const gNorm = normSegmentDisplayName(g.name);
+    const sameNameAndRevenue = business.some((b) => {
+      if (!b || typeof b.name !== "string") return false;
+      if (normSegmentDisplayName(b.name) !== gNorm) return false;
+      const revenue = Number(b.revenue);
+      const base = Math.max(Number.isFinite(revenue) ? revenue : 0, 1);
+      const geoRevenue = Number(g.revenue);
+      const diff = Math.abs((Number.isFinite(revenue) ? revenue : 0) - (Number.isFinite(geoRevenue) ? geoRevenue : 0));
+      return diff / base < 0.01;
+    });
+
+    if (sameNameAndRevenue || NON_GEO_PATTERN.test(g.name)) {
+      removedCount++;
+      continue;
+    }
+    kept.push(g);
+  }
+
+  return { geographic: kept, removedCount };
+}
+
+/**
+ * Alias pass after filterGeographicDuplicates. Drops a geographic row only
+ * when a business row shares normalizeSegmentAliasKey AND revenue is within
+ * 1%. A same-name row outside that band stays, matching the name+revenue rule.
+ */
+export function dropAliasRevenueDuplicates<T extends { name: string; revenue: number }>(
+  businessSegments: readonly T[] | null | undefined,
+  geographicSegments: readonly T[] | null | undefined,
+): { geographic: T[]; removedCount: number } {
+  const business = Array.isArray(businessSegments) ? businessSegments : [];
+  const geographic = Array.isArray(geographicSegments) ? geographicSegments : [];
+  const kept: T[] = [];
+  let removedCount = 0;
+  for (const g of geographic) {
+    if (!g || typeof g.name !== "string") {
+      kept.push(g);
+      continue;
+    }
+    const key = normalizeSegmentAliasKey(g.name);
+    if (!key) {
+      kept.push(g);
+      continue;
+    }
+    const geoRevenue = Number(g.revenue);
+    const match = business.some((b) => {
+      if (!b || typeof b.name !== "string") return false;
+      if (normalizeSegmentAliasKey(b.name) !== key) return false;
+      const revenue = Number(b.revenue);
+      const base = Math.max(Number.isFinite(revenue) ? revenue : 0, 1);
+      const diff = Math.abs((Number.isFinite(revenue) ? revenue : 0) - (Number.isFinite(geoRevenue) ? geoRevenue : 0));
+      return diff / base < 0.01;
+    });
+    if (match) {
+      removedCount++;
+      continue;
+    }
+    kept.push(g);
+  }
+  return { geographic: kept, removedCount };
+}
+
+export const ONLY_GEOGRAPHIC_SEGMENT_MESSAGE =
+  "Unternehmen berichtet nur geografisch — kein separates Geschäftssegment-Reporting im letzten 10-K/20-F gefunden.";
+
+/**
+ * §10 "nur geo" copy. Allowed only when the business list is empty and every
+ * geographic name is a region. A NON_GEO_PATTERN name is business data.
+ */
+export function geographicOnlyMessage(
+  businessCount: number,
+  geographic: readonly { name?: string | null }[] | null | undefined,
+): string | null {
+  if (businessCount > 0) return null;
+  const rows = Array.isArray(geographic) ? geographic : [];
+  if (rows.length === 0) return null;
+  const hasBusinessLine = rows.some((row) =>
+    typeof row?.name === "string" && NON_GEO_PATTERN.test(row.name),
+  );
+  if (hasBusinessLine) return null;
+  return ONLY_GEOGRAPHIC_SEGMENT_MESSAGE;
+}
+
+/**
+ * Copies a geographic row into the business list when its name matches
+ * NON_GEO_PATTERN and that name is not already there. Existing business rows
+ * stay. A later geographic filter then drops the copy so the line is not
+ * shown twice and is not deleted from both lists.
+ */
+export function promoteNonGeoRowsToBusiness<T extends { name: string; revenue: number; percentage?: number }>(
+  business: readonly T[] | null | undefined,
+  geographic: readonly T[] | null | undefined,
+): T[] {
+  const existing = Array.isArray(business) ? [...business] : [];
+  const seen = new Set(
+    existing
+      .filter((row) => row && typeof row.name === "string")
+      .map((row) => normSegmentDisplayName(row.name)),
+  );
+  const geo = Array.isArray(geographic) ? geographic : [];
+  const promoted: T[] = [];
+  for (const row of geo) {
+    if (!row || typeof row.name !== "string" || !row.name.trim()) continue;
+    if (!NON_GEO_PATTERN.test(row.name)) continue;
+    const revenue = Number(row.revenue);
+    if (!Number.isFinite(revenue) || !(revenue > 0)) continue;
+    const key = normSegmentDisplayName(row.name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stated = Number(row.percentage);
+    const percentage = Number.isFinite(stated) && stated > 0 ? stated : 0;
+    promoted.push({ ...row, percentage });
+  }
+  if (promoted.length === 0) return existing;
+  const needShare = promoted.some((row) => !(Number(row.percentage) > 0));
+  if (!needShare) return [...existing, ...promoted];
+  const total = promoted.reduce((sum, row) => sum + Number(row.revenue), 0);
+  const withShare = promoted.map((row) => {
+    if (Number(row.percentage) > 0) return row;
+    const revenue = Number(row.revenue);
+    return {
+      ...row,
+      percentage: total > 0 ? Math.round((revenue / total) * 1000) / 10 : 0,
+    };
+  });
+  return [...existing, ...withShare];
+}
+
 /**
  * Fetches revenue-product-segmentation from FMP /stable and normalises the
  * response into a consistent { name, revenue, percentage }[] array.
@@ -419,6 +667,29 @@ export async function fmpGeoSegments(symbol: string): Promise<FmpSegmentRow[]> {
   }
 }
 
+/**
+ * Rohzeilen der Segment-Endpunkte, jährlich oder quartalsweise.
+ * Die Jahres-Normalisierung in fmpSegments()/fmpGeoSegments() bleibt unverändert.
+ * period=quarter ist derselbe FMP-Stable-Parameter wie bei den Statements.
+ */
+export async function fmpSegmentationRows(
+  kind: "product" | "geographic",
+  symbol: string,
+  period: "annual" | "quarter",
+): Promise<unknown[]> {
+  const path = kind === "product" ? "/revenue-product-segmentation" : "/revenue-geographic-segmentation";
+  const params: Record<string, string> = { symbol };
+  if (period === "quarter") params.period = "quarter";
+  try {
+    const raw = await fmpFetch(path, params);
+    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw?.data)) return raw.data;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
 export async function fmpPeers(symbol: string): Promise<any[]> {
   try {
     // GET /stable/stock-peers?symbol=AAPL
@@ -436,14 +707,61 @@ export async function fmpPeers(symbol: string): Promise<any[]> {
   } catch { return []; }
 }
 
+/**
+ * Dieselbe /stable/stock-peers-Antwort wie fmpPeers, mit companyName.
+ * Für die Fremdmarken-Prüfung der KI-Untersegmente. fmpPeers bleibt unverändert.
+ */
+export async function fmpPeerCompanies(symbol: string): Promise<Array<{ symbol: string; companyName: string }>> {
+  try {
+    const data = await fmpFetch(`/stock-peers`, { symbol });
+    if (!Array.isArray(data)) return [];
+    return data
+      .map((row: any) => ({
+        symbol: typeof row?.symbol === "string" ? row.symbol.trim() : "",
+        companyName: typeof row?.companyName === "string" ? row.companyName.trim() : "",
+      }))
+      .filter((row: { symbol: string; companyName: string }) => row.symbol.length > 0);
+  } catch { return []; }
+}
+
 export async function fmpRatios(symbol: string, limit = 10) {
   // GET /stable/ratios?symbol=AAPL&limit=10
   return fmpFetch(`/ratios`, { symbol, limit: String(limit) });
 }
 
+export async function fmpRatiosQuarterly(symbol: string, limit = 40) {
+  // GET /stable/ratios?symbol=X&period=quarter&limit=40
+  // netIncomePerShare on this period is one quarter, not TTM.
+  return fmpFetch(`/ratios`, { symbol, period: "quarter", limit: String(limit) });
+}
+
+export async function fmpRatiosTtm(symbol: string) {
+  // GET /stable/ratios-ttm?symbol=AAPL — priceToEarningsRatioTTM
+  return fmpFetch(`/ratios-ttm`, { symbol });
+}
+
 export async function fmpKeyMetrics(symbol: string, limit = 5) {
   // GET /stable/key-metrics?symbol=AAPL&limit=5
   return fmpFetch(`/key-metrics`, { symbol, limit: String(limit) });
+}
+
+export async function fmpKeyMetricsQuarterly(symbol: string, limit: number) {
+  // GET /stable/key-metrics?symbol=X&period=quarter&limit=
+  // returnOnInvestedCapital bleibt die Dezimalquote, wie in der Jahresreihe.
+  return fmpFetch(`/key-metrics`, { symbol, period: "quarter", limit: String(limit) });
+}
+
+export async function fmpEnterpriseValues(symbol: string, limit = 5) {
+  // GET /stable/enterprise-values?symbol=AAPL&limit=5 — gleiche FMP-Quelle, kein neuer Anbieter.
+  return fmpFetch(`/enterprise-values`, { symbol, limit: String(limit) });
+}
+
+export async function fmpEtfHoldings(symbol: string) {
+  // GET /stable/etf/holdings?symbol=XLK — gleiche FMP-Quelle, kein neuer Anbieter.
+  const data = await fmpFetch(`/etf/holdings`, { symbol });
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.holdings)) return data.holdings;
+  return [];
 }
 
 export async function fmpBatchQuote(symbols: string[]) {
@@ -461,7 +779,7 @@ export async function fmpBatchQuote(symbols: string[]) {
 }
 
 export function isFmpAvailable(): boolean {
-  return !!process.env.FMP_API_KEY;
+  return getApiKey().length > 0;
 }
 
 // Unlike fmpBatchQuote/fmpQuote this rejects, so callers can see 429 vs. unreachable.
@@ -495,6 +813,7 @@ export async function fmpSearchTicker(query: string, limit = 10): Promise<Array<
   currency?: string;
   exchangeFullName?: string;
   exchange?: string;
+  isin?: string;
 }>> {
   if (!query || query.length < 1) return [];
   try {
@@ -517,9 +836,42 @@ export async function fmpSearchTicker(query: string, limit = 10): Promise<Array<
         currency: row.currency,
         exchangeFullName: row.exchangeFullName || row.stockExchange || "",
         exchange: row.exchangeShortName || row.exchange,
+        isin: typeof row.isin === "string" ? row.isin : undefined,
       }))
       .slice(0, limit);
   } catch { return []; }
+}
+
+/**
+ * P2-N29-2: nur /stable/search-name, mit HTTP-Status.
+ * fmpSearchTicker schluckt 429 und fragt zusätzlich search-symbol. Hier bleibt 429 sichtbar,
+ * damit der Aufrufer den Treffer nicht als „keine Firma“ behandelt.
+ */
+export async function fmpSearchCompanyName(query: string): Promise<{
+  status: number;
+  ok: boolean;
+  companies: Array<{ symbol: string; companyName: string }>;
+}> {
+  const trimmed = query.trim();
+  if (!trimmed) return { status: 200, ok: true, companies: [] };
+  const result = await fmpObserved("/search-name", { query: trimmed });
+  if (result.status < 200 || result.status >= 300 || !Array.isArray(result.json)) {
+    return { status: result.status, ok: false, companies: [] };
+  }
+  const seen = new Set<string>();
+  const companies: Array<{ symbol: string; companyName: string }> = [];
+  for (const row of result.json) {
+    if (!row || typeof row !== "object") continue;
+    const rec = row as { symbol?: unknown; name?: unknown; companyName?: unknown };
+    const symbol = typeof rec.symbol === "string" ? rec.symbol.trim() : "";
+    const companyName = typeof rec.name === "string" && rec.name.trim()
+      ? rec.name.trim()
+      : typeof rec.companyName === "string" ? rec.companyName.trim() : "";
+    if (!symbol || seen.has(symbol)) continue;
+    seen.add(symbol);
+    companies.push({ symbol, companyName: companyName || symbol });
+  }
+  return { status: result.status, ok: true, companies };
 }
 
 // Reference dataset for SEC 13F issuer-name resolution. Cache it to avoid
@@ -555,29 +907,134 @@ export async function fmpStockList(): Promise<Array<{ symbol: string; companyNam
 const fxRateCache = new Map<string, { rate: number; fetchedAt: number }>();
 const FX_CACHE_TTL_MS = 60 * 60 * 1000; // 1h — FX doesn't need to be real-time for this use case
 
-export async function getFxRateToUsd(currency: string): Promise<number> {
+export type FxMissingMark = {
+  from: string;
+  reason: typeof FX_RATE_UNAVAILABLE_REASON;
+};
+
+type FxQuoteLoader = (pair: string) => Promise<{ price?: unknown } | null>;
+let loadFxQuote: FxQuoteLoader = (pair) => fmpQuote(pair);
+
+/** Tests: FX-Quote ersetzen. null stellt fmpQuote wieder her. */
+export function setFxQuoteLoaderForTests(loader: FxQuoteLoader | null): void {
+  loadFxQuote = loader ?? ((pair) => fmpQuote(pair));
+}
+
+export function clearFxRateCacheForTests(): void {
+  fxRateCache.clear();
+}
+
+export type FxRateSource = "fmp" | "yahoo";
+
+type YahooFxLoader = (currency: string) => Promise<number | null>;
+let loadYahooFx: YahooFxLoader = (currency) => fetchYahooFxToUsd(currency);
+
+/** Tests: Yahoo-FX ersetzen. null stellt fetchYahooFxToUsd wieder her. */
+export function setYahooFxLoaderForTests(loader: YahooFxLoader | null): void {
+  loadYahooFx = loader ?? ((currency) => fetchYahooFxToUsd(currency));
+}
+
+/** FMP-Kurs, sonst der bestehende Yahoo-FX-Client, sonst null. USD braucht keinen Abruf. */
+export async function resolveFxRateToUsd(currency: string): Promise<{ rate: number | null; fxSource: FxRateSource | null }> {
+  const cur = (currency || "USD").toUpperCase();
+  if (cur === "USD") return { rate: 1, fxSource: null };
+  const fmp = await getFxRateToUsd(cur).catch(() => null);
+  if (typeof fmp === "number" && Number.isFinite(fmp)) return { rate: fmp, fxSource: "fmp" };
+  try {
+    const yahoo = await loadYahooFx(cur);
+    if (typeof yahoo === "number" && Number.isFinite(yahoo)) return { rate: yahoo, fxSource: "yahoo" };
+  } catch { /* beide Quellen leer */ }
+  return { rate: null, fxSource: null };
+}
+
+export async function getFxRateToUsd(currency: string): Promise<number | null> {
   const cur = (currency || "USD").toUpperCase();
   if (cur === "USD") return 1;
   const cached = fxRateCache.get(cur);
   if (cached && Date.now() - cached.fetchedAt < FX_CACHE_TTL_MS) return cached.rate;
   try {
-    const q = await fmpQuote(`${cur}USD`);
+    const q = await loadFxQuote(`${cur}USD`);
     const rate = Number(q?.price);
     if (rate > 0 && rate < 1000) {
       fxRateCache.set(cur, { rate, fetchedAt: Date.now() });
       return rate;
     }
-  } catch { /* fall through to stale cache / 1 */ }
+  } catch { /* fall through to stale cache / null */ }
   // Stale cache is still better than silently treating foreign currency as USD
   if (cached) return cached.rate;
-  console.warn(`[FX] Could not fetch ${cur}USD rate — financial figures may be misdenominated`);
-  return 1;
+  console.warn(`[FX] Could not fetch ${cur}USD from FMP`);
+  return null;
+}
+
+export function readFxMissing(row: unknown): FxMissingMark | null {
+  if (!row || typeof row !== "object") return null;
+  const mark = (row as { _fxMissing?: { from?: unknown; reason?: unknown } })._fxMissing;
+  if (!mark || mark.reason !== FX_RATE_UNAVAILABLE_REASON || typeof mark.from !== "string" || !mark.from) return null;
+  return { from: mark.from, reason: FX_RATE_UNAVAILABLE_REASON };
+}
+
+/** Erste Zeile mit FX-Lücke in Abschluss oder Schätzungen. */
+export function statementFxMissingMark(
+  financials: { income?: unknown; cashflow?: unknown; balanceSheet?: unknown } | null | undefined,
+  estimates?: unknown,
+): FxMissingMark | null {
+  const buckets = [financials?.income, financials?.cashflow, financials?.balanceSheet, estimates];
+  for (const bucket of buckets) {
+    const rows = Array.isArray(bucket) ? bucket : [];
+    for (const row of rows) {
+      const mark = readFxMissing(row);
+      if (mark) return mark;
+    }
+  }
+  return null;
+}
+
+/** Quelle des Kurses, mit dem Statements umgerechnet wurden. null = USD oder kein Kurs. */
+export function readStatementFxSource(
+  financials: { income?: unknown; cashflow?: unknown; balanceSheet?: unknown } | null | undefined,
+  estimates?: unknown,
+): FxRateSource | null {
+  const buckets = [financials?.income, financials?.cashflow, financials?.balanceSheet, estimates];
+  for (const bucket of buckets) {
+    const rows = Array.isArray(bucket) ? bucket : [];
+    for (const row of rows) {
+      const source = (row as { _fxConverted?: { fxSource?: unknown } } | null)?._fxConverted?.fxSource;
+      if (source === "fmp" || source === "yahoo") return source;
+    }
+  }
+  return null;
+}
+
+/** Betrag vor dem Nullsetzen, nur auf Zeilen mit FX-Lücke. Für Verhältnisse, nicht als USD. */
+export function reportedAmount(row: unknown, field: string): number | null {
+  if (!row || typeof row !== "object") return null;
+  const reported = (row as { _fxMissing?: { reported?: Record<string, unknown> } })._fxMissing?.reported;
+  const value = reported?.[field];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function reportedGrowthPct(latest: unknown, previous: unknown, field: string): number | null {
+  const end = reportedAmount(latest, field);
+  const start = reportedAmount(previous, field);
+  if (end == null || start == null || !(start > 0)) return null;
+  return ((end - start) / start) * 100;
+}
+
+export function reportedSharePct(row: unknown, partField: string, wholeField: string): number | null {
+  return reportedCrossSharePct(row, partField, row, wholeField);
+}
+
+export function reportedCrossSharePct(partRow: unknown, partField: string, wholeRow: unknown, wholeField: string): number | null {
+  const part = reportedAmount(partRow, partField);
+  const whole = reportedAmount(wholeRow, wholeField);
+  if (part == null || whole == null || !(whole > 0)) return null;
+  return (part / whole) * 100;
 }
 
 // Converts the numeric financial-statement fields of a FMP income/cashflow/balance-sheet
 // row from its reportedCurrency into USD. EPS-like per-share fields and aggregate
 // currency fields are converted; ratios, percentages, share counts and dates are left as-is.
-const FX_CONVERTIBLE_FIELDS = new Set([
+export const FX_CONVERTIBLE_FIELDS = new Set([
   "revenue", "costOfRevenue", "grossProfit", "operatingIncome", "netIncome", "ebit", "ebitda",
   "eps", "epsDiluted", "operatingExpenses", "researchAndDevelopmentExpenses",
   // /stable/analyst-estimates response fields for foreign-currency filers
@@ -601,17 +1058,44 @@ const FX_CONVERTIBLE_FIELDS = new Set([
   "investedCapital", "freeCashFlowToFirm", "freeCashFlowToEquity", "grahamNumber", "grahamNetNet",
 ]);
 
+function alreadyFxConverted(row: { _fxConverted?: { rate?: unknown } } | null | undefined): boolean {
+  const rate = row?._fxConverted?.rate;
+  return typeof rate === "number" && Number.isFinite(rate);
+}
+
+/** Nur ein endlicher Kurs multipliziert. null * Betrag wäre 0 und darf nicht entstehen. */
+function multiplyConverted<T extends Record<string, any>>(row: T, currency: string, rate: number, fxSource: FxRateSource): T {
+  const converted: any = { ...row };
+  if (typeof rate !== "number" || !Number.isFinite(rate)) return blankFxAmounts(row, currency);
+  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
+    const value = converted[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    converted[field] = value * rate;
+  }
+  converted._fxConverted = { from: currency, rate, fxSource };
+  return converted;
+}
+
+function blankFxAmounts<T extends Record<string, any>>(row: T, currency: string): T {
+  const reported: Record<string, number> = {};
+  const next: Record<string, any> = { ...row };
+  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
+    if (typeof next[field] === "number") {
+      reported[field] = next[field];
+      next[field] = null;
+    }
+  }
+  next._fxMissing = { from: currency, reason: FX_RATE_UNAVAILABLE_REASON, reported };
+  return next as T;
+}
+
 export async function convertFmpRowToUsd<T extends Record<string, any>>(row: T): Promise<T> {
   const currency = row?.reportedCurrency;
   if (!currency || currency === "USD") return row;
-  const rate = await getFxRateToUsd(currency);
-  if (rate === 1) return row; // fetch failed — leave as-is rather than guess
-  const converted: any = { ...row };
-  for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
-    if (typeof converted[field] === "number") converted[field] = converted[field] * rate;
-  }
-  converted._fxConverted = { from: currency, rate };
-  return converted;
+  if (alreadyFxConverted(row)) return row;
+  const { rate, fxSource } = await resolveFxRateToUsd(currency);
+  if (fxSource == null || typeof rate !== "number" || !Number.isFinite(rate)) return blankFxAmounts(row, currency);
+  return multiplyConverted(row, currency, rate, fxSource);
 }
 
 // Convenience: convert every row in an array (income-statement/cash-flow/balance-sheet
@@ -620,16 +1104,12 @@ export async function convertFmpRowsToUsd<T extends Record<string, any>>(rows: T
   if (!Array.isArray(rows) || rows.length === 0) return rows;
   const currency = rows[0]?.reportedCurrency;
   if (!currency || currency === "USD") return rows;
-  const rate = await getFxRateToUsd(currency);
-  if (rate === 1) return rows;
-  return rows.map((row) => {
-    const converted: any = { ...row };
-    for (const field of Array.from(FX_CONVERTIBLE_FIELDS)) {
-      if (typeof converted[field] === "number") converted[field] = converted[field] * rate;
-    }
-    converted._fxConverted = { from: currency, rate };
-    return converted;
-  });
+  if (rows.every((row) => alreadyFxConverted(row))) return rows;
+  const { rate, fxSource } = await resolveFxRateToUsd(currency);
+  if (fxSource == null || typeof rate !== "number" || !Number.isFinite(rate)) {
+    return rows.map((row) => alreadyFxConverted(row) ? row : blankFxAmounts(row, currency));
+  }
+  return rows.map((row) => alreadyFxConverted(row) ? row : multiplyConverted(row, currency, rate, fxSource));
 }
 
 // === EPS Growth Calculations (formula-based, no external source needed) ===
@@ -712,6 +1192,16 @@ export async function calcEpsGrowth(symbol: string): Promise<EpsGrowthResult> {
  */
 export async function fmpIncomeStatementQuarterly(symbol: string, limit = 16) {
   return fmpFetch(`/income-statement`, { symbol, period: "quarter", limit: String(limit) });
+}
+
+/** GET /stable/earnings-surprises. Wirft, damit der Aufrufer auf Income Statement und Analyst Estimates ausweichen kann. */
+export async function fmpEarningsSurprises(symbol: string): Promise<unknown> {
+  return fmpFetch(`/earnings-surprises`, { symbol: symbol.toUpperCase() });
+}
+
+/** GET /stable/analyst-estimates?period=quarter. Wirft. Die Jahresfunktion bleibt unverändert. */
+export async function fmpAnalystEstimatesQuarterly(symbol: string, limit = 40) {
+  return fmpFetch(`/analyst-estimates`, { symbol, period: "quarter", limit: String(limit) });
 }
 
 /**
@@ -865,4 +1355,17 @@ export async function fmpHistoricalMarketCap(symbol: string, from?: string, to?:
     const data = await fmpFetch(`/historical-market-capitalization`, params);
     return Array.isArray(data) ? data : [];
   } catch { return []; }
+}
+
+/** GET /stable/earning-call-transcript-dates?symbol= — fiscalYear, quarter, date. Wirft bei fehlendem Key. */
+export async function fmpEarningCallTranscriptDates(symbol: string): Promise<any[]> {
+  const data = await fmpFetch(`/earning-call-transcript-dates`, { symbol });
+  return Array.isArray(data) ? data : [];
+}
+
+/** GET /stable/earning-call-transcript?symbol=&year=&quarter= — content des letzten Calls. Wirft bei fehlendem Key. */
+export async function fmpEarningCallTranscript(symbol: string, year: number, quarter: number): Promise<any | null> {
+  const data = await fmpFetch(`/earning-call-transcript`, { symbol, year: String(year), quarter: String(quarter) });
+  if (Array.isArray(data)) return data[0] ?? null;
+  return data && typeof data === "object" ? data : null;
 }

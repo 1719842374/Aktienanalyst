@@ -10,6 +10,7 @@ export const POLICY_STATUSES = [
   "proposed", "advanced", "enacted", "implementing", "rejected", "expired", "uncertain",
 ] as const;
 export const CHANNEL_DIRECTIONS = ["up", "down", "unclear"] as const;
+const EVIDENCED_DIRECTIONS = ["up", "down"] as const;
 export const DURATION_DIRECTIONS = ["easing", "tightening", "neutral"] as const;
 export const MAGNITUDE_KINDS = ["cap_bn", "share", "score", "yield_bp"] as const;
 
@@ -51,6 +52,8 @@ export interface PolicyInstrument {
     longYield?: "up" | "down" | "unclear";
     m2?: "up" | "down" | "unclear";
     cryptoLiquidity?: "up" | "down" | "unclear";
+    /** Preisdruck nur aus dem Text. unclear wird nicht gespeichert. */
+    inflation?: "up" | "down" | "unclear";
     policyRate?: "up" | "down" | "unclear";
     realYield?: "up" | "down" | "unclear";
     duration?: "easing" | "tightening" | "neutral";
@@ -70,6 +73,11 @@ function asRecord(v: unknown): Record<string, unknown> | null {
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
   return typeof value === "string" && (allowed as readonly string[]).includes(value) ? value as T : null;
+}
+
+/** unclear ist keine Richtung und wird nicht gespeichert. up und down bleiben die Wirkung aus dem Dokument. */
+function evidencedDirection(value: unknown): "up" | "down" | null {
+  return oneOf(value, EVIDENCED_DIRECTIONS);
 }
 
 function finite(value: unknown): number | null {
@@ -119,17 +127,19 @@ export function parsePolicyInstruments(raw: unknown): { instruments: PolicyInstr
     }
     const channelsRaw = asRecord(row.channels) ?? {};
     const channels: PolicyInstrument["channels"] = {};
-    const tBill = oneOf(channelsRaw.tBillDemand, CHANNEL_DIRECTIONS);
-    const longYield = oneOf(channelsRaw.longYield, CHANNEL_DIRECTIONS);
-    const m2 = oneOf(channelsRaw.m2, CHANNEL_DIRECTIONS);
-    const cryptoLiquidity = oneOf(channelsRaw.cryptoLiquidity, CHANNEL_DIRECTIONS);
-    const policyRate = oneOf(channelsRaw.policyRate, CHANNEL_DIRECTIONS);
-    const realYield = oneOf(channelsRaw.realYield, CHANNEL_DIRECTIONS);
+    const tBill = evidencedDirection(channelsRaw.tBillDemand);
+    const longYield = evidencedDirection(channelsRaw.longYield);
+    const m2 = evidencedDirection(channelsRaw.m2);
+    const cryptoLiquidity = evidencedDirection(channelsRaw.cryptoLiquidity);
+    const inflation = evidencedDirection(channelsRaw.inflation);
+    const policyRate = evidencedDirection(channelsRaw.policyRate);
+    const realYield = evidencedDirection(channelsRaw.realYield);
     const duration = oneOf(channelsRaw.duration, DURATION_DIRECTIONS);
     if (tBill) channels.tBillDemand = tBill;
     if (longYield) channels.longYield = longYield;
     if (m2) channels.m2 = m2;
     if (cryptoLiquidity) channels.cryptoLiquidity = cryptoLiquidity;
+    if (inflation) channels.inflation = inflation;
     if (policyRate) channels.policyRate = policyRate;
     if (realYield) channels.realYield = realYield;
     if (duration) channels.duration = duration;
@@ -203,17 +213,19 @@ export function parseRegulationNotes(raw: unknown): { regulations: RegulationNot
     const confidence: RegulationNote["confidence"] = evidence.length > 0 ? "cited" : "estimated";
     const channelsRaw = asRecord(row.channels) ?? {};
     const channels: PolicyInstrument["channels"] = {};
-    const tBill = oneOf(channelsRaw.tBillDemand, CHANNEL_DIRECTIONS);
-    const longYield = oneOf(channelsRaw.longYield, CHANNEL_DIRECTIONS);
-    const m2 = oneOf(channelsRaw.m2, CHANNEL_DIRECTIONS);
-    const cryptoLiquidity = oneOf(channelsRaw.cryptoLiquidity, CHANNEL_DIRECTIONS);
-    const policyRate = oneOf(channelsRaw.policyRate, CHANNEL_DIRECTIONS);
-    const realYield = oneOf(channelsRaw.realYield, CHANNEL_DIRECTIONS);
+    const tBill = evidencedDirection(channelsRaw.tBillDemand);
+    const longYield = evidencedDirection(channelsRaw.longYield);
+    const m2 = evidencedDirection(channelsRaw.m2);
+    const cryptoLiquidity = evidencedDirection(channelsRaw.cryptoLiquidity);
+    const inflation = evidencedDirection(channelsRaw.inflation);
+    const policyRate = evidencedDirection(channelsRaw.policyRate);
+    const realYield = evidencedDirection(channelsRaw.realYield);
     const duration = oneOf(channelsRaw.duration, DURATION_DIRECTIONS);
     if (tBill) channels.tBillDemand = tBill;
     if (longYield) channels.longYield = longYield;
     if (m2) channels.m2 = m2;
     if (cryptoLiquidity) channels.cryptoLiquidity = cryptoLiquidity;
+    if (inflation) channels.inflation = inflation;
     if (policyRate) channels.policyRate = policyRate;
     if (realYield) channels.realYield = realYield;
     if (duration) channels.duration = duration;

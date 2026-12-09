@@ -4,6 +4,7 @@
 // Falls back to a no-op if SQLite cannot open (e.g. read-only FS).
 import Database from "better-sqlite3";
 import path from "path";
+import { currencyFromTickerSuffix, isMinorUnitListingTicker, minorUnitInfo } from "../shared/listing-units";
 
 const DB_PATH = path.resolve(process.cwd(), "data.db");
 const CACHE_TTL_DAYS = 7;
@@ -114,6 +115,30 @@ function lookupAnalysisRow(d: Database.Database, key: string): { data: string; u
   return null;
 }
 
+/**
+ * DCF-FX (Philip 18.10.2026): Analysen vor der USD-Umrechnung tragen Kurs/Market Cap in Listing-Währung neben
+ * USD-Statements (RY.TO „DCF 89,93 $ vs. Kurs 280,01 CAD“) bzw. im Yahoo-Pfad ein still gesetztes „USD“ (VOW3.DE).
+ * Gezielt verwerfen: Nicht-USD-Währung ohne currencyInfo, oder Yahoo-Eintrag mit Nicht-USD-Börsensuffix ohne
+ * currencyInfo, oder converted:false (FX fehlte). USD-Titel (AAPL, MSFT, NVO-ADR) bleiben im Cache.
+ */
+export function isPreDcfFxEntry(ticker: string, data: any): boolean {
+  if (!data || typeof data !== "object") return false;
+  const symbol = typeof data.ticker === "string" && data.ticker.trim() ? data.ticker : ticker;
+  const ccy = typeof data.currency === "string" ? data.currency : "";
+  // .L/.JO/.TA gehören in die Major-Einheit (GBP/ZAR/ILS). USD ist die DCF-FX-Überumrechnung
+  // (SHEL.L live 01.11.2026: currency USD, currencyInfo.reportedCurrency GBP) und wird neu gebaut.
+  // GBP ohne currencyInfo ist der Soll-Stand und bleibt im Cache (kein Schema-Bump, VOW3/SAP/MSFT unberührt).
+  if (isMinorUnitListingTicker(symbol) && ccy.toUpperCase() === "USD") return true;
+  // FX fehlte beim Rechnen (converted:false) → beim nächsten Abruf neu versuchen, wie #244 bei Minor Units.
+  if (data.currencyInfo) return data.currencyInfo.converted === false;
+  if (ccy && ccy !== "USD") {
+    if (isMinorUnitListingTicker(symbol) && !minorUnitInfo(ccy)) return false;
+    return true;
+  }
+  const sfx = currencyFromTickerSuffix(ticker);
+  return data.dataSource === "yahoo" && !!sfx && sfx !== "USD";
+}
+
 export function diskCacheGet(ticker: string): any | null {
   const d = getDb();
   if (!d) return null;
@@ -129,6 +154,18 @@ export function diskCacheGet(ticker: string): any | null {
     if (data._schemaVersion && data._schemaVersion !== CACHE_SCHEMA_VERSION) {
       d.prepare("DELETE FROM analysis_cache WHERE ticker = ?").run(ticker);
       console.log(`[DiskCache] Invalidated ${ticker}: schema ${data._schemaVersion} ≠ ${CACHE_SCHEMA_VERSION}`);
+      return null;
+    }
+    // #244: analyses cached before the pence/pound fix still carry a minor-unit currency (GBp prices, USD statements).
+    // Drop them so they are rebuilt normalised; a fresh partial (FX missing) result is retried the same way.
+    if (minorUnitInfo(data.currency)) {
+      d.prepare("DELETE FROM analysis_cache WHERE ticker = ?").run(ticker);
+      console.log(`[DiskCache] Invalidated ${ticker}: minor-unit currency ${data.currency} (pre-#244 or FX missing)`);
+      return null;
+    }
+    if (isPreDcfFxEntry(ticker, data)) {
+      d.prepare("DELETE FROM analysis_cache WHERE ticker = ?").run(ticker);
+      console.log(`[DiskCache] Invalidated ${ticker}: ${data.currency} ohne currencyInfo (vor DCF-FX)`);
       return null;
     }
     const hp = data.historicalPrices;
@@ -234,6 +271,28 @@ export function diskResearcherGet(key: string): any | null {
   }
 }
 
+/**
+ * Same table as diskResearcherGet, but the caller picks the TTL.
+ * peers2hop uses 7 days. The 1-day getter would delete that row on read.
+ */
+export function diskResearcherGetWithTtl(key: string, ttlMs: number, now = Date.now()): { data: any; storedAt: number } | null {
+  const d = getDb();
+  if (!d) return null;
+  try {
+    const row = d.prepare("SELECT data, updated_at FROM researcher_cache WHERE cache_key = ?").get(key) as any;
+    if (!row) return null;
+    const storedAt = Number(row.updated_at);
+    const age = now - storedAt;
+    if (!(ttlMs > 0) || !Number.isFinite(age) || age > ttlMs) {
+      d.prepare("DELETE FROM researcher_cache WHERE cache_key = ?").run(key);
+      return null;
+    }
+    return { data: JSON.parse(row.data), storedAt };
+  } catch {
+    return null;
+  }
+}
+
 export function diskResearcherSet(key: string, data: any): void {
   const d = getDb();
   if (!d) return;
@@ -245,6 +304,22 @@ export function diskResearcherSet(key: string, data: any): void {
       ON CONFLICT(cache_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
     `).run(key, JSON.stringify(data), now, now);
   } catch {}
+}
+
+/** Newest briefing-cache updated_at. Does not delete a row that is older than the 1-day researcher TTL. */
+export function diskBriefingUpdatedAt(): number | null {
+  const d = getDb();
+  if (!d) return null;
+  try {
+    const row = d.prepare(
+      `SELECT MAX(updated_at) AS updated_at FROM researcher_cache
+       WHERE cache_key LIKE 'daily_briefing_v2__%' OR cache_key LIKE 'briefing_v2__%'`,
+    ).get() as { updated_at: number | null } | undefined;
+    const value = row?.updated_at;
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export function diskResearcherDelete(key: string): void {

@@ -3,6 +3,7 @@
  * Keine MSFT-Konstanten. Alles aus der Analyze-Response / Cache.
  * UI-Hook: Response-Feld execSummary + Karte über Sektion 1.
  */
+import { catalystsModeLabel, isNegativeCatalyst, type CatalystSource } from "../shared/bias-fixes";
 
 export interface ExecLine {
   text: string;
@@ -24,6 +25,10 @@ export interface ExecSummaryInput {
   peg?: number | null;
   dcfConservative?: number | null;
   analystPtMedian?: number | null;
+  /** JOB D: Listing-Währung (data.currency) — Kurs, Kursziel, Risk-Ziel. Fehlt sie, bleibt es "Dollar". */
+  currency?: string | null;
+  /** JOB D: Statement-Währung (wie client statementCurrency) — DCF und Max-Entry. Fehlt sie, gilt currency. */
+  statementCurrency?: string | null;
   riskAdjTarget?: number | null;
   invertedDcf?: number | null;
   crvBase?: number | null;
@@ -40,7 +45,14 @@ export interface ExecSummaryInput {
   catalysts?: Array<{
     name: string; pos?: number; einpreisungsgrad?: number;
     gb?: number; nettoUpside?: number; generic?: boolean;
+    direction?: string; flag?: string; newsSentiment?: string; bruttoUpside?: number;
   }>;
+  catalystsSource?: CatalystSource;
+  catalystsTimestamp?: string | null;
+  valuationBaseLabel?: string | null;
+  biasSwitched?: boolean;
+  biasNarrative?: string[];
+  redFlags?: string[];
   downside?: Array<{ name: string; impactPct?: number }>;
   risks?: Array<{
     name: string; expectedDamagePct?: number; underestimated?: boolean;
@@ -71,8 +83,13 @@ export interface ExecSummary {
   crossLine: string;
   /** S2 growthThesis 1:1 when present */
   thesisLine?: string;
-  /** S15 GB-Summe + Kat.-Ziel + vs Kurs */
+  /** S15 GB-Summe + Kat.-Ziel + vs Kurs, nur positive GB nach K5 */
   upsideLine?: string;
+  /** Zwei-Pfad-Kennzeichnung Daten-Modus vs. KI-Modus */
+  modeLine?: string;
+  /** 3–5 Sätze: Moat, gehärtete Bewertung, Technik */
+  biasNarrative?: string[];
+  redFlags?: string[];
   /** S8 top ED names + total ED */
   riskLine?: string;
 }
@@ -95,6 +112,22 @@ function fmtMoney(n: number): string {
 
 function fmtPx(n: number): string {
   return n.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+}
+
+/**
+ * JOB D: Währungswort für den Fazit-Text statt fest "Dollar" (.L → Pfund, .TO → CAD, .DE → Euro).
+ * Ohne Währung bleibt "Dollar" (bisheriges Verhalten); unbekannte Codes erscheinen als Code.
+ */
+const CURRENCY_WORDS: Record<string, string> = { USD: "Dollar", EUR: "Euro", GBP: "Pfund", GBp: "Pence", GBX: "Pence", JPY: "Yen", CHF: "Franken" };
+export function currencyWord(currency?: string | null): string {
+  const c = typeof currency === "string" ? currency.trim() : "";
+  if (!c) return "Dollar";
+  return CURRENCY_WORDS[c] ?? c;
+}
+
+/** JOB D: Kursziel 0/null/NaN = kein Ziel (gleiche Regel wie client targetUpsidePct/formatTarget). */
+export function hasAnalystTarget(pt: number | null | undefined): pt is number {
+  return finite(pt) && pt > 0;
 }
 
 export function formatEarningsCall(
@@ -128,7 +161,7 @@ export function formatEarningsCall(
 
 function topCatalysts(input: ExecSummaryInput) {
   return [...(input.catalysts || [])]
-    .filter(c => finite(c.gb) && (c.pos == null || c.pos >= 40))
+    .filter(c => !isNegativeCatalyst(c) && finite(c.gb) && c.gb > 0 && (c.pos == null || c.pos >= 40))
     .sort((a, b) => (b.gb || 0) - (a.gb || 0));
 }
 
@@ -198,16 +231,19 @@ export function buildFazit(input: ExecSummaryInput): ExecSummary["fazit"] {
   const g1 = finite(input.g1Pct) ? input.g1Pct.toFixed(0) : null;
   const dcf = finite(input.dcfConservative) ? fmtPx(input.dcfConservative) : null;
   const px = fmtPx(input.price);
-  const pt = finite(input.analystPtMedian) ? fmtPx(input.analystPtMedian) : null;
+  const pt = hasAnalystTarget(input.analystPtMedian) ? fmtPx(input.analystPtMedian) : null;
   const risk = finite(input.riskAdjTarget) ? fmtPx(input.riskAdjTarget) : null;
   const entry = finite(input.maxEntryCrv3) ? fmtPx(input.maxEntryCrv3) : null;
   const call = formatEarningsCall(input.nextEarningsDate, input.lastReportedQuarter);
+  // JOB D: Kurs/Kursziel/Risk-Ziel in Listing-Währung, DCF/Max-Entry in Statement-Währung (Regel aus JOB 23).
+  const pxCcy = currencyWord(input.currency);
+  const dcfCcy = currencyWord(input.statementCurrency ?? input.currency);
 
   const lage = [
     `${name} ist ${verdict}.`,
-    dcf ? `Das konservative DCF sitzt bei ${dcf} Dollar gegenüber ${px} Dollar Kurs.` : null,
+    dcf ? `Das konservative DCF sitzt bei ${dcf} ${dcfCcy} gegenüber ${px} ${pxCcy} Kurs.` : null,
     gStar && g1 ? `Der Markt preist rund ${gStar} % Dauerwachstum, das Modell eher ${g1} %.` : null,
-    pt ? `Das Analystenziel liegt bei ${pt} Dollar.` : null,
+    pt ? `Das Analystenziel liegt bei ${pt} ${pxCcy}.` : "Ein Analystenziel liegt nicht vor.",
   ].filter(Boolean).join(" ");
 
   const topRisk = [...(input.risks || [])].sort(
@@ -216,12 +252,12 @@ export function buildFazit(input: ExecSummaryInput): ExecSummary["fazit"] {
   const bruch = [
     "Was nicht im Preis steckt, ist der Risikoabschlag.",
     topRisk ? `${topRisk.name} wird zu klein gerechnet.` : null,
-    risk ? `Mit Abschlag eher ${risk} Dollar als ${px}.` : null,
+    risk ? `Mit Abschlag eher ${risk} ${pxCcy} als ${px}.` : null,
   ].filter(Boolean).join(" ");
 
   const waitBecause =
     finite(input.maxEntryCrv3) && input.price > input.maxEntryCrv3
-      ? `Nachkaufen erst unter ${entry} Dollar.`
+      ? `Nachkaufen erst unter ${entry} ${dcfCcy}.`
       : "Position nicht überstürzen.";
   // Bugfix (06.09.2026, Nutzer-Feedback per Screenshot): call.callLine wurde
   // hier in "handlung" eingebettet UND zusaetzlich als eigenstaendiges Feld
@@ -247,7 +283,9 @@ export function buildCrvLine(input: ExecSummaryInput): string {
   }
   const baseBit = crvBase != null ? crvBase.toFixed(1) : "n/v";
   const raBit = crvRA != null ? crvRA.toFixed(1) : "n/v";
-  const entryBit = entry != null ? fmtPx(entry) : "n/v";
+  // Währungswort wie im Fazit-Satz "Nachkaufen erst unter … <Währung>" (Max-Entry = Statement-Währung, JOB D).
+  const entryCcy = currencyWord(input.statementCurrency ?? input.currency);
+  const entryBit = entry != null ? `${fmtPx(entry)} ${entryCcy}` : "n/v";
   return `3 zu 1 ist am Kurs nicht erfüllt (jetzt ${baseBit}:1, risikoadjustiert ${raBit}:1). Dafür erst unter ${entryBit}.`;
 }
 
@@ -292,17 +330,21 @@ export function buildThesisLine(input: ExecSummaryInput): string {
   return raw;
 }
 
-/** Mirror calculateCatalystUpside: Σ GB (PoS≥40) → Ziel = DCF×(1+Σ/100), vs Kurs. */
+/** Mirror calculateCatalystUpside: Σ positive GB (PoS≥40, ▼ ausgeschlossen) → Ziel = Entscheidungs-DCF×(1+Σ/100). */
 export function buildUpsideLine(input: ExecSummaryInput): string {
+  const source = input.catalystsSource === "llm" ? "llm" : "generic";
+  const mode = catalystsModeLabel(source, input.catalystsTimestamp);
+  const base = input.valuationBaseLabel
+    || (input.biasSwitched ? "Gehärteter Inverse-DCF" : "Conservative DCF");
   const ranked = [...(input.catalysts || [])]
-    .filter(c => finite(c.gb) && (c.pos == null || c.pos >= 40));
+    .filter(c => !isNegativeCatalyst(c) && finite(c.gb) && (c.pos == null || c.pos >= 40));
   if (ranked.length === 0) {
-    return "Katalysator-Upside n/v — keine Katalysatoren mit GB und PoS ≥ 40.";
+    return `${mode} · Basis: ${base} · Katalysator-Upside n/v — keine positiven Katalysatoren mit GB und PoS ≥ 40.`;
   }
   const sumGb = ranked.reduce((s, c) => s + (c.gb as number), 0);
   const fv = finite(input.dcfConservative) ? input.dcfConservative : null;
   const px = finite(input.price) && input.price > 0 ? input.price : null;
-  const bits: string[] = [`Katalysator-Upside +${sumGb.toFixed(1)}%`];
+  const bits: string[] = [`${mode} · Basis: ${base}`, `Katalysator-Upside +${sumGb.toFixed(1)}%`];
   if (fv != null) {
     const ziel = fv * (1 + sumGb / 100);
     bits.push(`Ziel ${fmtPx(ziel)}`);
@@ -337,7 +379,7 @@ export function buildExecSummary(input: ExecSummaryInput): ExecSummary {
       input.ticker,
       fmtPx(input.price),
       finite(input.scoreCapped) ? String(input.scoreCapped) : null,
-      finite(input.gStarPct) ? `g* ${input.gStarPct.toFixed(1)} %` : null,
+      finite(input.gStarPct) ? `g* ${input.gStarPct.toFixed(1)} %${finite(input.waccPct) ? ` (WACC ${input.waccPct.toFixed(1)} %)` : ""}` : null,
       call.headlineBit,
     ].filter(Boolean).join(" · "),
     callLine: call.callLine,
@@ -353,5 +395,8 @@ export function buildExecSummary(input: ExecSummaryInput): ExecSummary {
     thesisLine: buildThesisLine(input),
     upsideLine: buildUpsideLine(input),
     riskLine: buildRiskLine(input),
+    modeLine: catalystsModeLabel(input.catalystsSource === "llm" ? "llm" : "generic", input.catalystsTimestamp),
+    biasNarrative: input.biasNarrative,
+    redFlags: input.redFlags,
   };
 }

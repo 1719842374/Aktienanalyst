@@ -1,4 +1,6 @@
 // Types matching the backend response
+import type { RegionalCatalogs } from "@shared/recession-regions";
+
 export interface IndicatorResult {
   name: string;
   group: "recession" | "correction";
@@ -11,6 +13,13 @@ export interface IndicatorResult {
   zone: string;
   source: string;
   description: string;
+  available?: boolean;
+  /** Set when the crowd leg is the VIX substitute or a crypto print, not live CNN. */
+  proxy?: boolean;
+  /** Hours since the Google Trends print was stored. Other slots leave this unset. */
+  ageHours?: number;
+  /** True when the Google Trends print is over 24h. Zone weights stay unchanged. */
+  isStale?: boolean;
 }
 
 export interface SubgroupResult {
@@ -32,16 +41,108 @@ export interface FazitSection {
   text: string;
 }
 
+/** Mirrors server/recession-bridge.ts. Rendered only through fazit.sections. */
+export interface RecessionBridgeView {
+  rates: {
+    dgs10: number | null;
+    dfii10: number | null;
+    t10yie: number | null;
+    dff: number | null;
+    zReal: number | null;
+    zBe: number | null;
+    zWei: number | null;
+    identityGap: number | null;
+  };
+  oil: {
+    wti: number | null;
+    deltaWti4w: number | null;
+    zOil: number | null;
+    corr20d: number | null;
+    deltaGas8w: number | null;
+    passCPI: number | null;
+    passBE: number | null;
+    shock: boolean;
+  };
+  flags: {
+    rateTight: boolean;
+    stagflationWedge: boolean;
+    shock: boolean;
+  };
+}
+
+export interface RecessionDriverCard {
+  id: string;
+  title: string;
+  text: string;
+  reason: string;
+}
+
+export interface RecessionDrivers {
+  status: "unauffällig" | "drivers" | "empty";
+  lines: string[];
+  cards: RecessionDriverCard[];
+}
+
+export interface SahmControlRowView {
+  date: string;
+  computed: number | null;
+  fred: number;
+  absDiff: number | null;
+}
+
+/** Regional Sahm board. These rows are not part of the 17-indicator net. */
+export interface SahmRegionBoard {
+  region: "US" | "EZ" | "JP";
+  label: string;
+  source: string;
+  value: string;
+  zone: string;
+  level: number | null;
+  s: number;
+  raw: number;
+  available: boolean;
+  triggered: boolean;
+  n: number;
+  controlOk?: boolean;
+  control?: SahmControlRowView[];
+  computedLevel: number | null;
+  computedS: number;
+  computedRaw: number;
+  computedAvailable: boolean;
+  computedValue: string;
+}
+
 export interface RecessionAnalysis {
   date: string;
+  asOf?: string;
+  schemaVersion?: number;
   indicators: IndicatorResult[];
   subgroups: SubgroupResult[];
   nyFedValue: number | null;
   googleTrendsAvailable: boolean;
   topDrivers: string[];
   interpretation: string;
+  drivers?: RecessionDrivers;
   fazit?: { summary: string; riskLevel: string; sections: FazitSection[] };
   sources: { name: string; url: string }[];
+  bridge?: RecessionBridgeView;
+  sahmRegions?: SahmRegionBoard[];
+  regions?: RegionalCatalogs;
+}
+
+/** „Stand“ only when the response day is this UTC day. */
+export function showRecessionStand(asOf: string | null | undefined, todayIso: string): boolean {
+  return typeof asOf === "string" && asOf.length > 0 && asOf === todayIso;
+}
+
+/**
+ * RECPROUSM156N is already percent. Prefer the series over a stored anchor so a
+ * stale ×10 figure cannot override the live print.
+ */
+export function displayedNyFedAnchorPct(nyFedValue: number | null, nyFedAnchor?: number): number | null {
+  if (typeof nyFedValue === "number" && Number.isFinite(nyFedValue)) return nyFedValue;
+  if (typeof nyFedAnchor === "number" && Number.isFinite(nyFedAnchor)) return nyFedAnchor;
+  return null;
 }
 
 // Color helpers

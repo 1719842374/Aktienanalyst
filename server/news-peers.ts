@@ -5,8 +5,12 @@
  */
 
 import type { Catalyst } from "../shared/schema";
-import { fmpBatchQuote, fmpRatios, fmpKeyMetrics, fmpProfile } from "./fmp";
+import { btcMediaSiteQuery, filterBtcNewsItems } from "../shared/btc-source-policy";
+import { fmpBatchQuote, fmpRatios, fmpKeyMetrics, fmpProfile, fmpAnalystEstimates } from "./fmp";
+import { peerForwardPe } from "../shared/peer-forward-pe";
+import { normalizeDividendYieldPct } from "./dividend-yield-normalize";
 import { applyKeywordSentimentToNews } from "./news-sentiment";
+import { diskResearcherGetWithTtl, diskResearcherSet } from "./disk-cache";
 
 // Re-export so analyze-route can import sentiment helpers from news-peers
 export {
@@ -15,10 +19,11 @@ export {
   reconcileNewsSentiment,
 } from "./news-sentiment";
 
-export async function fetchNewsFromGoogleRSS(
-  ticker: string, companyName: string
+export async function fetchTopicNewsFromGoogleRSS(
+  enQuery: string,
+  deQuery: string,
+  label = "TOPIC",
 ): Promise<{ title: string; source: string; pubDate: string; url: string; relativeTime: string; lang?: string }[]> {
-  const shortName = companyName.replace(/,? (Inc|Corp|Ltd|LLC|plc|SE|NV|SA|AG|Co)\.?.*$/i, '').trim();
   function parseRssItems(xml: string, lang: string, maxItems: number) {
     const items: { title: string; source: string; pubDate: string; url: string; relativeTime: string; lang: string }[] = [];
     const itemRegex = /<item>([\s\S]*?)<\/item>/g;
@@ -58,11 +63,11 @@ export async function fetchNewsFromGoogleRSS(
     } catch (err: any) { console.log(`[NEWS] ${label} failed: ${err?.message?.substring(0, 100)}`); return ''; }
   }
   try {
-    const enQuery = encodeURIComponent(`${ticker} ${shortName} stock`);
-    const deQuery = encodeURIComponent(`${shortName} Aktie`);
+    const en = encodeURIComponent(enQuery);
+    const de = encodeURIComponent(deQuery);
     const [enXml, deXml] = await Promise.all([
-      fetchFeed(`https://news.google.com/rss/search?q=${enQuery}&hl=en-US&gl=US&ceid=US:en`, `EN-RSS ${ticker}`),
-      fetchFeed(`https://news.google.com/rss/search?q=${deQuery}&hl=de&gl=DE&ceid=DE:de`, `DE-RSS ${ticker}`),
+      fetchFeed(`https://news.google.com/rss/search?q=${en}&hl=en-US&gl=US&ceid=US:en`, `EN-RSS ${label}`),
+      fetchFeed(`https://news.google.com/rss/search?q=${de}&hl=de&gl=DE&ceid=DE:de`, `DE-RSS ${label}`),
     ]);
     const enItems = parseRssItems(enXml, 'en', 5);
     const deItems = parseRssItems(deXml, 'de', 5);
@@ -78,6 +83,24 @@ export async function fetchNewsFromGoogleRSS(
   } catch { return []; }
 }
 
+/** Bitcoin-Nachrichten nur von der Quellenliste. Leere Liste bleibt leer. */
+export async function fetchAllowedBtcNews(): Promise<{ title: string; source: string; pubDate: string; url: string; relativeTime: string; lang?: string }[]> {
+  const sites = btcMediaSiteQuery();
+  const items = await fetchTopicNewsFromGoogleRSS(
+    `Bitcoin crypto (${sites})`,
+    `Bitcoin Krypto (${sites})`,
+    "BTC-SRC",
+  );
+  return filterBtcNewsItems(items);
+}
+
+export async function fetchNewsFromGoogleRSS(
+  ticker: string, companyName: string
+): Promise<{ title: string; source: string; pubDate: string; url: string; relativeTime: string; lang?: string }[]> {
+  const shortName = companyName.replace(/,? (Inc|Corp|Ltd|LLC|plc|SE|NV|SA|AG|Co)\.?.*$/i, '').trim();
+  return fetchTopicNewsFromGoogleRSS(`${ticker} ${shortName} stock`, `${shortName} Aktie`, ticker);
+}
+
 export async function matchNewsToCatalysts(
   newsItems: any[], catalysts: Catalyst[], _ticker?: string, _companyName?: string
 ): Promise<void> {
@@ -87,14 +110,14 @@ export async function matchNewsToCatalysts(
 }
 
 const LUXURY_INDUSTRY_BLOCKLIST = ["luxury goods", "apparel", "jewelry", "watches", "footwear", "fashion", "textile"];
-const CURATED_PEER_FALLBACK: Record<string, string[]> = {
+export const CURATED_PEER_FALLBACK: Record<string, string[]> = {
   BYDDY: ["TSLA", "NIO", "LI", "XPEV", "GELYF"],
   NIO: ["BYDDY", "LI", "XPEV", "TSLA", "GELYF"],
   LI: ["BYDDY", "NIO", "XPEV", "TSLA", "GELYF"],
   XPEV: ["BYDDY", "NIO", "LI", "TSLA", "GELYF"],
   GELYF: ["BYDDY", "TSLA", "NIO", "LI", "XPEV"],
 };
-function normaliseIndustry(s: string): string {
+export function normaliseIndustry(s: string): string {
   return s.toLowerCase().replace(/[-–—]/g, " ").replace(/\s+/g, " ").trim();
 }
 const AUTO_EV_KEYWORDS = ["auto", "vehicle", "ev ", " ev", "electric vehicle"];
@@ -104,7 +127,7 @@ function isAutoEvIndustry(industry: string): boolean {
 function isLuxuryIndustry(industry: string): boolean {
   return LUXURY_INDUSTRY_BLOCKLIST.some(l => normaliseIndustry(industry).includes(l));
 }
-function isIndustryCompatible(subjectSector: string, subjectIndustry: string, candidateSector: string, candidateIndustry: string): { ok: boolean; reason: string } {
+export function isIndustryCompatible(subjectSector: string, subjectIndustry: string, candidateSector: string, candidateIndustry: string): { ok: boolean; reason: string } {
   if (isAutoEvIndustry(subjectIndustry)) {
     if (isLuxuryIndustry(candidateIndustry)) return { ok: false, reason: "Luxury vs Auto/EV" };
     if (!isAutoEvIndustry(candidateIndustry)) return { ok: false, reason: "Industry mismatch Auto/EV" };
@@ -222,18 +245,147 @@ export async function fetchRoicForTickers(tickers: string[]): Promise<Record<str
   return out;
 }
 
+/** PR B Peer-Selection: Branche/Sektor je Peer aus bereits geladenen FMP-Profilen (peer-adaptive). */
+export interface PeerIndustryProfile {
+  sector: string | null;
+  industry: string | null;
+}
+
+/**
+ * H1 (Tester-Hinweis #260): Manuell hinzugefügte Peers stehen nicht in der 2-Hop-Profil-Map und
+ * bekamen deshalb immer industry/sector = null. Für solche Peers wird das FMP-Profil (/stable/profile)
+ * nachgeladen, aber nur im Map-Pfad (analyze-route reicht peerProfiles durch), nur für Peers, die
+ * Band- und Datenfilter bereits passiert haben, und mit Cache:
+ *   - Erfolg: Speicher + Disk (researcher_cache, Key peerindustry:{TICKER}), 7 Tage
+ *   - kein Profil / Fehler: nur Speicher, 6 h (kein Dauer-Retry, kein Disk-Eintrag)
+ * Reine Anzeige: industry/sector fließen in keinen Ø, keine Peer-Auswahl, keinen Score.
+ * Fehler beim Nachladen ändern das Ergebnis nicht (Peer bleibt n/a).
+ */
+export const PEER_INDUSTRY_PROFILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const PEER_INDUSTRY_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+
+export function peerIndustryProfileCacheKey(ticker: string): string {
+  return `peerindustry:${ticker.trim().toUpperCase()}`;
+}
+
+type PeerIndustryLoader = (symbol: string) => Promise<PeerIndustryProfile | null>;
+interface PeerIndustryDeps {
+  loader: PeerIndustryLoader;
+  cacheGet: (key: string, now: number) => { data: any; storedAt: number } | null;
+  cacheSet: (key: string, data: PeerIndustryProfile) => void;
+}
+
+export function peerIndustryFromFmpProfile(row: unknown): PeerIndustryProfile | null {
+  if (!row || typeof row !== "object") return null;
+  const r = row as { industry?: unknown; sector?: unknown };
+  const industry = typeof r.industry === "string" && r.industry.trim() ? r.industry.trim() : null;
+  const sector = typeof r.sector === "string" && r.sector.trim() ? r.sector.trim() : null;
+  return industry || sector ? { industry, sector } : null;
+}
+
+const defaultPeerIndustryDeps: PeerIndustryDeps = {
+  loader: async (symbol) => peerIndustryFromFmpProfile(await fmpProfile(symbol)),
+  cacheGet: (key, now) => diskResearcherGetWithTtl(key, PEER_INDUSTRY_PROFILE_TTL_MS, now),
+  cacheSet: (key, data) => diskResearcherSet(key, data),
+};
+let peerIndustryDeps: PeerIndustryDeps = defaultPeerIndustryDeps;
+const peerIndustryMemory = new Map<string, { profile: PeerIndustryProfile | null; storedAt: number }>();
+
+/** Tests: Loader/Cache ersetzen (null = Standard) und Speicher-Cache leeren. */
+export function setPeerIndustryDepsForTests(deps: Partial<PeerIndustryDeps> | null): void {
+  peerIndustryDeps = deps ? { ...defaultPeerIndustryDeps, ...deps } : defaultPeerIndustryDeps;
+  peerIndustryMemory.clear();
+}
+
+export async function loadPeerIndustryProfile(
+  ticker: string, now = Date.now(),
+): Promise<{ profile: PeerIndustryProfile | null; source: "memory" | "disk" | "fmp" | "miss" }> {
+  const key = peerIndustryProfileCacheKey(ticker);
+  const mem = peerIndustryMemory.get(key);
+  if (mem) {
+    const ttl = mem.profile ? PEER_INDUSTRY_PROFILE_TTL_MS : PEER_INDUSTRY_MISS_TTL_MS;
+    const age = now - mem.storedAt;
+    if (age >= 0 && age <= ttl) return { profile: mem.profile, source: "memory" };
+    peerIndustryMemory.delete(key);
+  }
+  try {
+    const disk = peerIndustryDeps.cacheGet(key, now);
+    const fromDisk = disk ? peerIndustryFromFmpProfile(disk.data) : null;
+    if (fromDisk) {
+      peerIndustryMemory.set(key, { profile: fromDisk, storedAt: disk!.storedAt });
+      return { profile: fromDisk, source: "disk" };
+    }
+  } catch { /* Disk-Cache optional */ }
+  let profile: PeerIndustryProfile | null = null;
+  try {
+    profile = await peerIndustryDeps.loader(ticker.trim().toUpperCase());
+  } catch {
+    profile = null;
+  }
+  peerIndustryMemory.set(key, { profile, storedAt: now });
+  if (profile) {
+    try { peerIndustryDeps.cacheSet(key, profile); } catch { /* Disk-Cache optional */ }
+    return { profile, source: "fmp" };
+  }
+  return { profile: null, source: "miss" };
+}
+
+/** Peers ohne Eintrag in der Profil-Map (z. B. manuell hinzugefügt) bekommen Branche/Sektor aus dem Profil-Cache bzw. FMP. */
+export async function fillMissingPeerIndustry(
+  peers: Array<{ ticker: string; industry?: string | null; sector?: string | null }>,
+  peerProfiles: ReadonlyMap<string, PeerIndustryProfile>,
+): Promise<void> {
+  const missing = peers.filter(p => !peerProfiles.has(p.ticker));
+  if (missing.length === 0) return;
+  await Promise.all(missing.map(async (p) => {
+    try {
+      const { profile, source } = await loadPeerIndustryProfile(p.ticker);
+      if (profile) {
+        p.industry = profile.industry;
+        p.sector = profile.sector;
+      }
+      console.log(`[PEERS-INDUSTRY] ${p.ticker} source=${source} industry=${profile?.industry ?? "n/a"}`);
+    } catch { /* Anzeige bleibt n/a */ }
+  }));
+}
+
+/**
+ * F1-17: Rendite in % aus der Ratios-Zeile, die der Peer-Vergleich schon lädt.
+ * Feld fehlt → null (Anzeige n/a, nicht 0). Explizite 0 auf der Zeile → 0 (keine Dividende).
+ * Kein Extra-Call, nicht score-wirksam.
+ */
+export function peerDividendYieldPct(ratio: { dividendYield?: unknown; dividendYieldPercentage?: unknown; dividendPerShare?: unknown } | null | undefined, price: unknown): number | null {
+  if (!ratio || typeof ratio !== "object") return null;
+  const hasField = ratio.dividendYield != null || ratio.dividendYieldPercentage != null || ratio.dividendPerShare != null;
+  if (!hasField) return null;
+  const priceN = typeof price === "number" && Number.isFinite(price) && price > 0 ? price : 0;
+  return normalizeDividendYieldPct({
+    price: priceN,
+    ratioDividendYield: ratio.dividendYield,
+    ratioDividendYieldPercentage: ratio.dividendYieldPercentage,
+    ratioDividendPerShare: ratio.dividendPerShare,
+  }).pct;
+}
+
 export async function fetchPeerComparisonFromTickers(
   ticker: string, peerTickers: string[], pe: number, peg: number, revenue: number,
   marketCap: number, revenueGrowth: number, epsGrowth5Y: number,
-  subjectExtras?: { pb?: number | null; epsGrowth1Y?: number | null }
+  subjectExtras?: { pb?: number | null; epsGrowth1Y?: number | null },
+  // PR B: optional, nur Anzeige/Filter. Ohne Map bleiben die Peer-Objekte bitgleich (keine neuen Keys).
+  // Mit Map: Peer ohne Map-Eintrag (z.B. manuell hinzugefuegt) → Profil per fillMissingPeerIndustry
+  // (gecacht, H1); ohne Profil bleibt industry/sector null → UI „n/a“.
+  peerProfiles?: ReadonlyMap<string, PeerIndustryProfile>
 ): Promise<{ subject: any; peers: any[]; peerAvg: any } | null> {
   try {
-    const [quotes, ratiosPerPeer, roicByTicker, subjectRoic] = await Promise.all([
+    const [quotes, ratiosPerPeer, roicByTicker, subjectRoic, estimatesPerPeer] = await Promise.all([
       fmpBatchQuote(peerTickers),
       Promise.all(peerTickers.map(t => fmpRatios(t, 6).catch(() => []))),
       fetchRoicForTickers(peerTickers),
       fetchRoicForTickers([ticker]).then(r => r[ticker]),
+      // Peer-Variante A: Forward-KGV nur im Ansichtspfad (mit Profil-Map), sonst kein Extra-Call.
+      peerProfiles ? Promise.all(peerTickers.map(t => fmpAnalystEstimates(t, 6).catch(() => []))) : Promise.resolve(null),
     ]);
+    const todayIso = new Date().toISOString().slice(0, 10);
     const quoteByTicker = new Map<string, any>((quotes || []).map((q: any) => [q.symbol, q]));
     const cagr = (endValue: number | undefined, startValue: number | undefined, years: number): number | null => {
       if (!endValue || !startValue || years <= 0) return null;
@@ -285,9 +437,18 @@ export async function fetchPeerComparisonFromTickers(
         roicFiscalYear: peerRoic?.fiscalYear ?? null,
         roic5Y: peerRoic?.roic5YPercent ?? null,
         roic5YYearsUsed: peerRoic?.roic5YYearsUsed ?? 0,
+        dividendYield: peerDividendYieldPct(r0, q?.price),
+        ...(peerProfiles ? {
+          industry: peerProfiles.get(t)?.industry || null,
+          sector: peerProfiles.get(t)?.sector || null,
+          forwardPe: peerForwardPe({ ticker: t, price: q?.price, reportedCurrency: r0?.reportedCurrency, estimates: estimatesPerPeer?.[idx] as any[], todayIso }),
+        } : {}),
       });
     });
-    const validPeers = peers.filter(p => p.pe !== null || p.ps !== null || p.pb !== null).slice(0, 6);
+    // H1: nur Anzeige-Felder; Peer-Liste, Reihenfolge und Kennzahlen bleiben unverändert.
+    if (peerProfiles) await fillMissingPeerIndustry(peers, peerProfiles);
+    // F is already capped (5, or 8 after +/- overrides). peerAvg uses that set.
+    const validPeers = peers.filter(p => p.pe !== null || p.ps !== null || p.pb !== null);
     if (validPeers.length === 0) return null;
     const avg = (arr: (number | null)[], lo = -1000, hi = 1000): number | null => {
       const valid = arr.filter((v): v is number => v !== null && !isNaN(v) && isFinite(v) && v > lo && v < hi);

@@ -3,10 +3,23 @@
  * Keeps analyze-route surgical (import + one call before res.json).
  * Spec: WORK_EXEC_SUMMARY.md
  */
+import { safeCompanyDcfWaccPct } from "../shared/valuation-signal";
+import { isMinorUnitListingTicker } from "../shared/listing-units";
 import { buildExecSummary, type ExecSummary, type ExecSummaryInput } from "./exec-summary";
 
 function finite(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
+}
+
+/**
+ * JOB D: Statement-Währung wie client/src/lib/formatters.ts statementCurrency (JOB 23): Der Server rechnet
+ * Statements nach USD um; nur Minor-Unit-Listings (.L/.JO/.TA) mit konvertierter Listing-Währung (GBP …) bleiben
+ * in Listing-Währung. Gleiche Regel, damit der Fazit-Text dieselbe Währung zeigt wie Sektion 17.
+ */
+const UNCONVERTED_MINOR_UNITS = new Set(["GBp", "GBX", "ZAc", "ILA"]);
+export function statementCurrencyForExec(a: { ticker?: unknown; currency?: unknown }): string {
+  const c = typeof a?.currency === "string" ? a.currency.trim() : "";
+  return isMinorUnitListingTicker(a?.ticker) && c && !UNCONVERTED_MINOR_UNITS.has(c) ? c : "USD";
 }
 
 /** CRV 3:1 max entry: P = (FV + 2·WC) / 3 (Section6). */
@@ -35,8 +48,14 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
   // (live an AAPL verifiziert: dcfFairValue=120.21 vorhanden, aber keiner
   // der alten Feldnamen). dcfFairValue zuerst pruefen, alte Namen als
   // Fallback fuer etwaige andere Aufrufer/Altdaten belassen.
+  const bias = a?.biasFix;
+  // JOB D3: Bias-Entscheidungswert immer nutzen, wenn vorhanden (auch nicht-switched = konservativer DCF des
+  // Bias-Fix, derselbe Wert wie im Client-Fazit), statt auf den Server-Einfach-DCF dcfFairValue zu fallen.
+  // > 0: emptyPayload (bias-fixes.ts) liefert decisionPerShare 0 → dann bestehender Fallback.
+  const decisionFv = finite(bias?.decisionPerShare) && bias.decisionPerShare > 0 ? bias.decisionPerShare : null;
   const fv =
-    finite(a?.dcfFairValue) ? a.dcfFairValue
+    decisionFv != null ? decisionFv
+    : finite(a?.dcfFairValue) ? a.dcfFairValue
     : finite(a?.conservativeDcfPerShare) ? a.conservativeDcfPerShare
     : finite(a?.dcfConservative) ? a.dcfConservative
     : finite(scoring?.dcfConservative) ? scoring.dcfConservative
@@ -69,7 +88,8 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     revenueGrowthPct: finite(a?.financialStatements?.incomeStatement?.revenueGrowth)
       ? a.financialStatements.incomeStatement.revenueGrowth
       : finite(a?.revenueGrowthPct) ? a.revenueGrowthPct : null,
-    waccPct: finite(a?.waccPct) ? a.waccPct : finite(scoring?.waccPct) ? scoring.waccPct : null,
+    waccPct: finite(a?.waccPct) ? a.waccPct : finite(scoring?.waccPct) ? scoring.waccPct
+      : safeCompanyDcfWaccPct(a),
     gStarPct: finite(a?.impliedGStar) ? a.impliedGStar : finite(a?.gStarPct) ? a.gStarPct : null,
     g1Pct: finite(a?.g1Pct) ? a.g1Pct : finite(scoring?.g1Pct) ? scoring.g1Pct : null,
     pe: finite(a?.peRatio) ? a.peRatio : null,
@@ -77,6 +97,8 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     peg: finite(a?.pegRatio) ? a.pegRatio : finite(a?.peg) ? a.peg : null,
     dcfConservative: fv,
     analystPtMedian: finite(a?.analystPT?.median) ? a.analystPT.median : null,
+    currency: typeof a?.currency === "string" && a.currency.trim() ? a.currency.trim() : null,
+    statementCurrency: typeof a?.currency === "string" && a.currency.trim() ? statementCurrencyForExec(a) : null,
     riskAdjTarget: finite(a?.riskAdjTarget) ? a.riskAdjTarget : null,
     invertedDcf: finite(a?.invertedDcf) ? a.invertedDcf : null,
     crvBase,
@@ -97,6 +119,10 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
           gb: finite(c?.gb) ? c.gb : undefined,
           nettoUpside: finite(c?.nettoUpside) ? c.nettoUpside : finite(c?.netUpside) ? c.netUpside : undefined,
           generic: typeof c?.generic === "boolean" ? c.generic : undefined,
+          direction: typeof c?.direction === "string" ? c.direction : undefined,
+          flag: typeof c?.flag === "string" ? c.flag : undefined,
+          newsSentiment: typeof c?.newsSentiment === "string" ? c.newsSentiment : undefined,
+          bruttoUpside: finite(c?.bruttoUpside) ? c.bruttoUpside : undefined,
         }))
       : [],
     risks: Array.isArray(a?.risks)
@@ -109,7 +135,13 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
         }))
       : [],
     growthThesis: typeof a?.growthThesis === "string" ? a.growthThesis : null,
-    moat: a?.moatRating ?? a?.moatAssessment?.rating ?? null,
+    moat: bias?.moatRating ?? a?.moatRating ?? a?.moatAssessment?.overallRating ?? a?.moatAssessment?.rating ?? null,
+    catalystsSource: a?.catalystsSource === "llm" || a?.llmMode ? "llm" : "generic",
+    catalystsTimestamp: a?.growthThesisGeneratedAt ?? a?.dataTimestamp ?? null,
+    valuationBaseLabel: bias?.valuationBaseLabel ?? null,
+    biasSwitched: Boolean(bias?.switched),
+    biasNarrative: Array.isArray(bias?.narrative) ? bias.narrative : undefined,
+    redFlags: Array.isArray(bias?.redFlags) ? bias.redFlags : undefined,
     porterHighForces: highForces,
     pestel: pestelFactors,
   };

@@ -60,7 +60,7 @@ async function runUnitChecks() {
   // getFxRateToUsd() call so this also smoke-tests the live-rate path once,
   // but the row itself is synthetic so the assertion is exact, not a range.
   const dkkRate = await getFxRateToUsd("DKK");
-  if (dkkRate === 1) {
+  if (dkkRate == null) {
     console.warn("[SKIP] DKK rate fetch failed (network?) — skipping exact-value unit check");
     networkErrors++;
   } else {
@@ -103,7 +103,7 @@ async function runUnitChecks() {
   // Array variant: convertFmpRowsToUsd should convert every row in the array
   // using a single fetched rate for the first row's currency.
   const eurRate = await getFxRateToUsd("EUR");
-  if (eurRate === 1) {
+  if (eurRate == null) {
     console.warn("[SKIP] EUR rate fetch failed (network?) — skipping array unit check");
     networkErrors++;
   } else {

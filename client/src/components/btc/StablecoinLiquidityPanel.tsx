@@ -1,47 +1,49 @@
 /**
- * Sektion 14. Ruhezustand: nur gemessene DefiLlama-Karten.
- * Der violette KI-Chip ruft mit force denselben OpenRouter-Weg wie der
- * Researcher auf, nur fuer Krypto-Regulierungen und den Liquiditaetstracker.
- * Jeder Klick zeigt ein Analysefeld: Zusammenfassung, Modell, oder den Fehler.
- * Ohne OPENROUTER_API_KEY bleibt der Klick moeglich und zeigt den Fehler.
+ * Sektion 14. Eine Flaeche: Bitcoin-Nachrichten, gemessene FRED-Richtungen
+ * und die KI-Notiz. Belegte Regeln aus dem Policy-Scan stehen als Key-Event-Karten
+ * mit Inflation, Zinsen und BTC. Der violette KI-Chip ruft einmal POST policy-scan auf.
+ * Muenzumlauf und gesperrte Protokollwerte sind hier keine gemessene Liquiditaet.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { SectionCard } from "@/components/SectionCard";
 import { apiRequest } from "@/lib/queryClient";
-import { AlertTriangle, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { usePublishChatSection } from "@/lib/chatSectionData";
+import { btcSourceRole } from "@shared/btc-source-policy";
+import { allowedKeyEventEvidence, canonicalDocumentTitle, keyEventBody } from "@shared/policy-event-copy";
+import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Flame, Loader2, Minus, Sparkles } from "lucide-react";
 
-export interface StablecoinAggregateDto {
-  symbol: string;
-  name: string;
-  circulatingUsd: number;
-  circulatingPrevDayUsd: number | null;
-  circulatingPrevWeekUsd: number | null;
-  circulatingPrevMonthUsd: number | null;
+interface SeriesDirectionReading {
+  latest: number | null;
+  level1y: number | null;
+  level2y: number | null;
+  diff1y: number | null;
+  diff2y: number | null;
+  direction1y: string;
+  direction2y: string;
 }
 
-export interface StablecoinLiquidityApiResponse {
-  fetchedAt: string;
-  llmAvailable?: boolean;
-  stablecoins: {
-    available: boolean;
-    totalMarketCapUsd: number | null;
-    totalMarketCapPrevMonthUsd: number | null;
-    usdt: StablecoinAggregateDto | null;
-    usdc: StablecoinAggregateDto | null;
-    constituentCount: number | null;
-    error?: string;
+interface ScanMeasured {
+  policyRate?: number | null;
+  realYield10y?: number | null;
+  dgs10?: number | null;
+  m2Bn?: number | null;
+  tgaBn?: number | null;
+  windows?: {
+    policyRate?: SeriesDirectionReading;
+    realYield10y?: SeriesDirectionReading;
+    dgs10?: SeriesDirectionReading;
+    m2Bn?: SeriesDirectionReading;
+    tgaBn?: SeriesDirectionReading;
   };
-  tBillDemand: {
-    mcapChange30dUsd: number | null;
-  };
-  defiTvl?: {
-    available: boolean;
-    tvlUsd: number | null;
-    change30dUsd: number | null;
-    error?: string;
-  };
-  _servedFromDiskCacheAfterLiveFailure?: boolean;
-  _liveFetchError?: string;
+}
+
+interface PolicyNote {
+  summary: string | null;
+  ratesView: string | null;
+  liquidityView: string | null;
+  fiscalView: string | null;
+  keyDrivers: string[];
+  btcImplication: string | null;
 }
 
 interface PolicyScanInstrument {
@@ -67,13 +69,6 @@ interface RegulationNoteDto {
   evidence?: { source: string; url: string; date: string }[];
 }
 
-interface ScanMeasured {
-  policyRate?: number | null;
-  realYield10y?: number | null;
-  dgs10?: number | null;
-  m2Bn?: number | null;
-}
-
 interface PolicyScanResponse {
   llmAvailable: boolean;
   fromCache: boolean;
@@ -85,17 +80,53 @@ interface PolicyScanResponse {
   dropped: number;
   _fallback?: boolean;
   measured?: ScanMeasured;
-  effects: {
-    treasuryBuybackCapBn: number | null;
-    treasuryDurationActive: boolean;
-  };
-  priced: {
-    id: string;
-    pricedInPct: number | null;
-    halfLifeDays: number | null;
-    residual: number | null;
-  }[];
+  note?: PolicyNote;
 }
+
+interface BtcNewsItem {
+  title: string;
+  source: string;
+  url: string;
+  relativeTime: string;
+  lang?: string;
+  sentiment?: "bullish" | "bearish" | "neutral";
+  sentimentScore?: number;
+}
+
+const OFFICE_LABEL: Record<string, string> = {
+  treasury: "Treasury",
+  central_bank: "Zentralbank",
+  legislature: "Gesetzgeber",
+  regulator: "Aufsicht",
+};
+
+const TAG_LABEL: Record<string, string> = {
+  tBillDemand: "T-Bill-Nachfrage",
+  m2: "M2",
+};
+
+const CATEGORY_BADGES: Record<string, string> = {
+  "Geldpolitik": "bg-blue-500/15 text-blue-300 border-blue-400/30",
+  "Fiskalpolitik": "bg-indigo-500/15 text-indigo-300 border-indigo-400/30",
+  "Tech/Regulierung": "bg-cyan-500/15 text-cyan-300 border-cyan-400/30",
+  "Sonstiges": "bg-foreground/10 text-foreground/60 border-border/40",
+};
+
+const STATUS_DOT: Record<string, string> = {
+  enacted: "bg-emerald-400",
+  implementing: "bg-emerald-400",
+  advanced: "bg-amber-400",
+  proposed: "bg-amber-400",
+  rejected: "bg-red-400",
+  expired: "bg-red-400",
+  uncertain: "bg-foreground/30",
+};
+
+const TYPE_LABEL: Record<string, string> = {
+  statute: "Gesetz",
+  fiscal_program: "Fiskalprogramm",
+  debt_operation: "Schuldenoperation",
+};
 
 function formatUsdCompact(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "n/v";
@@ -107,76 +138,500 @@ function formatUsdCompact(value: number | null): string {
   return `${sign}$${abs.toFixed(0)}`;
 }
 
-function useStablecoinLiquidity() {
-  const [dataState, setDataState] = useState<StablecoinLiquidityApiResponse | null>(null);
+function formatPct(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) ? "n/v" : `${value.toFixed(2)}%`;
+}
+
+function SeriesMark({ direction }: { direction: string }) {
+  if (direction === "steigend") {
+    return <ArrowUp data-testid="series-up" className="w-3 h-3 shrink-0 text-emerald-400" aria-hidden />;
+  }
+  if (direction === "fallend") {
+    return <ArrowDown data-testid="series-down" className="w-3 h-3 shrink-0 text-red-400" aria-hidden />;
+  }
+  if (direction === "unverändert") {
+    return <Minus data-testid="series-flat" className="w-3 h-3 shrink-0 text-muted-foreground" aria-hidden />;
+  }
+  return null;
+}
+
+function directionDetail(reading: SeriesDirectionReading | undefined): ReactNode {
+  const one = reading?.direction1y || "unbekannt";
+  const two = reading?.direction2y || "unbekannt";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1">
+      <span className="inline-flex items-center gap-0.5">
+        <span>1J {one}</span>
+        <SeriesMark direction={one} />
+      </span>
+      <span aria-hidden>·</span>
+      <span className="inline-flex items-center gap-0.5">
+        <span>2J {two}</span>
+        <SeriesMark direction={two} />
+      </span>
+    </span>
+  );
+}
+
+function MiniCard({ label, value, sub, detail, testId }: { label: string; value: string; sub?: string; detail?: ReactNode; testId?: string }) {
+  return (
+    <div className="rounded-md border border-border bg-muted/20 p-3" data-testid={testId}>
+      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="text-base font-mono font-semibold tabular-nums mt-0.5">{value}</div>
+      {sub && <div className="text-[10px] text-muted-foreground mt-0.5">{sub}</div>}
+      {detail && <div className="text-[10px] text-muted-foreground mt-0.5">{detail}</div>}
+    </div>
+  );
+}
+
+export function MeasuredFredCards({ measured }: { measured: ScanMeasured }) {
+  const windows = measured.windows;
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" data-testid="text-measured-rates">
+      <MiniCard label="Leitzins" value={formatPct(measured.policyRate)} sub="FRED, gemessen" detail={directionDetail(windows?.policyRate)} />
+      <MiniCard label="Realzins 10Y" value={formatPct(measured.realYield10y)} sub="FRED, gemessen" detail={directionDetail(windows?.realYield10y)} />
+      <MiniCard label="10-Jahres-Rendite" value={formatPct(measured.dgs10)} sub="FRED, gemessen" detail={directionDetail(windows?.dgs10)} />
+      <MiniCard label="M2" value={formatUsdCompact(measured.m2Bn == null ? null : measured.m2Bn * 1e9)} sub="FRED, gemessen" detail={directionDetail(windows?.m2Bn)} />
+      <MiniCard label="TGA" value={formatUsdCompact(measured.tgaBn == null ? null : measured.tgaBn * 1e9)} sub="FRED, gemessen" detail={directionDetail(windows?.tgaBn)} />
+    </div>
+  );
+}
+
+export function eventCategory(office: string, instrumentType?: string): string {
+  if (office === "central_bank") return "Geldpolitik";
+  if (office === "treasury" || instrumentType === "fiscal_program" || instrumentType === "debt_operation") return "Fiskalpolitik";
+  if (office === "regulator" || office === "legislature") return "Tech/Regulierung";
+  return "Sonstiges";
+}
+
+/** Drei Briefing-Chips aus der Wirkung im Dokument. Fehlende oder widersprüchliche Kanäle bleiben neutral. */
+export function briefingImpacts(channels: Record<string, string> | undefined): {
+  inflation: "steigend" | "fallend" | "neutral";
+  rates: "steigend" | "fallend" | "neutral";
+  btc: "positiv" | "negativ" | "neutral";
+} {
+  const level = (value: string | undefined): "steigend" | "fallend" | "neutral" => {
+    if (value === "up") return "steigend";
+    if (value === "down") return "fallend";
+    return "neutral";
+  };
+  const rateVotes = [channels?.policyRate, channels?.realYield, channels?.longYield].filter(
+    (value): value is "up" | "down" => value === "up" || value === "down",
+  );
+  const ups = rateVotes.filter(value => value === "up").length;
+  const downs = rateVotes.length - ups;
+  const rates = ups > 0 && downs === 0 ? "steigend" : downs > 0 && ups === 0 ? "fallend" : "neutral";
+  const liquidity = channels?.cryptoLiquidity;
+  const btc = liquidity === "up" ? "positiv" : liquidity === "down" ? "negativ" : "neutral";
+  return { inflation: level(channels?.inflation), rates, btc };
+}
+
+export interface PolicyEventInput {
+  id: string;
+  title: string;
+  office: string;
+  instrumentType?: string;
+  status: string;
+  channels: Record<string, string>;
+  note?: string;
+  holder?: string;
+  evidence?: { source: string; url: string; date: string }[];
+}
+
+export function collectPolicyEvents(
+  regulations: RegulationNoteDto[],
+  instruments: PolicyScanInstrument[],
+): PolicyEventInput[] {
+  const events: PolicyEventInput[] = [];
+  const seen = new Set<string>();
+  const remember = (title: string) => {
+    const key = title.trim().toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+  const headingFor = (title: string, evidence?: { url: string }[]) => canonicalDocumentTitle(
+    title,
+    evidence?.find(item => /^https:\/\//i.test(item.url || ""))?.url,
+  );
+  for (const reg of regulations) {
+    if (reg.confidence !== "cited") continue;
+    const evidence = allowedKeyEventEvidence(reg.evidence);
+    if (evidence.length === 0) continue;
+    const title = headingFor(reg.title, evidence);
+    if (!remember(title)) continue;
+    events.push({
+      id: reg.id,
+      title,
+      office: reg.office,
+      instrumentType: reg.instrumentType,
+      status: reg.status,
+      channels: reg.channels,
+      note: keyEventBody(reg.note, title, reg.channels, evidence) ?? undefined,
+      evidence,
+    });
+  }
+  for (const inst of instruments) {
+    const evidence = allowedKeyEventEvidence(inst.evidence);
+    if (evidence.length === 0) continue;
+    const title = headingFor(
+      inst.title?.trim()
+        || [OFFICE_LABEL[inst.office] ?? inst.office, TYPE_LABEL[inst.instrumentType] ?? inst.instrumentType, inst.status].filter(Boolean).join(" · "),
+      evidence,
+    );
+    if (!remember(title)) continue;
+    events.push({
+      id: inst.id,
+      title,
+      office: inst.office,
+      instrumentType: inst.instrumentType,
+      status: inst.status,
+      channels: inst.channels,
+      note: keyEventBody(undefined, title, inst.channels, evidence) ?? undefined,
+      evidence,
+      ...(inst.officeHolder ? { holder: inst.officeHolder } : {}),
+    });
+  }
+  return events;
+}
+
+function ImpactBadge({ label, value, rateImpact = false }: { label: string; value: string; rateImpact?: boolean }) {
+  const isUp = value === "steigend" || value === "positiv";
+  const isDown = value === "fallend" || value === "negativ";
+  // Direction stays the document's word (steigend = arrow up). Color for the rate chip
+  // is the BTC-liquidity implication: higher rates tighten liquidity, so up is red.
+  const color = !isUp && !isDown
+    ? "text-foreground/50"
+    : rateImpact
+      ? (isUp ? "rate-impact-negative text-red-400" : "rate-impact-positive text-emerald-400")
+      : (isUp ? "text-emerald-400" : "text-red-400");
+  const Icon = isUp ? ArrowUp : isDown ? ArrowDown : Minus;
+  return (
+    <div className="flex items-center gap-1" data-testid={`impact-${label.toLowerCase()}`}>
+      <span className="text-[9px] uppercase tracking-wider text-foreground/40">{label}</span>
+      <Icon
+        data-testid={isUp ? "impact-up" : isDown ? "impact-down" : "impact-neutral"}
+        className={`w-2.5 h-2.5 ${color}`}
+        aria-hidden
+      />
+      <span className={`text-[10px] font-medium ${color}`}>{value}</span>
+    </div>
+  );
+}
+
+export function PolicyEventCard({ event }: { event: PolicyEventInput }) {
+  const impacts = briefingImpacts(event.channels);
+  const category = eventCategory(event.office, event.instrumentType);
+  const catClass = CATEGORY_BADGES[category] || CATEGORY_BADGES.Sonstiges;
+  const dot = STATUS_DOT[event.status] || "bg-foreground/30";
+  const link = event.evidence?.find(item => /^https:\/\//i.test(item.url || ""));
+  const heading = canonicalDocumentTitle(event.title, link?.url);
+  const body = keyEventBody(event.note, heading, event.channels, event.evidence);
+  const tags = Object.entries(TAG_LABEL)
+    .filter(([key]) => event.channels?.[key] === "up" || event.channels?.[key] === "down")
+    .map(([, label]) => label);
+  return (
+    <div className="rounded-md border border-border/40 bg-background/40 p-3 hover:bg-background/60 transition-colors" data-testid="policy-event-card">
+      <div className="flex items-start gap-2 mb-2">
+        <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${dot}`} title={event.status} />
+        <div className="flex-1 min-w-0">
+          <div className="text-[12px] font-semibold text-foreground/90 leading-tight" data-testid="policy-event-title">{heading}</div>
+          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+            <span className={`text-[9px] px-1.5 py-0.5 rounded border ${catClass}`}>{category}</span>
+            {link?.date && <span className="text-[9px] text-foreground/50">· {link.date}</span>}
+            {event.holder && <span className="text-[9px] text-foreground/50">· {event.holder}</span>}
+          </div>
+        </div>
+      </div>
+      {body && <p className="text-[11px] text-foreground/75 leading-relaxed mb-2">{body}</p>}
+      <div className="flex flex-wrap gap-x-3 gap-y-1 mb-2 pb-2 border-b border-border/20">
+        <ImpactBadge label="Inflation" value={impacts.inflation} />
+        <ImpactBadge label="Zinsen" value={impacts.rates} rateImpact />
+        <ImpactBadge label="BTC" value={impacts.btc} />
+      </div>
+      {link && (
+        <a className="text-[10px] underline text-foreground/70" href={link.url} target="_blank" rel="noreferrer">
+          {link.source} · {link.date}
+        </a>
+      )}
+      {tags.length > 0 && (
+        <div className="flex flex-wrap gap-1 mt-2">
+          {tags.map(tag => (
+            <span key={tag} className="text-[9px] px-1.5 py-0.5 rounded bg-foreground/[0.06] text-foreground/65 border border-border/30">{tag}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PolicyEventGrid({ events }: { events: PolicyEventInput[] }) {
+  if (events.length === 0) return null;
+  return (
+    <div className="rounded-lg border border-amber-500/30 bg-gradient-to-br from-amber-500/[0.04] to-orange-500/[0.02] p-4" data-testid="panel-policy-events">
+      <div className="flex items-center gap-2 mb-3">
+        <Flame className="w-3.5 h-3.5 text-amber-400" />
+        <h2 className="text-xs font-semibold text-foreground/90">Aktuelle Key Events</h2>
+        <span className="text-[10px] text-foreground/40">({events.length} aus belegten Regeln)</span>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {events.map(event => <PolicyEventCard key={event.id} event={event} />)}
+      </div>
+    </div>
+  );
+}
+
+function hasHttps(evidence: { url: string }[] | undefined): boolean {
+  return (evidence ?? []).some(item => /^https:\/\//i.test(item.url || ""));
+}
+
+function NoteBlock({ label, content }: { label: string; content: string }) {
+  return (
+    <div className="rounded-md bg-background/40 border border-border/30 p-2.5">
+      <div className="text-[9px] uppercase tracking-wider text-foreground/40 mb-1">{label}</div>
+      <p className="text-[11px] text-foreground/80 leading-relaxed">{content}</p>
+    </div>
+  );
+}
+
+function useBtcNews() {
+  const [items, setItems] = useState<BtcNewsItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [llmAvailable, setLlmAvailable] = useState(false);
 
-  const load = () => {
+  useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        setLoading(true);
-        const res = await apiRequest("GET", "/api/analyze-btc/stablecoin-liquidity", undefined, 20000);
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.error || `HTTP ${res.status}`);
+        const res = await apiRequest("GET", "/api/analyze-btc/news", undefined, 20000);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+        if (!cancelled) {
+          setItems(Array.isArray(json.items) ? json.items : []);
+          setLlmAvailable(json.llmAvailable === true);
+          setError(null);
         }
-        const json = (await res.json()) as StablecoinLiquidityApiResponse;
-        if (!cancelled) { setDataState(json); setError(null); }
       } catch (err: any) {
-        if (!cancelled) setError(err?.message || "Krypto-Liquiditätsdaten nicht verfügbar");
+        if (!cancelled) setError(err?.message || "Krypto-Nachrichten nicht verfügbar");
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  };
+  }, []);
 
-  useEffect(() => load(), []);
-
-  return { data: dataState, loading, error, reload: load };
+  return { items, loading, error, llmAvailable };
 }
 
-function MiniCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function BtcNewsPanel({ items, loading, error }: { items: BtcNewsItem[]; loading: boolean; error: string | null }) {
+  const bullish = items.filter(n => n.sentiment === "bullish").length;
+  const bearish = items.filter(n => n.sentiment === "bearish").length;
+  const neutral = items.length - bullish - bearish;
   return (
-    <div className="rounded-md border border-border bg-muted/20 p-3">
-      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
-      <div className="text-base font-mono font-semibold tabular-nums mt-0.5">{value}</div>
-      {sub && <div className="text-[10px] text-muted-foreground mt-0.5">{sub}</div>}
+    <div className="rounded-lg border border-border/50 bg-card/50 p-3" data-testid="panel-btc-news">
+      <div className="flex items-center justify-between mb-2 gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-sm">📰</span>
+          <span className="text-sm font-semibold text-foreground">Aktuelle Nachrichten</span>
+          {!loading && <span className="text-xs text-foreground/50">({items.length})</span>}
+        </div>
+        {items.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {bullish > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">▲ {bullish} bullish</span>}
+            {bearish > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">▼ {bearish} bearish</span>}
+            {neutral > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded bg-foreground/5 text-foreground/40">● {neutral} neutral</span>}
+          </div>
+        )}
+      </div>
+      {loading && <div className="text-[11px] text-muted-foreground">Lade Nachrichten…</div>}
+      {!loading && error && <div className="text-[11px] text-amber-700 dark:text-amber-400">{error}</div>}
+      {!loading && !error && items.length === 0 && (
+        <div className="text-[11px] text-muted-foreground">Keine aktuellen Meldungen.</div>
+      )}
+      <div className="space-y-1">
+        {items.map((news, idx) => {
+          const role = btcSourceRole(news.url, news.source);
+          const sc = news.sentiment;
+          const dotColor = sc === "bullish" ? "bg-emerald-400" : sc === "bearish" ? "bg-red-400" : "bg-foreground/30";
+          const textColor = sc === "bullish" ? "text-emerald-300/90" : sc === "bearish" ? "text-red-300/90" : "text-foreground/70";
+          const scoreStr = news.sentimentScore != null
+            ? (news.sentimentScore > 0 ? `+${(news.sentimentScore * 100).toFixed(0)}` : `${(news.sentimentScore * 100).toFixed(0)}`)
+            : "";
+          return (
+            <a
+              key={`${news.url}-${idx}`}
+              href={news.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex items-start gap-2 rounded-md p-1.5 hover:bg-muted/50 transition-colors cursor-pointer"
+            >
+              <span className={`shrink-0 mt-1 w-2 h-2 rounded-full ${dotColor}`} />
+              <div className="flex-1 min-w-0">
+                <p className={`text-xs leading-snug line-clamp-2 group-hover:text-primary transition-colors ${textColor}`}>
+                  {news.title}
+                </p>
+                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                  <span className="text-[10px] text-foreground/40">{news.source}</span>
+                  {role && (
+                    <span data-testid="news-source-role" className="text-[8px] px-1 py-px rounded bg-foreground/5 text-foreground/50">
+                      {role}
+                    </span>
+                  )}
+                  {news.lang && (
+                    <span className={`text-[8px] px-1 py-px rounded font-semibold uppercase ${news.lang === "de" ? "bg-amber-500/15 text-amber-400" : "bg-blue-500/15 text-blue-400"}`}>
+                      {news.lang}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-foreground/30">·</span>
+                  <span className="text-[10px] text-foreground/40">{news.relativeTime}</span>
+                  {scoreStr && (
+                    <span className={`text-[9px] px-1 py-px rounded font-mono ${sc === "bullish" ? "bg-emerald-500/15 text-emerald-400" : sc === "bearish" ? "bg-red-500/15 text-red-400" : "bg-foreground/5 text-foreground/40"}`}>
+                      {scoreStr}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <span className="shrink-0 text-foreground/20 group-hover:text-primary text-xs mt-0.5">↗</span>
+            </a>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-const OFFICE_LABEL: Record<string, string> = {
-  treasury: "Treasury",
-  central_bank: "Zentralbank",
-  legislature: "Gesetzgeber",
-  regulator: "Aufsicht",
-};
+interface FiscalSlotView {
+  available: boolean;
+  display: number;
+}
 
-const CHANNEL_LABEL: Record<string, string> = {
-  cryptoLiquidity: "Krypto-Liquidität",
-  tBillDemand: "T-Bill-Nachfrage",
-  longYield: "10-Jahres-Rendite",
-  m2: "M2",
-  policyRate: "Leitzins",
-  realYield: "Realzins",
-  duration: "Duration",
-};
+interface FiscalFrontendPayload {
+  genius: { legal: number; rulemakingNote: string };
+  d30: { bn: number | null; kennzeichnung: "Policy" };
+  netBillSupply: {
+    available: boolean;
+    nb30Bn: number | null;
+    nbMonthBn: number | null;
+    source: string | null;
+    kennzeichnung: "scaled-from-monthly" | null;
+  };
+  fedBills: { available: boolean; deltaBn: number | null; kennzeichnung: string };
+  frontEndImpulse: { available: boolean; fe30Bn: number | null };
+  qra: {
+    asOf: string;
+    kennzeichnung: string;
+    impliedBillChangeBn: number;
+    anchor30Bn: number;
+    stale?: boolean;
+  };
+  adaptiveScore: {
+    available: boolean;
+    displayS: number;
+    deskFlag: 0 | 1 | null;
+    deskFromOps: boolean;
+    sM: FiscalSlotView;
+    sF: FiscalSlotView;
+    sD: FiscalSlotView;
+  };
+}
 
-const TYPE_LABEL: Record<string, string> = {
-  statute: "Gesetz",
-  fiscal_program: "Fiskalprogramm",
-  debt_operation: "Schuldenoperation",
-};
+function formatBn(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "n/v";
+  return `${value.toFixed(3)} Mrd. $`;
+}
 
-function formatPct(value: number | null | undefined): string {
-  return value == null || !Number.isFinite(value) ? "n/v" : `${value.toFixed(2)}%`;
+function YellowBadge({ text }: { text: string }) {
+  return (
+    <span className="text-[9px] px-1.5 py-0.5 rounded border bg-amber-500/15 text-amber-300 border-amber-400/30">
+      {text}
+    </span>
+  );
+}
+
+function slotLine(label: string, slot: FiscalSlotView): string {
+  return `${label} ${slot.available ? slot.display.toFixed(1) : "50"}${slot.available ? "" : " available: false"}`;
+}
+
+function useFiscalFrontend() {
+  const [data, setData] = useState<FiscalFrontendPayload | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiRequest("GET", "/api/analyze-btc/fiscal-frontend", undefined, 45000);
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || cancelled) return;
+        setData(json as FiscalFrontendPayload);
+      } catch {
+        if (!cancelled) setData(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+  return data;
+}
+
+function FiscalFrontendCards({ data }: { data: FiscalFrontendPayload }) {
+  const score = data.adaptiveScore;
+  const live = formatBn(data.netBillSupply.nb30Bn);
+  return (
+    <div className="space-y-2" data-testid="fiscal-frontend">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <MiniCard
+          label="Netto Bill-Angebot (30T / Monat)"
+          value={live}
+          sub={[data.netBillSupply.source, data.netBillSupply.nbMonthBn == null ? null : `Monat ${formatBn(data.netBillSupply.nbMonthBn)}`].filter(Boolean).join(" · ")}
+          detail={data.netBillSupply.kennzeichnung === "scaled-from-monthly" ? <YellowBadge text="scaled-from-monthly" /> : undefined}
+        />
+        <MiniCard label="Fed SOMA-Bills Δ ~28T" value={data.fedBills.available ? formatBn(data.fedBills.deltaBn) : "n/v"} sub="WSHOBL" />
+        <MiniCard
+          label="Adaptive Note S / S_M / S_F* / S_D"
+          value={score.available ? score.displayS.toFixed(1) : "50"}
+          sub={[slotLine("S_M", score.sM), slotLine("S_F*", score.sF), slotLine("S_D", score.sD)].join(" · ")}
+          detail={score.available ? undefined : <span className="text-rose-300">available: false</span>}
+        />
+        <MiniCard
+          label="QRA-Anker"
+          value={`Implied ${data.qra.impliedBillChangeBn}`}
+          sub={`Live ${live} vs ${data.qra.anchor30Bn.toFixed(1)} · Stand ${data.qra.asOf}, nicht Live`}
+          detail={(
+            <span className="inline-flex gap-1">
+              <YellowBadge text="QRA" />
+              {data.qra.stale ? <YellowBadge text="stale" /> : null}
+            </span>
+          )}
+        />
+        <MiniCard
+          label="Desk-Flag"
+          value={score.deskFromOps ? (score.deskFlag === 1 ? "1_desk" : "0") : "n/v"}
+          sub="aus Ops, nicht aus Kalender"
+        />
+      </div>
+      {data.frontEndImpulse.available ? (
+        <MiniCard
+          label="Front-End-Impuls"
+          value={formatBn(data.frontEndImpulse.fe30Bn)}
+          sub="FE_30"
+          detail={(
+            <span className="inline-flex gap-1">
+              <YellowBadge text="Policy" />
+              {data.netBillSupply.kennzeichnung === "scaled-from-monthly" && <YellowBadge text="scaled-from-monthly" />}
+            </span>
+          )}
+        />
+      ) : (
+        <div className="rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[11px] p-2" data-testid="fiscal-fe-unavailable">
+          Front-End-Impuls n/v
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function StablecoinLiquidityPanel() {
-  const { data, loading, error, reload } = useStablecoinLiquidity();
+  const news = useBtcNews();
+  const fiscal = useFiscalFrontend();
   const [scan, setScan] = useState<PolicyScanResponse | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -194,16 +649,15 @@ export function StablecoinLiquidityPanel() {
         if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
         const instruments = Array.isArray(json.instruments) ? json.instruments : [];
         const regulations = Array.isArray(json.regulations) ? json.regulations : [];
-        const priced = Array.isArray(json.priced) ? json.priced : [];
         setScan({
           ...json,
           instruments,
           regulations,
-          priced,
-          summary: typeof json.summary === "string" ? json.summary : null,
+          summary: typeof json.summary === "string" ? json.summary : json.note?.summary ?? null,
           dropped: json.dropped ?? 0,
         });
-        if (json.error && instruments.length === 0 && regulations.length === 0) setScanError(json.error);
+        const hasBody = Boolean(json.summary || json.note?.summary || json.measured);
+        if (json.error && !hasBody && instruments.length === 0 && regulations.length === 0) setScanError(json.error);
         setScanning(false);
         return;
       } catch (err: any) {
@@ -219,8 +673,36 @@ export function StablecoinLiquidityPanel() {
     setScanning(false);
   };
 
-  const llmOn = data?.llmAvailable === true;
+  const llmOn = news.llmAvailable === true;
   const showAnalysis = scan != null && !scanError;
+  const cited = (scan?.regulations ?? []).filter(reg => reg.confidence === "cited" && hasHttps(reg.evidence));
+  const events = collectPolicyEvents(scan?.regulations ?? [], scan?.instruments ?? []);
+  const note = scan?.note;
+
+  // PR 3 (Chat-Kontext): angezeigte, bereits geladene Werte veröffentlichen — keine neue Abfrage.
+  const chatLoaded = !news.loading || fiscal != null || scan != null;
+  const r1 = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null);
+  usePublishChatSection("btc", "3", chatLoaded ? {
+    newsAnzahl: news.loading ? null : news.items.length,
+    news: news.items.slice(0, 5).map(i => `${i.title} (${i.source}${i.sentiment ? `, ${i.sentiment}` : ""})`).join("; ").slice(0, 400) || null,
+    nettoBillAngebot30T_Mrd: r1(fiscal?.netBillSupply.nb30Bn), fedBillsDelta_Mrd: fiscal?.fedBills.available ? r1(fiscal.fedBills.deltaBn) : null,
+    adaptiveNoteS: fiscal?.adaptiveScore.available ? r1(fiscal.adaptiveScore.displayS) : null,
+    frontEndImpuls_Mrd: fiscal?.frontEndImpulse.available ? r1(fiscal.frontEndImpulse.fe30Bn) : null,
+    qraAnkerStand: fiscal?.qra.asOf ?? null,
+    kiZusammenfassung: showAnalysis ? (note?.summary || scan?.summary || null) : null,
+    kiZinsen: showAnalysis ? note?.ratesView ?? null : null, kiLiquiditaet: showAnalysis ? note?.liquidityView ?? null : null,
+    kiFiskal: showAnalysis ? note?.fiscalView ?? null : null, kiBtcImplikation: showAnalysis ? note?.btcImplication ?? null : null,
+    leitzinsPct: r1(scan?.measured?.policyRate), realzins10JPct: r1(scan?.measured?.realYield10y),
+    regulierungenBelegt: showAnalysis ? cited.length : null, politikEreignisse: showAnalysis ? events.length : null,
+    _auffaelligkeiten: [
+      news.error ? `News-Fehler: ${news.error}` : "",
+      fiscal && !fiscal.adaptiveScore.available ? "Adaptive Note nicht verfügbar (Anzeige 50)" : "",
+      fiscal && !fiscal.frontEndImpulse.available ? "Front-End-Impuls n/v" : "",
+      fiscal?.qra.stale ? "QRA-Anker veraltet (stale)" : "",
+      fiscal?.netBillSupply.kennzeichnung === "scaled-from-monthly" ? "Bill-Angebot aus Monatswert skaliert" : "",
+      scanError ? `KI-Analyse fehlgeschlagen: ${scanError}` : (!scan ? "KI-Makro-Notiz nicht abgerufen (n/a)" : ""),
+    ].filter(Boolean).join("; ") || null,
+  } : null);
 
   const kiButton = (
     <button
@@ -229,7 +711,7 @@ export function StablecoinLiquidityPanel() {
       disabled={scanning}
       onClick={() => runScan(true)}
       className="h-8 shrink-0 px-2.5 text-[11px] font-medium rounded-md transition-all flex items-center gap-1.5 border bg-violet-500/15 text-violet-400 border-violet-500/30 hover:bg-violet-500/25 disabled:opacity-70"
-      title={llmOn ? "Krypto-Regulierungen über OpenRouter abrufen" : "Startet den OpenRouter-Abruf. Fehlt der Schlüssel, erscheint der Fehler hier."}
+      title={llmOn ? "Makro-Notiz über OpenRouter abrufen" : "Startet den OpenRouter-Abruf. Fehlt der Schlüssel, erscheint der Fehler hier."}
     >
       {scanning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
       <span>KI</span>
@@ -238,92 +720,17 @@ export function StablecoinLiquidityPanel() {
   );
 
   return (
-    <SectionCard number={14} title="Krypto-Liquidität" actions={kiButton}>
+    <SectionCard number={3} title="Krypto-Liquidität" actions={kiButton}>
       <div className="space-y-4">
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Der KI-Abruf sucht neue Krypto-Regeln und Fiskalprogramme in den Amtshinweisen
-          und über die OpenRouter-Websuche. Leitzins, Realzins, die 10-Jahres-Rendite,
-          M2, TGA und die DefiLlama-Serien bleiben gemessen. Das Modell schreibt sie nicht um.
+          Nachrichten zu Bitcoin und Krypto. Der Server misst zuerst Leitzins, Realzins,
+          die 10-Jahres-Rendite, M2 und TGA über ein und zwei Jahre. Das Modell schreibt danach
+          die Notiz und darf nur diese Messung zitieren.
         </p>
 
-        {loading && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            Lade Liquiditätstracker von DefiLlama…
-          </div>
-        )}
+        {fiscal && <FiscalFrontendCards data={fiscal} />}
 
-        {!loading && error && (
-          <div className="flex items-start gap-2 text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-md p-3">
-            <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-            <div>
-              <div className="font-medium">Liquiditätstracker nicht verfügbar</div>
-              <div className="text-muted-foreground mt-0.5">{error}</div>
-              <button
-                onClick={reload}
-                className="mt-2 text-[11px] underline hover:no-underline text-foreground/80"
-              >
-                Erneut versuchen
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!loading && !error && data && !data.stablecoins.available && (
-          <div className="flex items-start gap-2 text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-md p-3">
-            <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-            <div>
-              <div className="font-medium">DefiLlama-API aktuell nicht erreichbar</div>
-              <div className="text-muted-foreground mt-0.5">
-                {data.stablecoins.error || "Unbekannter Fehler"} — es werden bewusst keine geschätzten
-                Zahlen angezeigt.
-              </div>
-            </div>
-          </div>
-        )}
-
-        {!loading && !error && data && data.stablecoins.available && (
-          <>
-            {data._servedFromDiskCacheAfterLiveFailure && (
-              <div className="text-[10px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25 rounded-md px-2 py-1.5">
-                Live-Abruf aktuell fehlgeschlagen ({data._liveFetchError || "unbekannt"}) — zeige letzten
-                erfolgreichen Cache-Stand.
-              </div>
-            )}
-
-            <div>
-              <div className="text-xs font-medium mb-2">Liquiditätstracker</div>
-              {data.defiTvl?.available && (
-                <div className="grid grid-cols-2 gap-2.5 mb-2.5">
-                  <MiniCard label="DeFi-TVL" value={formatUsdCompact(data.defiTvl.tvlUsd)} sub="DefiLlama, alle Ketten" />
-                  <MiniCard label="TVL-Δ (30T)" value={formatUsdCompact(data.defiTvl.change30dUsd)} sub="gemessen" />
-                </div>
-              )}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <MiniCard
-                  label="Stablecoin Total MCap"
-                  value={formatUsdCompact(data.stablecoins.totalMarketCapUsd)}
-                  sub={`${data.stablecoins.constituentCount ?? "?"} Coins (peggedUSD)`}
-                />
-                <MiniCard
-                  label="USDT (Tether)"
-                  value={formatUsdCompact(data.stablecoins.usdt?.circulatingUsd ?? null)}
-                  sub="DefiLlama, live"
-                />
-                <MiniCard
-                  label="USDC (Circle)"
-                  value={formatUsdCompact(data.stablecoins.usdc?.circulatingUsd ?? null)}
-                  sub="DefiLlama, live"
-                />
-                <MiniCard
-                  label="Stablecoin-Δ (30T)"
-                  value={formatUsdCompact(data.tBillDemand?.mcapChange30dUsd ?? null)}
-                  sub="DefiLlama, gemessen"
-                />
-              </div>
-            </div>
-          </>
-        )}
+        <BtcNewsPanel items={news.items} loading={news.loading} error={news.error} />
 
         {scanning && (
           <div
@@ -350,13 +757,45 @@ export function StablecoinLiquidityPanel() {
 
         {!scanning && !scan && !scanError && (
           <div className="text-[11px] text-muted-foreground border border-dashed border-violet-500/30 rounded-md px-3 py-2">
-            Noch keine KI-Analyse. Der violette Button startet den Abruf für Krypto-Regulierungen.
+            Noch keine KI-Analyse. Der violette Button startet die Notiz aus Messung und belegten Regeln.
           </div>
         )}
 
         {showAnalysis && scan && (
-          <div className="border-t border-border/60 pt-3 space-y-2" data-testid="panel-policy-analysis">
-            <div className="text-xs font-medium">Krypto-Regulierungen</div>
+          <div className="border-t border-border/60 pt-3 space-y-3" data-testid="panel-policy-analysis">
+            <div className="rounded-lg border border-border/40 bg-card/30 p-4" data-testid="panel-policy-note">
+              <div className="text-[10px] text-foreground/40 uppercase tracking-wider mb-2">Makro-Notiz</div>
+              <p className="text-xs text-foreground/85 leading-relaxed" data-testid="text-policy-summary">
+                {note?.summary || scan.summary || "Die Analyse ist gelaufen. Eine Zusammenfassung wurde nicht geliefert."}
+              </p>
+              {(note?.ratesView || note?.liquidityView || note?.fiscalView) && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">
+                  {note?.ratesView && <NoteBlock label="Zinsen" content={note.ratesView} />}
+                  {note?.liquidityView && <NoteBlock label="Liquidität" content={note.liquidityView} />}
+                  {note?.fiscalView && <NoteBlock label="Fiskal & Regulierung" content={note.fiscalView} />}
+                </div>
+              )}
+              {Array.isArray(note?.keyDrivers) && note.keyDrivers.length > 0 && (
+                <div className="mt-4">
+                  <div className="text-[10px] text-foreground/40 uppercase tracking-wider mb-1.5">Key Drivers</div>
+                  <ul className="space-y-1">
+                    {note.keyDrivers.map((driver, i) => (
+                      <li key={i} className="text-[11px] text-foreground/75 flex gap-2">
+                        <ChevronRight className="w-3 h-3 shrink-0 mt-0.5 text-violet-400" />
+                        {driver}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {note?.btcImplication && (
+                <div className="mt-3">
+                  <div className="text-[10px] text-foreground/40 uppercase tracking-wider mb-1.5">Implikation für BTC</div>
+                  <p className="text-[11px] text-foreground/75 leading-relaxed">{note.btcImplication}</p>
+                </div>
+              )}
+            </div>
+
             <div className="text-[10px] text-muted-foreground" data-testid="text-policy-scan-meta">
               {scan.modelUsed ?? "kein Modell"}
               {" · "}
@@ -364,106 +803,22 @@ export function StablecoinLiquidityPanel() {
               {" · "}
               verworfen {scan.dropped}
               {" · "}
-              {(scan.regulations ?? []).filter(r => r.confidence === "estimated").length} unbestätigt
-              {" · "}
-              {scan.instruments.length} belegt
+              {cited.length} belegt
             </div>
-            {scan.measured && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="text-measured-rates">
-                <MiniCard label="Leitzins" value={formatPct(scan.measured.policyRate)} sub="FRED, gemessen" />
-                <MiniCard label="Realzins 10Y" value={formatPct(scan.measured.realYield10y)} sub="FRED, gemessen" />
-                <MiniCard label="10-Jahres-Rendite" value={formatPct(scan.measured.dgs10)} sub="FRED, gemessen" />
-                <MiniCard label="M2" value={formatUsdCompact(scan.measured.m2Bn == null ? null : scan.measured.m2Bn * 1e9)} sub="FRED, gemessen" />
-              </div>
-            )}
+
+            {scan.measured && <MeasuredFredCards measured={scan.measured} />}
+
             {scan.error && (
               <div className="text-[11px] text-amber-700 dark:text-amber-400" data-testid="text-policy-scan-error-inline">
                 {scan.error}
               </div>
             )}
-            <p className="text-xs leading-relaxed" data-testid="text-policy-summary">
-              {scan.summary?.trim()
-                ? scan.summary
-                : scan.instruments.length === 0
-                  ? "Die Analyse ist gelaufen. Keine belegte Krypto-Regulierung wurde behalten."
-                  : "Die Analyse ist gelaufen. Eine Zusammenfassung wurde nicht geliefert."}
-            </p>
-            {scan.effects?.treasuryBuybackCapBn != null && (
-              <div className="text-xs text-muted-foreground" data-testid="text-treasury-cap">
-                Treasury-Cap {scan.effects.treasuryBuybackCapBn} Mrd.
-                {scan.effects.treasuryDurationActive ? " · Duration an" : " · unter 4 Mrd."}
-              </div>
-            )}
-            {(scan.regulations ?? []).length > 0 && (
-              <div className="space-y-2" data-testid="list-policy-regulations">
-                {(scan.regulations ?? []).map(reg => {
-                  const channels = Object.entries(reg.channels ?? {})
-                    .map(([k, v]) => `${CHANNEL_LABEL[k] ?? k}: ${v}`)
-                    .join(", ");
-                  const unconfirmed = reg.confidence !== "cited";
-                  return (
-                    <div key={reg.id} className="rounded-md border border-border bg-muted/20 p-3 text-[11px] space-y-1">
-                      <div className="font-medium">
-                        {reg.title}
-                        <span className={unconfirmed ? "text-violet-400" : "text-muted-foreground"}>
-                          {" · "}
-                          {unconfirmed ? "unbestätigt" : "mit Quelle"}
-                        </span>
-                      </div>
-                      <div className="text-muted-foreground">
-                        {OFFICE_LABEL[reg.office] ?? reg.office}
-                        {reg.instrumentType ? ` · ${TYPE_LABEL[reg.instrumentType] ?? reg.instrumentType}` : ""}
-                        {` · ${reg.status}`}
-                        {channels ? ` · ${channels}` : ""}
-                      </div>
-                      {reg.note && <div className="text-muted-foreground">{reg.note}</div>}
-                      {reg.evidence?.[0] && (
-                        <a className="underline text-foreground/80" href={reg.evidence[0].url} target="_blank" rel="noreferrer">
-                          {reg.evidence[0].source} · {reg.evidence[0].date}
-                        </a>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {scan.instruments.length === 0 && (
+
+            <PolicyEventGrid events={events} />
+
+            {events.length === 0 && (
               <div className="text-[11px] text-muted-foreground" data-testid="text-policy-empty">
-                {(scan.regulations ?? []).some(r => r.confidence === "cited")
-                  ? "Gefundene Dokumente haben noch keinen belegten Status. Sie ändern den Score nicht."
-                  : (scan.regulations ?? []).length > 0
-                    ? "Kein Eintrag mit Quelle, https-Adresse und Datum. Unbestätigte Regeln ändern den Score nicht."
-                    : "Kein Instrument mit Quelle, https-Adresse und Datum."}
-              </div>
-            )}
-            {scan.instruments.length > 0 && (
-              <div className="space-y-2" data-testid="list-policy-instruments">
-                {scan.instruments.map(inst => {
-                  const priced = (scan.priced ?? []).find(p => p.id === inst.id);
-                  const channels = Object.entries(inst.channels ?? {})
-                    .map(([k, v]) => `${CHANNEL_LABEL[k] ?? k}: ${v}`)
-                    .join(", ");
-                  return (
-                    <div key={inst.id} className="rounded-md border border-border bg-muted/20 p-3 text-[11px] space-y-1">
-                      <div className="font-medium">
-                        {inst.title ? `${inst.title} · ` : ""}
-                        {OFFICE_LABEL[inst.office] ?? inst.office} · {inst.instrumentType} · {inst.status}
-                        {inst.officeHolder ? ` · ${inst.officeHolder}` : ""}
-                      </div>
-                      {channels && <div className="text-muted-foreground">{channels}</div>}
-                      <div className="text-muted-foreground">
-                        Eingepreist {priced?.pricedInPct == null ? "—" : `${priced.pricedInPct}%`}
-                        {" · "}Halbwertzeit {priced?.halfLifeDays == null ? "—" : `${priced.halfLifeDays} Tage`}
-                        {" · "}Rest {priced?.residual == null ? "—" : priced.residual.toFixed(3)}
-                      </div>
-                      {inst.evidence?.[0] && (
-                        <a className="underline text-foreground/80" href={inst.evidence[0].url} target="_blank" rel="noreferrer">
-                          {inst.evidence[0].source} · {inst.evidence[0].date}
-                        </a>
-                      )}
-                    </div>
-                  );
-                })}
+                Kein Instrument mit Quelle, https-Adresse und Datum.
               </div>
             )}
           </div>

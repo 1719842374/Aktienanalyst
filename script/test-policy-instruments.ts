@@ -12,13 +12,17 @@ import {
   type PolicyInstrument,
 } from "../server/policy-instruments";
 import { buildPolicyScanPrompt, policyScanIsCacheable } from "../server/crypto-regulation-llm";
+import { emptyReading, type SeriesDirectionReading } from "../server/policy-scan-windows";
 import {
+  applyNoticeTitles,
   fallbackScanSummary,
   isRefusalSummary,
   mergeByTitle,
   noticesToRegulationPayload,
   parseFederalRegisterPage,
 } from "../server/crypto-regulation-sources";
+import { filterBtcNewsItems, btcSourceRole } from "../shared/btc-source-policy";
+import { canonicalDocumentTitle, usableEventSentences } from "../shared/policy-event-copy";
 import { defiTvlFromSeries, estimateTBillDemand, type StablecoinMarketSnapshot } from "../server/stablecoin-liquidity";
 
 let failed = 0;
@@ -145,21 +149,18 @@ const demand = estimateTBillDemand(snapshot);
 ok("Schaetzanteile gehen nicht in den Bedarf", demand.estimatedTBillDemandUsd == null && demand.dynamicMultiplier == null);
 ok("30-Tage-Aenderung bleibt gemessen", demand.mcapChange30dUsd === 10e9);
 
+function reading(latest: number): SeriesDirectionReading {
+  return { ...emptyReading(), latest };
+}
+
 const prompt = buildPolicyScanPrompt({
   asOf: "2026-09-30",
   jurisdiction: "US",
-  stablecoinMcapUsd: 1,
-  mcapChange30dUsd: 2,
-  usdtMcapUsd: 3,
-  usdcMcapUsd: 4,
-  defiTvlUsd: 95e9,
-  defiTvlChange30dUsd: 15e9,
-  tgaBn: 5,
-  dgs10: 4.1,
-  dgs10History: [],
-  policyRate: 4.3,
-  realYield10y: 1.9,
-  m2Bn: 6,
+  policyRate: reading(4.3),
+  realYield10y: reading(1.9),
+  dgs10: reading(4.1),
+  m2Bn: reading(6),
+  tgaBn: reading(5),
 }, [
   {
     title: "Beispielregel aus der Amtssuche",
@@ -174,21 +175,44 @@ const banned = ["Trump", "OBBBA", "Ishiba", "Bessent", "GENIUS"];
 ok("Prompt enthaelt keine fest eingetragenen Namen", banned.every(w => !prompt.includes(w)), banned.filter(w => prompt.includes(w)).join(","));
 ok("Prompt enthaelt das Datum und die gemessene Rendite", prompt.includes("2026-09-30") && prompt.includes("4.1"));
 ok(
-  "Prompt sucht Krypto-Regulierungen und den Liquiditaetstracker",
-  prompt.includes("Krypto-Regulierungen") && prompt.includes("Liquiditätstracker") && prompt.includes("Krypto-Liquidität"),
+  "Prompt sucht Krypto-Liquiditaet und nicht den Liquiditaetstracker",
+  prompt.includes("Krypto-Liquidität") && !prompt.includes("Liquiditätstracker"),
 );
 ok(
-  "gemessene TVL steht im Prompt",
-  prompt.includes("95000000000") && prompt.includes("15000000000"),
+  "Prompt behandelt Stablecoin-MCap und TVL nicht als Liquiditaetsthese",
+  !/defi|tvl|usdt|usdc/i.test(prompt)
+    && !/marktkapitalisierung|market cap|total mcap/i.test(prompt)
+    && !prompt.includes("95000000000"),
 );
 ok(
-  "Kanaele erklaeren Druck auf den Tracker",
-  ["cryptoLiquidity", "m2", "longYield", "tBillDemand"].every(ch => prompt.includes(ch)),
+  "Richtung folgt der Wirkung im Dokument",
+  prompt.includes("Die Richtung ist die Wirkung")
+    && prompt.includes("Stablecoin-Ausgabe")
+    && prompt.includes("Lizenz- oder Umsetzungsrahmen")
+    && prompt.includes("Eine Regel allein setzt keinen Kanal auf down")
+    && prompt.includes("verbietet, deckelt")
+    && !prompt.includes("GENIUS"),
+);
+ok(
+  "Kanaele bleiben die sechs Druckkanaele",
+  ["cryptoLiquidity", "m2", "longYield", "tBillDemand", "policyRate", "realYield"].every(ch => prompt.includes(ch)),
+);
+ok(
+  "Inflation und Zinsen folgen der Wirkung im Text",
+  prompt.includes("Preisdruck")
+    && prompt.includes("Zinsniveau")
+    && prompt.includes("inflation")
+    && prompt.includes("Ein Lizenz- oder Umsetzungsrahmen allein setzt inflation nicht")
+    && !prompt.includes("GENIUS"),
 );
 ok("Prompt verbietet das Ueberschreiben gemessener Zahlen", prompt.includes("überschreibe"));
 ok(
-  "Prompt verlangt eine deutsche Zusammenfassung und verbietet die leere Ablehnung",
-  prompt.includes("summary") && prompt.includes("zwei deutsche Sätze") && prompt.includes("Ablehnung ohne Titel ist ungültig"),
+  "Prompt verlangt hoechstens vier deutsche Saetze und verbietet die leere Ablehnung",
+  prompt.includes("summary") && prompt.includes("höchstens vier deutsche Sätze") && prompt.includes("Ablehnung ohne Titel ist ungültig"),
+);
+ok(
+  "Prompt fuellt unclear nicht auf",
+  prompt.includes("unclear nicht") && !prompt.includes("up|down|unclear"),
 );
 ok(
   "Prompt sucht Fiskalprogramm, Leitzins, Realzins und die 10-Jahres-Rendite",
@@ -196,8 +220,17 @@ ok(
 );
 ok("Amtshinweis steht im Prompt, kein fest eingetragener Gesetzesname", prompt.includes("Beispielregel aus der Amtssuche"));
 ok(
-  "Prompt verlangt regulations auch ohne URL",
-  prompt.includes("regulations") && prompt.includes("estimated") && prompt.includes("unbestätigt"),
+  "Prompt verlangt Titel mit https und Datum",
+  prompt.includes("regulations") && prompt.includes("https") && prompt.includes("Datum"),
+);
+ok(
+  "Prompt nennt die zitierbaren Medien und sperrt die Nachrichtenblogs",
+  ["reuters.com", "bloomberg.com", "ft.com", "theblock.co", "coindesk.com", "bitcoinmagazine.com", "blockworks.co", "messari.io", "glassnode.com", "decrypt.co", "blocktrainer.de"]
+    .every(host => prompt.includes(host))
+    && ["tagesschau.de", "cointelegraph.com", "newsbtc.com", "beincrypto.com", "ambcrypto.com"].every(host => prompt.includes(host))
+    && prompt.includes("Erfinde keine Adresse")
+    && !prompt.includes("FTX")
+    && !prompt.includes("Alameda"),
 );
 
 const estimatedOnly = {
@@ -240,6 +273,76 @@ const cited = parseRegulationNotes({
 ok(
   "https-Beleg setzt cited",
   cited.regulations[0]?.confidence === "cited" && cited.regulations[0]?.evidence.length === 1,
+);
+
+const padded = parseRegulationNotes({
+  regulations: [{
+    title: "Regel mit Quelle",
+    office: "regulator",
+    status: "enacted",
+    evidence: [evidence],
+    channels: { cryptoLiquidity: "up", m2: "unclear", longYield: "down" },
+  }],
+});
+ok(
+  "unclear wird nicht behalten",
+  padded.regulations[0]?.channels.cryptoLiquidity === "up"
+    && padded.regulations[0]?.channels.longYield === "down"
+    && padded.regulations[0]?.channels.m2 == null,
+  JSON.stringify(padded.regulations[0]?.channels),
+);
+
+const effectKept = parseRegulationNotes({
+  regulations: [
+    {
+      title: "Rahmen fuer Ausgabe und Reserven",
+      office: "legislature",
+      status: "enacted",
+      evidence: [evidence],
+      channels: { cryptoLiquidity: "up", policyRate: "down" },
+    },
+    {
+      title: "Verbot der Ausgabe",
+      office: "regulator",
+      status: "enacted",
+      evidence: [evidence],
+      channels: { cryptoLiquidity: "down" },
+    },
+  ],
+});
+ok(
+  "Parser dreht die Wirkung nicht um",
+  effectKept.regulations[0]?.channels.cryptoLiquidity === "up"
+    && effectKept.regulations[0]?.channels.policyRate === "down"
+    && effectKept.regulations[1]?.channels.cryptoLiquidity === "down"
+    && !JSON.stringify(effectKept).includes("GENIUS"),
+  JSON.stringify(effectKept.regulations.map(row => row.channels)),
+);
+
+const inflationKept = parseRegulationNotes({
+  regulations: [{
+    title: "Preisdruck aus dem Text",
+    office: "central_bank",
+    status: "enacted",
+    evidence: [evidence],
+    channels: { inflation: "up", policyRate: "down", inflationPad: "unclear", m2: "unclear" },
+  }, {
+    title: "Rahmen ohne Preisdruck",
+    office: "regulator",
+    status: "implementing",
+    evidence: [evidence],
+    channels: { cryptoLiquidity: "up", inflation: "unclear" },
+  }],
+});
+ok(
+  "Inflation bleibt nur die belegte Wirkung",
+  inflationKept.regulations[0]?.channels.inflation === "up"
+    && inflationKept.regulations[0]?.channels.policyRate === "down"
+    && inflationKept.regulations[0]?.channels.m2 == null
+    && inflationKept.regulations[1]?.channels.cryptoLiquidity === "up"
+    && inflationKept.regulations[1]?.channels.inflation == null
+    && !JSON.stringify(inflationKept).includes("unclear"),
+  JSON.stringify(inflationKept.regulations.map(row => row.channels)),
 );
 
 ok(
@@ -312,6 +415,58 @@ const merged = mergeByTitle(
   [{ title: "Payment Stablecoin Reserve Rule" }, { title: "nur modell" }],
 );
 ok("Modell und Amtssuche werden nach Titel zusammengefuehrt", merged.length === 2);
+const regUrl = "https://www.federalregister.gov/documents/2026/09/30/2026-20037/regulation-d-reserve-requirements-of-depository-institutions";
+const markdownTitle = `[federalregister.gov](${regUrl})`;
+const noticeTitle = "Regulation D: Reserve Requirements of Depository Institutions";
+ok(
+  "Markdown-Titel nimmt den Amtshinweis, sonst den Slug",
+  canonicalDocumentTitle(markdownTitle, regUrl, [{ title: noticeTitle, url: regUrl }]) === noticeTitle
+    && canonicalDocumentTitle(markdownTitle, regUrl, []) === "Regulation D Reserve Requirements of Depository Institutions"
+    && !canonicalDocumentTitle(markdownTitle, regUrl, []).includes("["),
+);
+const aligned = applyNoticeTitles(
+  [{ title: markdownTitle, evidence: [{ url: regUrl }] }],
+  [{ title: noticeTitle, url: regUrl }],
+);
+const slugOnly = mergeByTitle(
+  aligned,
+  [{ title: noticeTitle }],
+);
+ok(
+  "Modell-Link und Amtshinweis fallen auf denselben Dokumenttitel",
+  aligned[0]?.title === noticeTitle && slugOnly.length === 1,
+);
+ok(
+  "englischer Abstract faellt weg, deutscher Satz bleibt",
+  usableEventSentences("The Department of the Treasury is issuing this interim final rule on behalf of the Committee.") == null
+    && usableEventSentences("Die Federal Reserve erhoeht die Verzinsung von Reserveguthaben.") === "Die Federal Reserve erhoeht die Verzinsung von Reserveguthaben."
+    && usableEventSentences("Die Federal Reserve erhoeht die Verzinsung. The Committee is adopting interim procedural regulations and forms.") === "Die Federal Reserve erhoeht die Verzinsung.",
+);
+ok(
+  "Amtshinweis ohne Modell traegt keinen englischen Abstract",
+  fromNotices.regulations[0]?.note == null,
+);
+const keptNews = filterBtcNewsItems([
+  { title: "Wire", source: "Reuters", url: "https://news.google.com/rss/articles/reuters" },
+  { title: "Desk", source: "CoinDesk", url: "https://www.coindesk.com/policy/example" },
+  { title: "Mag", source: "Bitcoin Magazine", url: "https://bitcoinmagazine.com/markets/example" },
+  { title: "DE", source: "Blocktrainer", url: "https://www.blocktrainer.de/beispiel" },
+  { title: "Tag", source: "Tagesschau", url: "https://www.tagesschau.de/wirtschaft/krypto-100.html" },
+  { title: "CT", source: "Cointelegraph", url: "https://cointelegraph.com/news/example" },
+  { title: "NB", source: "NewsBTC", url: "https://www.newsbtc.com/news/example" },
+  { title: "BI", source: "BeInCrypto", url: "https://beincrypto.com/example" },
+  { title: "AMB", source: "AMBCrypto", url: "https://ambcrypto.com/example" },
+  { title: "YT", source: "YouTube", url: "https://www.youtube.com/watch?v=abc" },
+]);
+ok(
+  "Nachrichtenfilter behaelt die Quellenliste und wirft die Blogs raus",
+  keptNews.map(item => item.source).join(",") === "Reuters,CoinDesk,Bitcoin Magazine,Blocktrainer"
+    && btcSourceRole("https://www.reuters.com/markets/example", "Reuters") === "Wire"
+    && btcSourceRole("https://www.theblock.co/news/example", "The Block") === "Institution"
+    && btcSourceRole("https://www.blocktrainer.de/beispiel", "Blocktrainer") === "Bitcoin"
+    && btcSourceRole("https://www.federalregister.gov/documents/2026/06/22/example", "Federal Register") === "Primärquelle"
+    && btcSourceRole("https://cointelegraph.com/news/example", "Cointelegraph") == null,
+);
 ok("Ersatztext nennt keinen festen Gesetzesnamen", !["Trump", "OBBBA", "Ishiba", "Bessent", "GENIUS"].some(w => fallbackScanSummary(3).includes(w)));
 
 ok(

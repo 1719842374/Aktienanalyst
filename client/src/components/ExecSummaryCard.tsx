@@ -6,7 +6,17 @@
 import { useMemo } from "react";
 import { SectionCard } from "@/components/SectionCard";
 import type { StockAnalysis } from "../../../shared/schema";
+import { execEntryLinesFromFazit } from "@/lib/execEntryFromFazit";
 import { buildFazitSignal, prepareFazitMetrics } from "@/lib/fazit-signal";
+import { buildBiasDecision } from "../../../shared/bias-fixes";
+import { usePublishChatSection } from "@/lib/chatSectionData";
+import type { GBMMonteCarloResult } from "@/lib/calculations";
+import { execLageFromFazit } from "@/lib/execLageFromFazit";
+import { DividendNotableHint } from "@/components/sections/DividendYieldContext";
+import { PodcastPlayer } from "@/components/PodcastPlayer";
+import { FragilityMini } from "@/components/FragilityMini";
+import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
 export type ExecSummaryView = {
   headline?: string;
@@ -22,9 +32,18 @@ export type ExecSummaryView = {
   thesisLine?: string;
   upsideLine?: string;
   riskLine?: string;
+  modeLine?: string;
+  redFlags?: string[];
 };
 
-export function ExecSummaryCard({ data }: {
+export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, cardRefreshPending = false, cardGateEpoch = 0, fragilityRefreshing = false, onJumpToFragility }: {
+  /** Derselbe Monte-Carlo-Lauf wie S18/S20 – sonst eigener Zufallslauf, der an Schwellen kippen kann. */
+  sharedMonteCarlo?: GBMMonteCarloResult | null;
+  podcastCard?: PodcastCardValuation | null;
+  cardRefreshPending?: boolean;
+  cardGateEpoch?: number;
+  fragilityRefreshing?: boolean;
+  onJumpToFragility?: () => void;
   data: StockAnalysis & {
     execSummary?: ExecSummaryView | null;
     growthThesis?: string | null;
@@ -32,16 +51,22 @@ export function ExecSummaryCard({ data }: {
   };
 }) {
   const s = data?.execSummary;
+  // Lage-Satz: DCF wie S6 (Fazit-Quelle), Währung DCF=statementCurrency, Kurs=Listing.
+  const lage = useMemo(() => (data ? execLageFromFazit(data) : null), [data]);
+
+  const bias = useMemo(() => {
+    try { return buildBiasDecision(data); } catch { return null; }
+  }, [data]);
 
   const fazit = useMemo(() => {
     if (!data) return null;
     try {
-      const metrics = prepareFazitMetrics(data);
+      const metrics = prepareFazitMetrics(data, sharedMonteCarlo);
       return buildFazitSignal({ data, ...metrics });
     } catch {
       return null;
     }
-  }, [data]);
+  }, [data, sharedMonteCarlo]);
 
   const downsideRisks = useMemo(() => {
     const risks = Array.isArray(data?.risks) ? [...data.risks] : [];
@@ -55,6 +80,25 @@ export function ExecSummaryCard({ data }: {
       .slice(0, 3);
   }, [data?.risks]);
 
+  // Entry-Sätze (Nachkaufen unter …, CRV 3:1) aus derselben Quelle wie S17-Fazit/PDF/Chat (shared/fazit-entry).
+  const entryLines = useMemo(() => (data ? execEntryLinesFromFazit(data) : null), [data]);
+
+  // Chat-Kontext (S1): genau die hier angezeigten Werte — Ampel, Signal-Score, Bewertungsbasis/Upside.
+  const r2 = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+  usePublishChatSection("stock", "1", s && fazit ? {
+    ampel: fazit.rating, // = Kopf-Ampel (Fazit-Signal); Gesamtscore separat als gesamtscore_0bis10
+    fazitAmpel: fazit.rating,
+    signalScore: `${fazit.positive.length} positiv / ${fazit.negative.length} negativ / ${fazit.neutral.length} neutral = ${fazit.rating}`,
+    bewertungsBasis: bias ? bias.valuationBaseLabel : null,
+    bewertungsBasisProAktie: bias ? r2(bias.decisionPerShare) : null,
+    upsidePct: bias ? r2(bias.decisionUpsidePct) : null,
+    positiveGbSummePct: bias ? r2(bias.positiveGbSum) : null,
+    gesamtscore_0bis10: bias ? r2(bias.overallScore) : null,
+    redFlags: (bias?.redFlags ?? s.redFlags ?? []).join(" · ") || null,
+    negativeFaktoren: fazit.negative.join(" | ") || null,
+    positiveFaktoren: fazit.positive.join(" | ") || null,
+  } : null);
+
   if (!s || !fazit) return null;
 
   const thesis = (typeof data.growthThesis === "string" && data.growthThesis.trim().length >= 80)
@@ -64,18 +108,66 @@ export function ExecSummaryCard({ data }: {
   return (
     <SectionCard number={1} title="Executive Summary" defaultOpen>
       <div className="space-y-3 text-sm" data-testid="exec-summary-card">
+        <DividendNotableHint data={data} />
         <div className={`rounded-md border px-3 py-2 flex items-center justify-between gap-2 ${fazit.ratingBg}`}>
+          {/* Ampel = Fazit-Signal-Score (buildFazitSignal, identisch S20-Fazit / Kasten unten).
+              Nicht bias.overallRating: der Gesamtscore haengt an spaet nachgeladenen
+              Management-/Thesis-Scores und kippte je nach Ladezeitpunkt (375 vs. 1440 px). */}
           <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Ampel (S17)</span>
           <span className={`text-sm font-bold ${fazit.ratingColor}`} data-testid="exec-summary-ampel">{fazit.rating}</span>
         </div>
 
-        {s.headline && (
-          <p className="font-semibold text-foreground tracking-tight" data-testid="exec-summary-headline">
-            {s.headline}
-          </p>
+        {s.headline ? (
+          <div className="flex flex-col gap-y-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:gap-x-4" data-testid="podcast-headline-wrap">
+            <p className="font-semibold text-foreground tracking-tight min-w-0 max-w-full break-words" data-testid="exec-summary-headline">
+              {s.headline}
+            </p>
+            <PodcastPlayer
+              ticker={data.ticker}
+              asOfLabel={formatPodcastAsOf(data.dataTimestamp ?? "", "")}
+              priceLabel={Number.isFinite(data.currentPrice) ? formatPodcastPrice(data.currentPrice) : ""}
+              podcastCard={podcastCard}
+              cardRefreshPending={cardRefreshPending}
+              cardGateEpoch={cardGateEpoch}
+            />
+            <FragilityMini
+              fragility={data.fragility}
+              refreshing={fragilityRefreshing}
+              onJump={onJumpToFragility ?? (() => {})}
+              layout="side"
+            />
+          </div>
+        ) : (
+          <div className="flex sm:justify-end" data-testid="fragility-mini-row">
+            <FragilityMini
+              fragility={data.fragility}
+              refreshing={fragilityRefreshing}
+              onJump={onJumpToFragility ?? (() => {})}
+              layout="below"
+            />
+          </div>
         )}
-        {s.upsideLine && (
-          <p className="text-xs text-emerald-400/90 font-medium" data-testid="exec-summary-upside">{s.upsideLine}</p>
+        {(bias?.modeLabel || s.modeLine) && (
+          <p className="text-[11px] text-muted-foreground" data-testid="exec-summary-mode">{bias?.modeLabel ?? s.modeLine}</p>
+        )}
+        {bias?.narrative && bias.narrative.length > 0 && (
+          <div className="space-y-1" data-testid="exec-summary-bias">
+            {bias.narrative.map((line, i) => (
+              <p key={`bias-${i}`} className="text-xs text-foreground/85 leading-relaxed">{line}</p>
+            ))}
+          </div>
+        )}
+        {(bias?.redFlags?.length || s.redFlags?.length) ? (
+          <p className="text-xs text-red-400" data-testid="exec-summary-red-flags">
+            Red Flags: {(bias?.redFlags ?? s.redFlags ?? []).join(" · ")}
+          </p>
+        ) : null}
+        {(bias?.modeLabel || s.upsideLine) && (
+          <p className="text-xs text-emerald-400/90 font-medium" data-testid="exec-summary-upside">
+            {bias
+              ? `${bias.modeLabel} · Basis: ${bias.valuationBaseLabel} ${bias.decisionPerShare.toFixed(2)} · positive GB ${bias.positiveGbSum >= 0 ? "+" : ""}${bias.positiveGbSum.toFixed(1)}% · Upside ${bias.decisionUpsidePct >= 0 ? "+" : ""}${bias.decisionUpsidePct.toFixed(1)}%`
+              : s.upsideLine}
+          </p>
         )}
         {thesis ? (
           <div className="rounded-md border border-border/50 bg-muted/20 p-3" data-testid="exec-summary-thesis">
@@ -189,11 +281,11 @@ export function ExecSummaryCard({ data }: {
 
         <div className="space-y-2 border-t border-border/60 pt-3">
           <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">Lage / Bruch / Handlung</div>
-          {s.fazit?.lage && <p className="leading-relaxed text-foreground/90">{s.fazit.lage}</p>}
+          {(lage ?? s.fazit?.lage) && <p className="leading-relaxed text-foreground/90" data-testid="exec-summary-lage">{lage ?? s.fazit?.lage}</p>}
           {s.fazit?.bruch && <p className="leading-relaxed text-foreground/90">{s.fazit.bruch}</p>}
-          {s.fazit?.handlung && <p className="leading-relaxed text-foreground/90">{s.fazit.handlung}</p>}
+          {(entryLines?.handlung ?? s.fazit?.handlung) && <p className="leading-relaxed text-foreground/90" data-testid="exec-summary-handlung">{entryLines?.handlung ?? s.fazit?.handlung}</p>}
           {s.posLine && <p className="leading-relaxed text-foreground/90">{s.posLine}</p>}
-          {s.crvLine && <p className="leading-relaxed text-foreground/90">{s.crvLine}</p>}
+          {(entryLines?.crvLine ?? s.crvLine) && <p className="leading-relaxed text-foreground/90" data-testid="exec-summary-crv">{entryLines?.crvLine ?? s.crvLine}</p>}
           {s.crossLine ? <p className="leading-relaxed text-foreground/90">{s.crossLine}</p> : null}
           {s.callLine && <p className="leading-relaxed text-muted-foreground">{s.callLine}</p>}
         </div>

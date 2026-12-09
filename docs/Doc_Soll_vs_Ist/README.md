@@ -21,21 +21,16 @@
 
 | Spec (Root) | Soll | Ist Code + UI | Ampel |
 |-------------|------|---------------|-------|
-| [WORK_PORTFOLIO_BACKTEST.md](../../WORK_PORTFOLIO_BACKTEST.md) | Equity, α/β/IR, Underwater, Capture | Panel da; braucht Positionen+OHLCV; Rest-DoD | `🟡` |
-| [WORK_DATA_SOURCES_LIQUIDITY_BRIEFING.md](../../WORK_DATA_SOURCES_LIQUIDITY_BRIEFING.md) | Katalog + Fetch | nur Markdown | `⬜` |
-| [WORK_FISCAL_FRONTEND_ADAPTIVE.md](../../WORK_FISCAL_FRONTEND_ADAPTIVE.md) | s(z), kein Kalender | `BESSENT_WINDOW` in `liquidity-regime-math.ts` | `⬜` |
-| [WORK_RESEARCHER_LIQUIDITY_INDEX.md](../../WORK_RESEARCHER_LIQUIDITY_INDEX.md) | LI US/EU/ASIA | C2 nur US | `⬜` |
-| [WORK_LIQUIDITY_INDEX_REGIONAL_BOOKS.md](../../WORK_LIQUIDITY_INDEX_REGIONAL_BOOKS.md) | Buch M/F EZ/JP | kein Katalog | `⬜` |
-| [WORK_LIQUIDITY_INDEX_STOCKS_VELOCITY.md](../../WORK_LIQUIDITY_INDEX_STOCKS_VELOCITY.md) | r, V, π, T½ | M2V US + Eimer 0.02 | `⬜` |
-| [WORK_RESEARCHER_BRIEFING_REGIONAL.md](../../WORK_RESEARCHER_BRIEFING_REGIONAL.md) | 3 Regionen + Spillover | ein Prompt, NEW=`high` | `⬜` |
-| [WORK_VALUECHAIN_SECTOR_ROTATION.md](../../WORK_VALUECHAIN_SECTOR_ROTATION.md) | Rang 1–9 | 1–6 live; **Rang 7–9** xyflow blockiert | `🟡` blockiert |
-| [WORK_RECESSION_MARKET_CHARTS.md](../../WORK_RECESSION_MARKET_CHARTS.md) | VIX-Pane + PEG-Click + FINRA | VIX/VSTOXX/realized live (US/EU/AS); PEG-Click + FINRA offen | `🟡` |
-| [WORK_RECESSION_2008_DRIVERS_LLM.md](../../WORK_RECESSION_2008_DRIVERS_LLM.md) | SLOOS/Price-Rent/TED + OpenRouter-Driver | Hormuz-(A) Essay gelöscht (#59); **`recession-drivers.ts` fehlt** (B) | `🟡` |
-| [WORK_RECESSION_FRED_SAHM.md](../../WORK_RECESSION_FRED_SAHM.md) | adaptive FRED + Sahm s(z) | Spec | `⬜` |
-| [WORK_RECESSION_RATE_OIL_BRIDGE.md](../../WORK_RECESSION_RATE_OIL_BRIDGE.md) | Zins-Brücke + Öl | Spec | `⬜` |
-| [WORK_RECESSION_SOURCES.md](../../WORK_RECESSION_SOURCES.md) | Quellenkatalog | Spec | `⬜` |
-| [WORK_PEER_ADAPTIVE.md](../../WORK_PEER_ADAPTIVE.md) | 2-Hop+Industry | Spec; Hardcode-Map lebt | `⬜` |
-| [WORK_PEER_PRICING_POWER.md](../../WORK_PEER_PRICING_POWER.md) | Relativ nur Low-Moat | Spec Companion | `⬜` |
+| [fertig_WORK_PORTFOLIO_BACKTEST.md](../../fertig_WORK_PORTFOLIO_BACKTEST.md) | Equity, α/β/IR, Underwater, Capture | Panel da; braucht Positionen+OHLCV; Rest-DoD | `🟡` |
+| [Offen_WORK_DATA_SOURCES_LIQUIDITY_BRIEFING.md](../../Offen_WORK_DATA_SOURCES_LIQUIDITY_BRIEFING.md) | Katalog + Fetch | nur Markdown | `⬜` |
+| [Offen_WORK_FISCAL_FRONTEND_ADAPTIVE.md](../../Offen_WORK_FISCAL_FRONTEND_ADAPTIVE.md) | s(z), N^b, FE, QRA-Anker | Route + Karten; GIS-Slot bei FE.available; Cron/QRA-LLM optional, nicht gebaut; Datei bleibt Offen_; Macro-Slot auf #/btc geprüft | `🟡` |
+| [Offen_WORK_RESEARCHER_LIQUIDITY_INDEX.md](../../Offen_WORK_RESEARCHER_LIQUIDITY_INDEX.md) | LI US/EU/ASIA | C2 nur US | `⬜` |
+| [fertig_WORK_LIQUIDITY_INDEX_REGIONAL_BOOKS.md](../../fertig_WORK_LIQUIDITY_INDEX_REGIONAL_BOOKS.md) | Buch M/F EZ/JP | `CATALOG` + `?region=` `books.M`/`books.F`; Panel offen | `🟡` |
+| [Offen_WORK_LIQUIDITY_INDEX_STOCKS_VELOCITY.md](../../Offen_WORK_LIQUIDITY_INDEX_STOCKS_VELOCITY.md) | r, V, π, T½ | M2V US + Eimer 0.02 | `⬜` |
+| [Offen_WORK_RESEARCHER_BRIEFING_REGIONAL.md](../../Offen_WORK_RESEARCHER_BRIEFING_REGIONAL.md) | 3 Regionen + Spillover | ein Prompt, NEW=`high` | `⬜` |
+| [Offen_WORK_VALUECHAIN_SECTOR_ROTATION.md](../../Offen_WORK_VALUECHAIN_SECTOR_ROTATION.md) | Rang 1–9 | 1–6 live; **Rang 7–9** Code (xyflow, Redis optional); Live dieses Rangs offen | `🟡` |
+| [Offen_WORK_RECESSION_FRED_SAHM.md](../../Offen_WORK_RECESSION_FRED_SAHM.md) | adaptive FRED + Sahm s(z) | Spec | `⬜` |
+| [Offen_WORK_RECESSION_SOURCES.md](../../Offen_WORK_RECESSION_SOURCES.md) | Quellenkatalog | Spec | `⬜` |
 | Performance-Chart 4 Toggles (#71) | Ein/Aus + Bench-Kurs | UI da (`60aeeb2`); OHLCV-Honesty #74; Chart oft weiter leer | `🟡` |
 | thin-series Prävention (#87) | dünne Serie aus Backtest-Intersection | Code `2fb8b70a`; healthy 251d OK; thin-Banner nicht repro auf Live | `🟡` PARTIAL |
 
@@ -47,10 +42,10 @@ Detail Exec: [WORK_EXEC_SUMMARY.md](./WORK_EXEC_SUMMARY.md) · FactPack [FACTPAC
 
 | Spec (Root) | Code / Live |
 |-------------|-------------|
-| [WORK_EXEC_SUMMARY.md](../../WORK_EXEC_SUMMARY.md) | Exec-Karte über S1 live (#58); #69 Ampel+KI+FS Live PASS (XOM, FMP Premium) |
+| [fertig_WORK_EXEC_SUMMARY.md](../../fertig_WORK_EXEC_SUMMARY.md) | Exec-Karte über S1 live (#58); #69 Ampel+KI+FS Live PASS (XOM, FMP Premium) |
 | Portfolio Dual-Line (#70) | `benchPct` vs Performance live (`358681a`) |
 | Dashboard-Badges 1–20 (#72) | Exec=1, FS=4, Tech=12 · Live PASS Bundle `index-PW9HgI6J.js` @ `22d4af9`+ |
-| [WORK_THESIS_LAB.md](../../WORK_THESIS_LAB.md) | `/#/lab` + 6 Fixtures Live PASS (`22d4af9`, #73) |
+| [fertig_WORK_THESIS_LAB.md](../../fertig_WORK_THESIS_LAB.md) | `/#/lab` + 6 Fixtures Live PASS (`22d4af9`, #73) |
 | Batch A (#74) | OHLCV honesty / Search / Error-UI / Recession · `e8ebd35c` · Fake-OK `bars=[]` source:fmp fixed · Live ✅ |
 | Moat Ökosystem-Chip (#75) | Chip nur bei `hasEcosystem` · `08d82b2` · Live ✅ nach Deploy |
 | DCF Default Markt-β (#76) | Default β = Markt-β · `ef0f31e` · Live ✅ nach Deploy |
@@ -69,32 +64,37 @@ Detail Exec: [WORK_EXEC_SUMMARY.md](./WORK_EXEC_SUMMARY.md) · FactPack [FACTPAC
 | KI-N/A matrix Section7 (#100) | `c365c945` · Live ✅ PASS Bundle `index-MIF1Ml5X.js`. Spalten Segment\|Rev.\|Anteil\|Wachstum\|TAM\|CAGR\|Anteil am TAM\|vs.TAM; Idle-Button exakt „N/A mit KI schätzen“; fail-closed UI: Fill → „KI-Schätzung unvollständig — nichts übernommen“, kein Overlay/Badge, N/A unverändert. Soft: Success-Badge `KI ✓` in Dual-DoD nicht geübt. Soft-Note API: Body `{}` → HTTP 400 `BAD_REQUEST` „Keine N/A-Zellen“ — erwartet (keine Segments/keine N/A); 422 `INCOMPLETE_FILL` nur nach LLM mit Rest-n/a ≠ 0. Shots+Probe `/workspace/dod-100-ki-na/`. |
 | KI-N/A-Fill Segment-TAM (#93) | `7574b12d` · Label Soft → ✅ via #100: Idle-Label Spec „N/A mit KI schätzen“. Behavior+API war schon PASS (MSFT amber ~59%; KI nur unmatched + violet Badge; Catalog-Coverage unverändert; Clear → n/a; core 58.5%/unreliable/`tamTotal=null`). Soft: violet KI-Badge Success-Pfad nicht in Dual-DoD geübt. |
 | Miner Observability (#103) | `e2bc69a2` · Live ✅ PASS (server-only; Bundle `index-MIF1Ml5X.js` unverändert). Codes `MEMPOOL_HTTP`/`MEMPOOL_TIMEOUT`/`MEMPOOL_NETWORK`/`INSUFFICIENT_HASHRATE`/`PARSE`/`UNKNOWN`; 1× Retry transient 400ms; Stale-Cache-on-Error → 200 + `stale:true` wenn Prior-Success, sonst 503 mit `error`+`code`(+`cause`). Dateien `server/btc-miner.ts`, `server/routes.ts` (+`minerUnavailableBody`), `script/test-btc-miner-observability.ts` 43/43. UI `Section13Miner` unverändert. Soft-Note: Live Soft-Probe `POST /api/btc-miner` → 503 `code=MEMPOOL_NETWORK` `cause=fetch failed` = Render→mempool Egress, kein Code-Delete. Kernformeln Breakeven/Puell/Hash Ribbons/`classifyMinerZone` unberührt. |
-| [WORK_PEER_ROIC_SANITY.md](../../WORK_PEER_ROIC_SANITY.md) | sanitizeRoic intact · Tip ≡ `4bdc1f8` (kein Delete) · wieder da nach FMP Premium |
+| [fertig_WORK_PEER_ROIC_SANITY.md](../../fertig_WORK_PEER_ROIC_SANITY.md) | sanitizeRoic intact · Tip ≡ `4bdc1f8` (kein Delete) · wieder da nach FMP Premium |
 | [FACTPACK_LLM.md](./FACTPACK_LLM.md) | Analyze-Hook + UI live (#57) |
-| [WORK_RECESSION_RSI_MACD.md](../../WORK_RECESSION_RSI_MACD.md) | Dashboard-Wire + Pane live |
-| [WORK_RECESSION_MARKET_CHARTS.md](../../WORK_RECESSION_MARKET_CHARTS.md) | Vol-Pane: US FRED VIXCLS · EU VSTOXX STOXX `h_v2tx.txt` (#66 Live vol≈942) · AS realized20 |
-| [WORK_PORTFOLIO.md](../../WORK_PORTFOLIO.md) | CAPM/Kelly + E[r]-KPI |
-| [WORK.md_portfolio_3](../../WORK.md_portfolio_3) §6 | `GET /api/ohlcv` + Long-Map live — Tester AAPL 1Y/2Y PASS @ `6a1807b` (#61) |
-| [WORK_RESEARCHER_LIQUIDITY_REGIME.md](../../WORK_RESEARCHER_LIQUIDITY_REGIME.md) | C2 US GET `/api/researcher/liquidity` |
-| [WORK_STABLECOIN_TBILL_GENIUS.md](../../WORK_STABLECOIN_TBILL_GENIUS.md) | DefiLlama live; GENIUS-Score manuell |
-| [WORK_ANALYZE_DISK_CACHE.md](../../WORK_ANALYZE_DISK_CACHE.md) | L1+L2 |
-| [WORK_IMPLEMENTIERUNG_ANALYZE_CACHE.md](../../WORK_IMPLEMENTIERUNG_ANALYZE_CACHE.md) | Wiring |
-| [WORK_ANTIBIAS_DCF.md](../../WORK_ANTIBIAS_DCF.md) | inverted DCF |
-| [WORK_REVERSE_DCF_BRIDGE.md](../../WORK_REVERSE_DCF_BRIDGE.md) | fiscal-bridge |
-| [WORK_BIAS_FIXES_INVERSE_DCF.md](../../WORK_BIAS_FIXES_INVERSE_DCF.md) | Tabelle Π / E[R]_BL + MC-Cards, kein Scatter; Frontier ≥3 |
-| [WORK_LYNCH_DCF_PARAMS_AND_GSTAR.md](../../WORK_LYNCH_DCF_PARAMS_AND_GSTAR.md) | Defaults |
-| [WORK_RESEARCHER_PORTFOLIO.md](../../WORK_RESEARCHER_PORTFOLIO.md) | P1/P2/P3 Tabs |
-| [WORK_RESEARCHER_PORTFOLIO_TEIL2.md](../../WORK_RESEARCHER_PORTFOLIO_TEIL2.md) | δ/HHI |
-| [WORK_RESEARCHER_BUTTONS_APPLY.md](../../WORK_RESEARCHER_BUTTONS_APPLY.md) | Add-Buttons |
-| [WORK_NEWS_SENTIMENT.md](../../WORK_NEWS_SENTIMENT.md) | news-sentiment |
-| [WORK_SEGMENT_DEDUP.md](../../WORK_SEGMENT_DEDUP.md) | fmp |
-| [WORK_TAM_SEGMENT_MAPPING.md](../../WORK_TAM_SEGMENT_MAPPING.md) | TAM-Tor |
-| [WORK_DATA_PROVIDERS.md](../../WORK_DATA_PROVIDERS.md) | FMP/Yahoo |
-| [WORK_SCORING_VORLAGE.md](../../WORK_SCORING_VORLAGE.md) | Gates |
-| [WORK_SIGNAL_BACKTEST.md](../../WORK_SIGNAL_BACKTEST.md) | server/backtest |
-| [WORK_BTC_MINER.md](../../WORK_BTC_MINER.md) | Observability live (#103 `e2bc69a2`); Kernformeln Breakeven/Puell/Hash Ribbons/`classifyMinerZone` unberührt |
-| [WORK_TEIL7_SCORING.md](../../WORK_TEIL7_SCORING.md) | Gold |
-| [WORK2.md](../../WORK2.md) | PESTEL |
+| [fertig_WORK_RECESSION_RSI_MACD.md](../../fertig_WORK_RECESSION_RSI_MACD.md) | Dashboard-Wire + Pane live |
+| [fertig_WORK_RECESSION_MARKET_CHARTS.md](../../fertig_WORK_RECESSION_MARKET_CHARTS.md) | SPY/QQQ/VGK/ASHR, Klick-Factpack, FINRA nur unter SPY |
+| [fertig_WORK_RECESSION_2008_DRIVERS_LLM.md](../../fertig_WORK_RECESSION_2008_DRIVERS_LLM.md) | Ziel+z auf main, LLM nur wenn Menge A nicht leer |
+| [fertig_WORK_RECESSION_RATE_OIL_BRIDGE.md](../../fertig_WORK_RECESSION_RATE_OIL_BRIDGE.md) | Zins- und Öl-Brücke, nicht in der 17er-Summe |
+| [fertig_WORK_PEER_ADAPTIVE.md](../../fertig_WORK_PEER_ADAPTIVE.md) | 2-Hop `peers2hop`, kuratierte Map nur Notnagel |
+| [fertig_WORK_PEER_PRICING_POWER.md](../../fertig_WORK_PEER_PRICING_POWER.md) | Relativ nur bei `peerMaterial`, sonst Banner |
+| [fertig_WORK_PORTFOLIO.md](../../fertig_WORK_PORTFOLIO.md) | CAPM/Kelly + E[r]-KPI |
+| [fertig_WORK.md_portfolio_3](../../fertig_WORK.md_portfolio_3) §6 | `GET /api/ohlcv` + Long-Map live — Tester AAPL 1Y/2Y PASS @ `6a1807b` (#61) |
+| [fertig_WORK_RESEARCHER_LIQUIDITY_REGIME.md](../../fertig_WORK_RESEARCHER_LIQUIDITY_REGIME.md) | C2 US GET `/api/researcher/liquidity` |
+| [Offen_WORK_STABLECOIN_TBILL_GENIUS.md](../../Offen_WORK_STABLECOIN_TBILL_GENIUS.md) | DefiLlama live; GENIUS-Score manuell |
+| [fertig_WORK_ANALYZE_DISK_CACHE.md](../../fertig_WORK_ANALYZE_DISK_CACHE.md) | L1 20 min + L2 7 Tage, force löscht beide |
+| [fertig_WORK_IMPLEMENTIERUNG_ANALYZE_CACHE.md](../../fertig_WORK_IMPLEMENTIERUNG_ANALYZE_CACHE.md) | Dieselben Hunks in `analyze-route.ts` |
+| [fertig_WORK_ANTIBIAS_DCF.md](../../fertig_WORK_ANTIBIAS_DCF.md) | inverted DCF |
+| [fertig_WORK_REVERSE_DCF_BRIDGE.md](../../fertig_WORK_REVERSE_DCF_BRIDGE.md) | fiscal-bridge |
+| [fertig_WORK_BIAS_FIXES_INVERSE_DCF.md](../../fertig_WORK_BIAS_FIXES_INVERSE_DCF.md) | Inverse-DCF als Entscheidungsbasis ab zwei Triggern |
+| [fertig_WORK_PORTFOLIO_SOLL_IST.md](../../fertig_WORK_PORTFOLIO_SOLL_IST.md) | Soll vs. Ist, Active Weight, Trade-Notional |
+| [fertig_WORK_LYNCH_DCF_PARAMS_AND_GSTAR.md](../../fertig_WORK_LYNCH_DCF_PARAMS_AND_GSTAR.md) | Defaults |
+| [fertig_WORK_RESEARCHER_PORTFOLIO.md](../../fertig_WORK_RESEARCHER_PORTFOLIO.md) | P1/P2/P3 Tabs |
+| [fertig_WORK_RESEARCHER_PORTFOLIO_TEIL2.md](../../fertig_WORK_RESEARCHER_PORTFOLIO_TEIL2.md) | δ/HHI |
+| [fertig_WORK_RESEARCHER_BUTTONS_APPLY.md](../../fertig_WORK_RESEARCHER_BUTTONS_APPLY.md) | Add-Buttons |
+| [fertig_WORK_NEWS_SENTIMENT.md](../../fertig_WORK_NEWS_SENTIMENT.md) | news-sentiment |
+| [fertig_WORK_SEGMENT_DEDUP.md](../../fertig_WORK_SEGMENT_DEDUP.md) | fmp |
+| [fertig_WORK_TAM_SEGMENT_MAPPING.md](../../fertig_WORK_TAM_SEGMENT_MAPPING.md) | TAM-Tor |
+| [fertig_WORK_DATA_PROVIDERS.md](../../fertig_WORK_DATA_PROVIDERS.md) | FMP/Yahoo |
+| [fertig_WORK_SCORING_VORLAGE.md](../../fertig_WORK_SCORING_VORLAGE.md) | Gates |
+| [fertig_WORK_SIGNAL_BACKTEST.md](../../fertig_WORK_SIGNAL_BACKTEST.md) | server/backtest |
+| [fertig_WORK_BTC_MINER.md](../../fertig_WORK_BTC_MINER.md) | Observability live (#103 `e2bc69a2`); Kernformeln Breakeven/Puell/Hash Ribbons/`classifyMinerZone` unberührt |
+| [fertig_WORK_TEIL7_SCORING.md](../../fertig_WORK_TEIL7_SCORING.md) | Gold |
+| [fertig_WORK2.md](../../fertig_WORK2.md) | PESTEL |
 | [WORK.md](../../WORK.md) | Index |
 | [WORK_IST_VS_SOLL.md](../../WORK_IST_VS_SOLL.md) | Audit 30.09. Vormittag, nach #103 Miner Observability Live PASS (`e2bc69a2`, Bundle `index-MIF1Ml5X.js`) |
-| [WORK_IMPLEMENTIERUNG_OFFEN.md](../../WORK_IMPLEMENTIERUNG_OFFEN.md) | D6 7–9 geblockt |
+| [WORK_IMPLEMENTIERUNG_OFFEN.md](../../WORK_IMPLEMENTIERUNG_OFFEN.md) | D6 7–9 Code, Redis optional |

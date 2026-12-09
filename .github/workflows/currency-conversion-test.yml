@@ -12,6 +12,7 @@ on:
       - "server/fmp.ts"
       - "server/routes.ts"
       - "script/test-currency-conversion.ts"
+      - "script/test-fx-missing-rate.ts"
       - ".github/workflows/currency-conversion-test.yml"
   pull_request:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "server/fmp.ts"
       - "server/routes.ts"
       - "script/test-currency-conversion.ts"
+      - "script/test-fx-missing-rate.ts"
   workflow_dispatch: {}
 
 jobs:
@@ -37,6 +39,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run FX missing-rate test
+        run: npx tsx script/test-fx-missing-rate.ts
 
       - name: Run currency conversion test
         env:

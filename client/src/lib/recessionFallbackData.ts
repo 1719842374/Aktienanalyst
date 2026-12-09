@@ -3,6 +3,8 @@
 // Indicators: 17/17 with data
 export const RECESSION_FALLBACK_DATA = {
   "date": "20.04.2026",
+  "asOf": "2026-04-20",
+  "schemaVersion": 1,
   "indicators": [
     {
       "name": "Sahm-Regel",
@@ -31,17 +33,18 @@ export const RECESSION_FALLBACK_DATA = {
       "description": "Spread zwischen 10-Jahres- und 2-Jahres-US-Staatsanleihen"
     },
     {
-      "name": "PMI (Mfg+Serv Ø)",
+      "name": "Aktivität (IP / Auslastung)",
       "group": "recession",
       "subgroup": "coincident",
-      "value": "53.4 (Mfg: 52.8, Svc: 54.0)",
-      "rawScore": -3,
-      "weight": 1,
-      "weightedScore": -3,
-      "maxWeighted": 3,
-      "zone": "Expansion (≥45)",
-      "source": "ISM / Finance API",
-      "description": "Durchschnitt ISM Manufacturing + Services PMI"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "FRED INDPRO / TCU",
+      "description": "Industrieproduktion Jahr-über-Jahr (INDPRO) und Kapazitätsauslastung (TCU).",
+      "available": false
     },
     {
       "name": "Durable Goods (YoY)",
@@ -112,27 +115,29 @@ export const RECESSION_FALLBACK_DATA = {
       "name": "Shiller CAPE",
       "group": "correction",
       "subgroup": "valuation",
-      "value": "40.4",
-      "rawScore": 7,
-      "weight": 1.8,
-      "weightedScore": 12.6,
-      "maxWeighted": 12.6,
-      "zone": "Extrem hoch (40.4 >35)",
-      "source": "multpl.com",
-      "description": "Cyclically Adjusted Price-to-Earnings Ratio (Shiller PE)"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "Shiller ie_data.xls nicht gelesen",
+      "description": "CAPE steht nur im Shiller-Workbook. Ohne .xls bleibt der Slot zu.",
+      "available": false
     },
     {
       "name": "Margin Debt",
       "group": "correction",
       "subgroup": "valuation",
-      "value": "$2025T",
-      "rawScore": 4,
-      "weight": 1,
-      "weightedScore": 4,
-      "maxWeighted": 4,
-      "zone": "Erhöht / Überbewertet",
-      "source": "currentmarketvaluation.com",
-      "description": "NYSE Margin Debt (Wertpapierkredite)"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "FINRA xlsx nicht gelesen",
+      "description": "Debit steht nur in der FINRA-xlsx. Ohne die Datei bleibt der Slot zu.",
+      "available": false
     },
     {
       "name": "Google Trends \"Recession\"",
@@ -164,14 +169,15 @@ export const RECESSION_FALLBACK_DATA = {
       "name": "Advance-Decline-Line",
       "group": "correction",
       "subgroup": "sentiment",
-      "value": "Parallel",
-      "rawScore": -2,
-      "weight": 1,
-      "weightedScore": -2,
-      "maxWeighted": 3,
-      "zone": "Parallel (AD↑ ≥ Index↑)",
-      "source": "NYSE / Finance API",
-      "description": "NYSE Advance-Decline-Linie vs. S&P 500 Divergenz"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "NYSE",
+      "description": "NYSE Advance-Decline-Linie vs. S&P 500 Divergenz",
+      "available": false
     },
     {
       "name": "CNN Fear & Greed",
@@ -190,40 +196,43 @@ export const RECESSION_FALLBACK_DATA = {
       "name": "AAII Sentiment",
       "group": "correction",
       "subgroup": "sentiment",
-      "value": "Bullish (Proxy)",
-      "rawScore": 2,
-      "weight": 1,
-      "weightedScore": 2,
-      "maxWeighted": 4,
-      "zone": "Bullish (Sentiment-Proxy)",
-      "source": "Finance API (Sentiment-Proxy)",
-      "description": "American Association of Individual Investors Sentiment Survey"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "AAII",
+      "description": "American Association of Individual Investors Sentiment Survey",
+      "available": false
     },
     {
       "name": "CBOE Put/Call Ratio",
       "group": "correction",
       "subgroup": "sentiment",
-      "value": "Niedrig (Proxy)",
-      "rawScore": 2,
-      "weight": 1,
-      "weightedScore": 2,
-      "maxWeighted": 4,
-      "zone": "Niedrig (Sentiment-Proxy: Bullish)",
-      "source": "Finance API (Sentiment-Proxy)",
-      "description": "Equity Put/Call Ratio (Absicherungsindikator)"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "CBOE",
+      "description": "Equity Put/Call Ratio (Absicherungsindikator)",
+      "available": false
     },
     {
       "name": "Investors Intelligence",
       "group": "correction",
       "subgroup": "sentiment",
-      "value": "Bullish (Proxy)",
-      "rawScore": 2,
-      "weight": 1,
-      "weightedScore": 2,
-      "maxWeighted": 4,
-      "zone": "Optimistisch (Sentiment-Proxy)",
-      "source": "Finance API (Sentiment-Proxy)",
-      "description": "Newsletter-Berater Bull/Bear Ratio"
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "source": "Advisor Perspectives",
+      "description": "Newsletter-Berater Bull/Bear Ratio",
+      "available": false
     }
   ],
   "subgroups": [
@@ -234,12 +243,12 @@ export const RECESSION_FALLBACK_DATA = {
       "indicators": [
         "Sahm-Regel",
         "Inv. Zinskurve (10Y-2Y)",
-        "PMI (Mfg+Serv Ø)"
+        "Aktivität (IP / Auslastung)"
       ],
-      "netScore": -9,
-      "maxScore": 11,
-      "probability": 10,
-      "formula": "50% + (-9.0/11.0) × 50% = 9.1% → 10%"
+      "netScore": -6,
+      "maxScore": 8,
+      "probability": 15,
+      "formula": "50% + (-6.0/8.0) × 50% = 12.5% → 15%"
     },
     {
       "name": "recession_leading",
@@ -248,15 +257,15 @@ export const RECESSION_FALLBACK_DATA = {
       "indicators": [
         "Sahm-Regel",
         "Inv. Zinskurve (10Y-2Y)",
-        "PMI (Mfg+Serv Ø)",
+        "Aktivität (IP / Auslastung)",
         "Durable Goods (YoY)",
         "M2 Geldmenge (YoY)",
         "Kreditspreads (BAA-Trs)"
       ],
-      "netScore": -11,
-      "maxScore": 20,
-      "probability": 20,
-      "formula": "50% + (-11.0/20.0) × 50% = 22.5% → 20%"
+      "netScore": -8,
+      "maxScore": 17,
+      "probability": 25,
+      "formula": "50% + (-8.0/17.0) × 50% = 26.5% → 25%"
     },
     {
       "name": "recession_full",
@@ -265,17 +274,17 @@ export const RECESSION_FALLBACK_DATA = {
       "indicators": [
         "Sahm-Regel",
         "Inv. Zinskurve (10Y-2Y)",
-        "PMI (Mfg+Serv Ø)",
+        "Aktivität (IP / Auslastung)",
         "Durable Goods (YoY)",
         "M2 Geldmenge (YoY)",
         "Kreditspreads (BAA-Trs)",
         "Konsumklima (CSI)"
       ],
-      "netScore": -8,
-      "maxScore": 23,
+      "netScore": -5,
+      "maxScore": 20,
       "probability": 25,
-      "formula": "Formel: 50% + (-8.0/23.0) × 50% = 32.6% | NY-Fed-Anker: 4.8% | Final: 32.6%×0.7 + 4.8%×0.3 = 25%",
-      "nyFedAnchor": 4.8,
+      "formula": "Formel: 50% + (-5.0/20.0) × 50% = 37.5% | NY-Fed-Anker: 0.5% | Final: 37.5%×0.7 + 0.5%×0.3 = 25%",
+      "nyFedAnchor": 0.48,
       "finalProbability": 25
     },
     {
@@ -290,10 +299,10 @@ export const RECESSION_FALLBACK_DATA = {
         "CBOE Put/Call Ratio",
         "Investors Intelligence"
       ],
-      "netScore": 7.2,
-      "maxScore": 28.6,
-      "probability": 65,
-      "formula": "50% + (7.2/28.6) × 50% = 62.6% → 65%"
+      "netScore": 3.2,
+      "maxScore": 13.6,
+      "probability": 60,
+      "formula": "50% + (3.2/13.6) × 50% = 61.8% → 60%"
     },
     {
       "name": "correction_full",
@@ -311,38 +320,32 @@ export const RECESSION_FALLBACK_DATA = {
         "Margin Debt",
         "Google Trends \"Recession\""
       ],
-      "netScore": 39.8,
-      "maxScore": 73.1,
+      "netScore": 19.2,
+      "maxScore": 41.5,
       "probability": 75,
-      "formula": "50% + (39.8/73.1) × 50% = 77.2% → 75%"
+      "formula": "50% + (19.2/41.5) × 50% = 73.1% → 75%"
     }
   ],
   "nyFedValue": 0.48,
   "googleTrendsAvailable": true,
   "topDrivers": [
     "Buffett Indikator (TMC/GDP): +16 (Extrem überbewertet (230% >200%))",
-    "Shiller CAPE: +12.6 (Extrem hoch (40.4 >35))",
-    "Margin Debt: +4 (Erhöht / Überbewertet)"
+    "CNN Fear & Greed: +3.2 (Greed (55-75))"
   ],
   "interpretation": "Hohes Risiko: Mehrere Indikatoren signalisieren erhöhte Rezessions- oder Korrekturwahrscheinlichkeit. Defensivere Positionierung empfohlen.",
   "fazit": {
-    "summary": "Gesamtbewertung: Hohes Risiko. Rezession 12M: 25%, Korrektur 12M: 75%. Die Kombination aus historisch extremen Bewertungen (Buffett 230%, CAPE 40.4), dem Iran/Hormuz-Ölpreisschock mit Stagflationspotenzial, und systemischen Risiken im $3T-Private-Credit-Markt bildet ein Dreifach-Risiko-Cluster, das defensives Portfoliomanagement erfordert.",
+    "summary": "Gesamtbewertung: Hohes Risiko. Rezession 12M: 25%, Korrektur 12M: 75%. Die Kombination aus der Buffett-Bewertung (230%) und systemischen Risiken im $3T-Private-Credit-Markt erfordert defensives Portfoliomanagement. CAPE und Margin Debt sind ohne Workbook zu.",
     "riskLevel": "Hoch",
     "sections": [
       {
         "title": "Quantitative Bewertung",
         "emoji": "📊",
-        "text": "Von 17 Indikatoren signalisieren 8 ein erhöhtes Risiko (bearish), 5 sind positiv (bullish) und 4 neutral. Die Rezessionswahrscheinlichkeit liegt bei 10% (3M), 20% (6M) und 25% (12M). Die Korrekturwahrscheinlichkeit beträgt 65% (Sentiment, 3-6M) und 75% (Vollständig, 12M). Die hohe Korrekturwahrscheinlichkeit von 75% wird maßgeblich durch extreme Bewertungsniveaus getrieben: Buffett Indikator (TMC/GDP): +16 (Extrem überbewertet (230% >200%)); Shiller CAPE: +12.6 (Extrem hoch (40.4 >35)); Margin Debt: +4 (Erhöht / Überbewertet)."
+        "text": "Von 17 Indikatoren signalisieren 3 ein erhöhtes Risiko (bearish), 3 sind positiv (bullish) und 11 neutral. Die Rezessionswahrscheinlichkeit liegt bei 15% (3M), 25% (6M) und 25% (12M). Die Korrekturwahrscheinlichkeit beträgt 60% (Sentiment, 3-6M) und 75% (Vollständig, 12M). Die Korrektur wird durch Buffett Indikator (TMC/GDP): +16 (Extrem überbewertet (230% >200%)) und CNN Fear & Greed: +3.2 (Greed (55-75)) getrieben. Shiller CAPE und Margin Debt sind ohne Workbook zu."
       },
       {
         "title": "Bewertungsrisiko",
         "emoji": "⚠️",
-        "text": "Der Buffett-Indikator steht bei 230% — das höchste Niveau seit der Dotcom-Blase. Historisch führten Bewertungen über 200% zu durchschnittlichen Drawdowns von 30-50% innerhalb von 18 Monaten. Das Shiller CAPE-Ratio von 40.4 liegt über dem Durchschnitt der letzten 140 Jahre (ca. 17) und signalisiert, dass zukünftige Aktienrenditen (10J) mit hoher Wahrscheinlichkeit unterdurchschnittlich ausfallen. Die NYSE Margin Debt ($2025T) zeigt erhöhte Hebelwirkung im Markt — ein klassischer Vorlauf-Indikator für abrupte Sell-Offs."
-      },
-      {
-        "title": "Geopolitik & Makro: Iran/Hormuz, Inflation, Zinsen",
-        "emoji": "🌍",
-        "text": "Die Sperrung der Straße von Hormuz durch den Iran-Konflikt stellt den gravierendsten exogenen Schock dar. Rund 20% der globalen Ölversorgung und ein Fünftel des weltweiten LNG-Handels fließen durch diese Meerenge. Die Dallas Fed schätzt einen WTI-Ölpreis von $98-132/Barrel bei andauernder Sperrung, mit einem BIP-Wachstumsrückgang von bis zu 2,9 Prozentpunkten. Goldman Sachs rechnet mit einem Inflationsanstieg um ~1 Prozentpunkt und hat die US-Rezessionswahrscheinlichkeit auf 30% angehoben. Die Fed steht vor einem Stagflations-Dilemma: Zinssenkungen würden die Inflation anheizen, Zinserhöhungen die Konjunktur belasten. Natixis prognostiziert, dass die Fed-Funds-Rate bei 3,50-3,75% verharrt, mit einem Bias Richtung \"keine Senkung in 2026\" oder sogar mögliche Zinserhöhungen. Für den Aktienmarkt bedeutet das: Höhere Kapitalmarktzinsen drücken Equity-Bewertungen durch steigende Diskontierungsraten — besonders bei Growth-Aktien mit langer Duration."
+        "text": "Der Buffett-Indikator steht bei 230%. Historisch führten Bewertungen über 200% zu durchschnittlichen Drawdowns von 30-50% innerhalb von 18 Monaten. Shiller CAPE liegt nur als Workbook vor und wird nicht gelesen."
       },
       {
         "title": "Private Credit & Systemisches Risiko",
@@ -352,7 +355,7 @@ export const RECESSION_FALLBACK_DATA = {
       {
         "title": "Handlungsempfehlung",
         "emoji": "🎯",
-        "text": "Angesichts einer Korrekturwahrscheinlichkeit von 75% und einer Rezessionswahrscheinlichkeit von 25% empfiehlt sich eine defensive Positionierung: (1) Reduktion der Aktienquote zugunsten von Cash und kurzlaufenden Staatsanleihen. (2) Underweight bei Growth/Tech zugunsten von Value und defensiven Sektoren (Healthcare, Utilities, Consumer Staples). (3) Goldallokation als Absicherung gegen Stagflation und geopolitisches Risiko. (4) Kritische Prüfung von Private-Credit-Exposure — Liquiditätsrisiken werden in Stressphasen typischerweise unterschätzt. (5) VIX-Hedge (Optionen, VIX-Calls) bei VIX unter 25 als günstige Absicherung."
+        "text": "P_korr12 75%, P_rez12 25%: Beta/Duration runter; kein volles Rezessions-Portfolio"
       }
     ]
   },
@@ -382,16 +385,8 @@ export const RECESSION_FALLBACK_DATA = {
       "url": "https://www.cboe.com/us/options/market_statistics/daily/"
     },
     {
-      "name": "ISM Reports",
-      "url": "https://www.ismworld.org"
-    },
-    {
       "name": "University of Michigan Consumer Sentiment",
       "url": "https://data.sca.isr.umich.edu"
-    },
-    {
-      "name": "Multpl.com (Shiller CAPE)",
-      "url": "https://www.multpl.com/shiller-pe"
     },
     {
       "name": "Advisor Perspectives (Investors Intelligence)",
