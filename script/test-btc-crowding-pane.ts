@@ -21,6 +21,16 @@ import {
   panePhase,
   readoutLine,
 } from "../client/src/lib/btc/crowdingPane";
+import { GOLD_FALLBACK_REFETCH_MS } from "../client/src/lib/goldFetchPolicy";
+import {
+  BTC_POSITIONING_MAX_POLLS,
+  BTC_POSITIONING_POLL_MS,
+  BTC_POSITIONING_READY_STALE_MS,
+  applyPositioningResponse,
+  btcPositioningRefetchInterval,
+  btcPositioningStaleTime,
+  type PositioningPollCursor,
+} from "../client/src/lib/btc/positioningPoll";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -188,6 +198,74 @@ console.log("\n=== Einbau, ohne Score ===");
   check("bandHint setzt die Schwelle aus minPriorForBands", hintFn.includes("minPriorForBands") && !/\b250\b/.test(hintFn));
   check("COT-Lücke zeichnet den bestehenden GapDot", pane.includes("payload?.gap") && pane.includes("<GapDot"));
   check("Workflow bleibt contents: read und nimmt client/** mit", workflow.includes("contents: read") && workflow.includes('"client/**"') && workflow.includes("script/test-btc-crowding-pane.ts") && !/secrets\./.test(workflow));
+  check("Hook hält backfilling nicht 15 Minuten und fragt nach", hook.includes("btcPositioningStaleTime(query.state.data)") && hook.includes("btcPositioningRefetchInterval(query.state.data, query.state.error)") && !hook.includes("staleTime: 15 * 60 * 1000") && hook.includes("if (!enabled) cursor.current.nonReadyCount = 0"));
+  const hookCalls = dash.match(/useBtcPositioning\(/g) ?? [];
+  check("Overlay und Detail teilen denselben Hook", hookCalls.length === 1 && dash.includes("query={positioningQuery}") && dash.includes("<CrowdingDetail query={positioningQuery}"));
+}
+
+console.log("\n=== Nachladen, bis die Antwort ready ist ===");
+{
+  check("Abstand ist der Gold-Fallback, nichts Neues", BTC_POSITIONING_POLL_MS === GOLD_FALLBACK_REFETCH_MS && BTC_POSITIONING_POLL_MS === 15_000);
+  check("ready bleibt 15 Minuten, backfilling ist sofort veraltet", btcPositioningStaleTime({ status: "ready" }) === BTC_POSITIONING_READY_STALE_MS
+    && btcPositioningStaleTime({ status: "backfilling" }) === 0
+    && btcPositioningStaleTime({ status: "error" }) === 0
+    && btcPositioningStaleTime(undefined) === 0);
+  check("ohne Antwort kein Intervall, Nicht-ready fragt nach, ready hört auf", btcPositioningRefetchInterval(undefined, null) === false
+    && btcPositioningRefetchInterval({ status: "backfilling" }, null) === BTC_POSITIONING_POLL_MS
+    && btcPositioningRefetchInterval({ status: "error" }, null) === BTC_POSITIONING_POLL_MS
+    && btcPositioningRefetchInterval({ status: "ready" }, null) === false);
+
+  const followed = followPolls([body("backfilling"), body("backfilling"), filledReady()]);
+  check("backfilling bleibt das Skeleton, bis ready kommt", followed.phases.join(",") === "backfilling,backfilling,ready", followed.phases.join(","));
+  check("ready füllt Index und Karte ohne neuen Seitenlauf", followed.shown?.status === "ready"
+    && readoutLine(followed.shown.index) === "Index +1,125 · P 96,2 % · ▲ über Q90"
+    && followed.shown.series.fundingAnn.values?.[0]?.value === 0.1095);
+  check("danach kein Intervall und 15 Minuten Cache", followed.intervals.at(-1) === false && followed.stale === BTC_POSITIONING_READY_STALE_MS && followed.error == null);
+
+  const capped = followPolls(Array.from({ length: BTC_POSITIONING_MAX_POLLS }, () => body("backfilling")));
+  check("nach der Obergrenze Fehler statt Skeleton", capped.phases.at(-1) === "error" && capped.phases[0] === "backfilling", capped.phases.join(","));
+  check("der Fehler nennt die Zahl der Abrufe", crowdErrorReason(capped.error, capped.shown) === capped.error?.message
+    && (capped.error?.message ?? "").includes(String(BTC_POSITIONING_MAX_POLLS))
+    && (capped.error?.message ?? "").includes("backfilling"));
+  check("die Obergrenze beendet das Intervall", capped.intervals.at(-1) === false && btcPositioningRefetchInterval(capped.shown, capped.error) === false);
+
+  const recovered = followPolls([body("error"), filledReady()]);
+  check("ein Server-error wird nachgeladen und ready ersetzt ihn", recovered.phases.join(",") === "error,ready" && recovered.intervals[0] === BTC_POSITIONING_POLL_MS && recovered.intervals[1] === false);
+  check("eine fertige Antwort bleibt sichtbar, wenn der nächste Abruf scheitert", panePhase({ isLoading: false, isError: true, error: new Error("HTTP 503"), data: filledReady() }) === "ready");
+}
+
+function filledReady(): BtcPositioningResponse {
+  const ready = body("ready");
+  ready.asOf = "2026-12-01";
+  ready.index = indexOf({
+    asOf: "2026-12-01",
+    values: [{ date: "2026-12-01", value: 1.125, q10: -2, q90: 0.9, percentilePct: 96.2, zCount: 3, extreme: true }],
+    bands: true,
+    priorCount: 300,
+    gapRatio: 0.01,
+    gaps: [],
+  });
+  ready.series.fundingAnn = series([{ date: "2026-12-01", value: 0.1095 }], null);
+  return ready;
+}
+
+function followPolls(responses: BtcPositioningResponse[]) {
+  const cursor: PositioningPollCursor = { nonReadyCount: 0 };
+  let shown: BtcPositioningResponse | undefined;
+  let error: Error | null = null;
+  const phases: string[] = [];
+  const intervals: Array<number | false> = [];
+  for (const response of responses) {
+    const step = applyPositioningResponse(cursor, response);
+    if (step.error) error = step.error;
+    else {
+      shown = step.data ?? undefined;
+      error = null;
+    }
+    phases.push(panePhase({ data: shown, isLoading: false, isError: error != null, error }));
+    intervals.push(btcPositioningRefetchInterval(shown, error));
+  }
+  return { shown, error, phases, intervals, stale: btcPositioningStaleTime(shown) };
 }
 
 function series(values: { date: string; value: number }[] | null, naReason: string | null): BtcPositioningResponse["series"]["oiBtc"] {
