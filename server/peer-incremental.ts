@@ -1,16 +1,14 @@
 /**
  * Peer hinzufügen ohne Neuanalyse.
  * Holt nur die Kennzahlen des neuen Tickers über fetchPeerComparisonFromTickers
- * (dasselbe Market-Cap-Band und dieselbe Zeile) und setzt Ø, Peer-Gate und Score
- * mit denselben Funktionen neu.
+ * (dasselbe Market-Cap-Band und dieselbe Zeile) und setzt den Tabellen-Ø mit
+ * derselben Formel neu. Score, Rating, Entry und Peer-Gate bleiben die Werte
+ * der gecachten Analyse.
  */
 import type { PeerCompany, StockAnalysis } from "../shared/schema";
-import { assessPeerSet } from "../shared/peer-material";
 import { classifyPeerAdd } from "../shared/peer-identity";
 import { peerAvgFromPeers } from "../shared/peer-metrics";
-import { peerRevenueGrowthDeltaPp } from "../shared/peer-growth-delta";
 import { normalizePeerOverrides } from "./peer-cache-key";
-import { scoringWithPeerDelta } from "./scoring-integration";
 
 const NOT_ADOPTED = "nicht übernommen (ungültig, außerhalb des Market-Cap-Bands oder ohne Kennzahlen)";
 
@@ -96,22 +94,6 @@ export async function appendPeerFromCachedAnalysis(args: {
 
     const nextPeers = [...args.analysis.peerComparison.peers, row];
     const peerAvg = peerAvgFromPeers(nextPeers);
-    const peerSet = assessPeerSet({
-      moatRating: args.analysis.moatRating,
-      porterForces: args.analysis.moatAssessment?.porterForces ?? [],
-      peerCount: nextPeers.length,
-    });
-    const delta = peerRevenueGrowthDeltaPp(subjectGrowth(args.analysis), nextPeers.map(peer => peer.revenueGrowth ?? null));
-    const scoring = args.analysis.scoring
-      ? scoringWithPeerDelta({
-          scoring: args.analysis.scoring,
-          catalysts: args.analysis.catalysts ?? [],
-          price: args.analysis.currentPrice ?? 0,
-          asOfDate: (args.analysis.dataTimestamp ?? new Date().toISOString()).slice(0, 10),
-          relativeGrowthDeltaYoYPp: delta,
-          relativeScoreApplies: peerSet.relativeApplies,
-        })
-      : args.analysis.scoring;
 
     return {
       ok: true,
@@ -121,9 +103,7 @@ export async function appendPeerFromCachedAnalysis(args: {
       analysis: {
         ...args.analysis,
         peerComparison: { ...args.analysis.peerComparison, peers: nextPeers, peerAvg },
-        peerSet,
         activePeerOverrides: { add: overrides.add, remove: overrides.remove },
-        scoring,
       },
     };
   } catch (err: unknown) {

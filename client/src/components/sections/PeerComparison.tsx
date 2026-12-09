@@ -69,9 +69,9 @@ export function missingAddedPeers(activeAdd: readonly string[], peers: ReadonlyA
 export default function PeerComparison({ data, onOverridesChange, kiPeers = [], peerBusy = false, peerAddNotice = null, peerAddError = null, peerLoadingHint = "Peer wird geladen…" }: {
   data: StockAnalysis;
   onOverridesChange?: (overrides: { add: string[]; remove: string[] }) => void;
-  /** Session-only KI names. Kennzahlen von FMP, in derselben Tabelle, nicht score-wirksam. */
+  /** Session-only KI names. FMP metrics stay on the side list, not in the scored table. */
   kiPeers?: PeerNaFill[];
-  /** True while the new peer row is loading. */
+  /** True while a peer add or a full re-analyze with overrides is in flight. */
   peerBusy?: boolean;
   peerAddNotice?: string | null;
   peerAddError?: string | null;
@@ -96,8 +96,6 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   const activeRemove = data.activePeerOverrides?.remove ?? [];
 
   const visiblePeers: PeerCompany[] = pc?.peers ?? [];
-  const scoredTickers = new Set(visiblePeers.map(p => p.ticker.toUpperCase()));
-  const sideKi = kiPeers.filter(row => !scoredTickers.has(row.ticker.toUpperCase()));
   const visibleCapReached = peerCapReached(visiblePeers);
   // #258 FAIL 5: harter Deckel auf die Add-Liste (Server-zod max. 8), zählt auch nicht übernommene Ticker.
   const addCapReached = addListFull(activeAdd);
@@ -187,14 +185,14 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
           </div>
         )}
         {overrideControls}
-        {sideKi.length > 0 && (
-          <KiRowsInSection peers={sideKi} />
-        )}
+        <KiSideList peers={kiPeers} />
       </div>
     );
   }
 
   const { subject, peers, peerAvg, sectorMedian } = pc;
+  const scoredTickers = new Set(peers.map((p) => p.ticker.toUpperCase()));
+  const sideKi = kiPeers.filter((row) => !scoredTickers.has(row.ticker.toUpperCase()));
 
   const handleRemove = (ticker: string) => {
     if (!onOverridesChange) return;
@@ -432,11 +430,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
               </tr>
             ))}
 
-            {sideKi.map(peer => (
-              <KiPeerRow key={peer.ticker} peer={peer} cols={cols} trailingCell={!!onOverridesChange} />
-            ))}
-
-            {sortedPeers.length === 0 && sideKi.length === 0 && (
+            {sortedPeers.length === 0 && (
               <tr data-testid="peer-view-empty">
                 <td colSpan={cols.length + 2 + (onOverridesChange ? 1 : 0)} className="py-2 px-1.5 text-[10px] text-foreground/40">
                   Keine Peers in dieser Ansicht (fehlende Daten zählen als n/a)
@@ -518,6 +512,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
         })}
       </div>
 
+      <KiSideList peers={sideKi} />
     </div>
   );
 }
@@ -692,10 +687,13 @@ const KI_ONLY_COLS: PeerCol[] = [
   { key: "roic5Y", label: "ROIC 5Y Ø", lowerIsBetter: false, decimals: 1, suffix: "%" },
 ];
 
-function KiRowsInSection({ peers }: { peers: PeerNaFill[] }) {
+function KiSideList({ peers }: { peers: PeerNaFill[] }) {
   if (peers.length === 0) return null;
   return (
-    <div data-testid="peer-ki-in-section">
+    <div className="space-y-1" data-testid="peer-ki-side-list">
+      <div className="text-[10px] text-violet-700 dark:text-violet-300">
+        KI-Namen · nicht in der Peer-Tabelle · Kennzahlen von FMP
+      </div>
       <KiOnlyPeerTable peers={peers} />
     </div>
   );

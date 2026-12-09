@@ -8,12 +8,15 @@ import { useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { RECESSION_FALLBACK_DATA } from "@/lib/recessionFallbackData";
 import { useTheme } from "@/components/ThemeProvider";
-import { PerplexityAttribution } from "@/components/PerplexityAttribution";
 import { SectionCard } from "@/components/SectionCard";
 import { RecessionRsiSection } from "@/components/recession/RecessionRsiSection";
 import { BuffettRatioPanel } from "@/components/recession/BuffettRatioPanel";
+import { DollarReserveShareCard } from "@/components/recession/DollarReserveShareCard";
 import { SahmRegions } from "@/components/recession/SahmRegions";
 import { RecessionMarketChartsSection } from "@/components/recession/RecessionMarketChartsSection";
+import { InventoryDemandGapCard } from "@/components/recession/InventoryDemandGapCard";
+import { MacroAdaptiveLayerCard } from "@/components/recession/MacroAdaptiveLayerCard";
+import { RecessionGrowthSection } from "@/components/recession/RecessionGrowthSection";
 import { RecessionTaSection } from "@/components/recession/RecessionTaSection";
 import { useLocation } from "wouter";
 import { Sun, Moon, AlertTriangle, ArrowLeft } from "lucide-react";
@@ -94,6 +97,16 @@ export default function RecessionDashboard() {
   useEffect(() => {
     startAnalysis();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tap-Ziele nur auf dieser Seite und nur unter 768px (index.css). Die Klasse liegt auf
+  // <html>, weil Sprachumschalter und Bilanz-Link außerhalb dieses Baums stehen.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("recession-tap-scope");
+    return () => {
+      root.classList.remove("recession-tap-scope");
+    };
+  }, []);
 
   return (
     <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
@@ -191,6 +204,7 @@ export function RecessionSectionsBody({ data, regions }: { data: RecessionAnalys
       <RecessionTaSection number={nr.ta} subgroups={data.subgroups} topDrivers={data.topDrivers} indicators={data.indicators} />
       <SectionCard number={nr.buffett} title="Buffett-Indikator: Marktwert zum BIP">
         <BuffettRatioPanel />
+        <DollarReserveShareCard />
       </SectionCard>
       <SectionCard number={nr.summary} title="Zusammenfassung & Top-3 Treiber">
         <Summary data={data} />
@@ -203,8 +217,10 @@ export function RecessionSectionsBody({ data, regions }: { data: RecessionAnalys
       <SectionCard number={nr.quellen} title="Quellenliste">
         <SourcesList sources={data.sources} />
       </SectionCard>
+      <InventoryDemandGapCard number={nr.lager} />
+      <MacroAdaptiveLayerCard number={nr.makroSchicht} />
+      <RecessionGrowthSection number={nr.gewinn} />
       <div className="pb-4">
-        <PerplexityAttribution />
       </div>
     </div>
   );

@@ -12,6 +12,10 @@ import { buildBiasDecision } from "../../../shared/bias-fixes";
 import { usePublishChatSection } from "@/lib/chatSectionData";
 import type { GBMMonteCarloResult } from "@/lib/calculations";
 import { execLageFromFazit } from "@/lib/execLageFromFazit";
+import { DividendNotableHint } from "@/components/sections/DividendYieldContext";
+import { PodcastPlayer } from "@/components/PodcastPlayer";
+import { formatPodcastAsOf, formatPodcastPrice } from "@/hooks/usePodcast";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 
 export type ExecSummaryView = {
   headline?: string;
@@ -31,9 +35,12 @@ export type ExecSummaryView = {
   redFlags?: string[];
 };
 
-export function ExecSummaryCard({ data, sharedMonteCarlo }: {
+export function ExecSummaryCard({ data, sharedMonteCarlo, podcastCard = null, cardRefreshPending = false, cardGateEpoch = 0 }: {
   /** Derselbe Monte-Carlo-Lauf wie S18/S20 – sonst eigener Zufallslauf, der an Schwellen kippen kann. */
   sharedMonteCarlo?: GBMMonteCarloResult | null;
+  podcastCard?: PodcastCardValuation | null;
+  cardRefreshPending?: boolean;
+  cardGateEpoch?: number;
   data: StockAnalysis & {
     execSummary?: ExecSummaryView | null;
     growthThesis?: string | null;
@@ -98,6 +105,7 @@ export function ExecSummaryCard({ data, sharedMonteCarlo }: {
   return (
     <SectionCard number={1} title="Executive Summary" defaultOpen>
       <div className="space-y-3 text-sm" data-testid="exec-summary-card">
+        <DividendNotableHint data={data} />
         <div className={`rounded-md border px-3 py-2 flex items-center justify-between gap-2 ${fazit.ratingBg}`}>
           {/* Ampel = Fazit-Signal-Score (buildFazitSignal, identisch S20-Fazit / Kasten unten).
               Nicht bias.overallRating: der Gesamtscore haengt an spaet nachgeladenen
@@ -107,9 +115,19 @@ export function ExecSummaryCard({ data, sharedMonteCarlo }: {
         </div>
 
         {s.headline && (
-          <p className="font-semibold text-foreground tracking-tight" data-testid="exec-summary-headline">
-            {s.headline}
-          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5" data-testid="podcast-headline-wrap">
+            <p className="font-semibold text-foreground tracking-tight min-w-0 max-w-full w-fit break-words" data-testid="exec-summary-headline">
+              {s.headline}
+            </p>
+            <PodcastPlayer
+              ticker={data.ticker}
+              asOfLabel={formatPodcastAsOf(data.dataTimestamp ?? "", "")}
+              priceLabel={Number.isFinite(data.currentPrice) ? formatPodcastPrice(data.currentPrice) : ""}
+              podcastCard={podcastCard}
+              cardRefreshPending={cardRefreshPending}
+              cardGateEpoch={cardGateEpoch}
+            />
+          </div>
         )}
         {(bias?.modeLabel || s.modeLine) && (
           <p className="text-[11px] text-muted-foreground" data-testid="exec-summary-mode">{bias?.modeLabel ?? s.modeLine}</p>

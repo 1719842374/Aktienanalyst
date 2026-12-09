@@ -22,12 +22,9 @@ import {
   recordPeerCallMs,
 } from "../shared/peer-latency";
 import { peerAvgFromPeers } from "../shared/peer-metrics";
-import { peerRevenueGrowthDeltaPp } from "../shared/peer-growth-delta";
-import { peerKiRowsFromBody } from "../shared/peer-na-fill";
 import { appendPeerFromCachedAnalysis } from "../server/peer-incremental";
 import { buildScoringForAnalysis } from "../server/scoring-integration";
 import type { PeerCompany, StockAnalysis } from "../shared/schema";
-import type { PeerNaFill } from "../shared/peer-na-fill";
 
 let failed = 0;
 function check(name: string, cond: boolean, detail?: string) {
@@ -110,7 +107,6 @@ console.log("\n=== Ein Peer nachladen, Score-Formel unverändert ===");
 {
   const basePeers = [company("ORCL", { revenueGrowth: 8 }), company("SAP", { revenueGrowth: 12 }), company("GOOGL", { revenueGrowth: 10 })];
   const beforeAvg = peerAvgFromPeers(basePeers);
-  const beforeDelta = peerRevenueGrowthDeltaPp(9, basePeers.map(p => p.revenueGrowth ?? null));
   const scoringBefore = buildScoringForAnalysis({
     ctx: {
       impliedGStar: 8,
@@ -150,6 +146,8 @@ console.log("\n=== Ein Peer nachladen, Score-Formel unverändert ===");
     activePeerOverrides: { add: [], remove: [] },
     scoring: scoringBefore,
     catalysts: [],
+    dcfFairValue: 180,
+    biasFix: { decisionPerShare: 175 },
     dataTimestamp: "2026-11-01T00:00:00.000Z",
     financialStatements: { incomeStatement: { revenue: 100, revenueGrowth: 9 } },
   } as unknown as StockAnalysis;
@@ -189,10 +187,10 @@ console.log("\n=== Ein Peer nachladen, Score-Formel unverändert ===");
     check("IBM steht in der Peer-Liste, die alten bleiben", names.includes("IBM") && names.includes("ORCL") && names.includes("SAP") && names.includes("GOOGL"), names.join(","));
     const expectedAvg = peerAvgFromPeers([...basePeers, ibm]);
     check("Ø nutzt dieselbe Formel", added.analysis.peerComparison?.peerAvg.pe === expectedAvg.pe, `${added.analysis.peerComparison?.peerAvg.pe} vs ${expectedAvg.pe}`);
-    const afterDelta = peerRevenueGrowthDeltaPp(9, [...basePeers, ibm].map(p => p.revenueGrowth ?? null));
-    check("Peer-Median-Delta vor dem Add bleibt der alte Wert", beforeDelta === peerRevenueGrowthDeltaPp(9, basePeers.map(p => p.revenueGrowth ?? null)));
-    check("neuer Peer verändert nur das Delta, nicht die Formel", afterDelta !== beforeDelta, `${beforeDelta} → ${afterDelta}`);
-    check("Score-Objekt kommt aus derselben Pipeline", typeof added.analysis.scoring?.finalScore === "number");
+    check("Score bleibt der gecachte Wert", added.analysis.scoring?.finalScore === scoringBefore.finalScore);
+    check("Rating bleibt", added.analysis.moatRating === "Wide");
+    check("Entry bleibt", added.analysis.dcfFairValue === 180 && JSON.stringify(added.analysis.biasFix) === JSON.stringify({ decisionPerShare: 175 }));
+    check("Peer-Gate bleibt", JSON.stringify(added.analysis.peerSet) === JSON.stringify(analysis.peerSet));
   }
 
   const missed = await appendPeerFromCachedAnalysis({
@@ -210,23 +208,100 @@ console.log("\n=== Ein Peer nachladen, Score-Formel unverändert ===");
   check("Fehler liefert einen sichtbaren Text", !blown.ok && blown.error.length > 0 && blown.error.includes("FMP down"), JSON.stringify(blown));
 }
 
-console.log("\n=== KI-Antwort: brauchbare Zeile bleibt, Fehler ist sichtbar ===");
+console.log("\n=== AAPL, NVO, ASML, TM: Duplikat 0 Requests, neuer Peer genau 1, Score unverändert ===");
 {
-  const row: PeerNaFill = {
-    ticker: "NOW", name: "ServiceNow", suggestedBy: "ki",
-    marketCap: 1e11, pe: 40, peg: 1.4, ps: 12, pb: 10,
-    epsGrowth1Y: 20, epsGrowth5Y: 18, revenueGrowth: 22, roic: 12, roic5Y: 11, roicFiscalYear: "2025",
-  };
-  const partial = peerKiRowsFromBody({
-    httpOk: true,
-    body: { fills: [row, { ...row, ticker: "ORCL" }] },
-    existing: ["ORCL", "SAP"],
+  const peers = [company("NVO", { revenueGrowth: 11 }), company("TM", { revenueGrowth: 6, pe: 9 })];
+  const scoring = buildScoringForAnalysis({
+    ctx: {
+      impliedGStar: 8,
+      quarterlyRevenueChronological: [1, 1, 1, 1, 1, 1, 1, 1, 1.02, 1.02, 1.02, 1.02, 1.04, 1.04, 1.04, 1.04],
+      annualIncome: [{ revenue: 100, operatingIncome: 20 }, { revenue: 90, operatingIncome: 18 }],
+      annualBalance: [{ inventory: 10 }, { inventory: 10 }],
+      subjectRevenueGrowth: 9,
+      peerRevenueGrowths: peers.map(p => p.revenueGrowth ?? null),
+      relativeScoreApplies: true,
+      regulatoryGate: null,
+    },
+    health: "Good",
+    moatRating: "Narrow",
+    technicalIndicators: { priceAboveMA200: true, ma50AboveMA200: true },
+    catalysts: [],
+    price: 100,
+    asOfDate: "2026-12-09",
   });
-  check("eine neue KI-Zeile bleibt sichtbar", partial.rows.length === 1 && partial.rows[0].ticker === "NOW" && partial.error === null, JSON.stringify(partial));
-  const empty = peerKiRowsFromBody({ httpOk: false, body: { error: "KI-Schätzung unvollständig — nichts übernommen" }, existing: ["ORCL"] });
-  check("Fehlertext aus der Response", empty.rows.length === 0 && empty.error === "KI-Schätzung unvollständig — nichts übernommen");
-  const silent = peerKiRowsFromBody({ httpOk: false, body: null, existing: [] });
-  check("ohne Body kein leerer Fehler", silent.error != null && silent.error.length > 0, String(silent.error));
+  const analysis = {
+    ticker: "AAPL",
+    companyName: "Apple",
+    currentPrice: 100,
+    peRatio: 30,
+    pegRatio: 2,
+    marketCap: 3e12,
+    epsGrowth5Y: 10,
+    revenueGrowth: 9,
+    moatRating: "Narrow",
+    dcfFairValue: 190,
+    biasFix: { decisionPerShare: 160 },
+    peerComparison: {
+      subject: company("AAPL", { revenueGrowth: 9, marketCap: 3e12 }),
+      peers,
+      peerAvg: peerAvgFromPeers(peers),
+      sectorMedian: { pe: 22, peg: 1.4, ps: 6, pb: 8, epsGrowth: 9, sectorName: "Technology" },
+    },
+    peerSet: { peerMaterial: true, peerCount: 2, relativeApplies: true, banner: null },
+    activePeerOverrides: { add: [], remove: [] },
+    scoring,
+    dataTimestamp: "2026-12-09T00:00:00.000Z",
+    financialStatements: { incomeStatement: { revenue: 100, revenueGrowth: 9 } },
+  } as unknown as StockAnalysis;
+
+  let calls: string[] = [];
+  const duplicate = await appendPeerFromCachedAnalysis({
+    analysis,
+    addTicker: "nvo",
+    peerOverrides: { add: ["NVO"], remove: [] },
+  }, {
+    fetchPeerComparisonFromTickers: async () => { calls.push("duplicate"); return null; },
+  });
+  check("Duplikat NVO löst 0 Requests aus", duplicate.ok && calls.length === 0 && duplicate.notice === PEER_ADD_ALREADY, JSON.stringify({ calls, duplicate }));
+  check("Duplikat lässt AAPL-Score, Rating und Entry stehen", duplicate.ok && duplicate.analysis.scoring?.finalScore === scoring.finalScore && duplicate.analysis.moatRating === "Narrow" && duplicate.analysis.dcfFairValue === 190);
+
+  const asml = company("ASML", { revenueGrowth: 15, pe: 35, marketCap: 300e9 });
+  const added = await appendPeerFromCachedAnalysis({
+    analysis,
+    addTicker: "ASML",
+    peerOverrides: { add: ["ASML"], remove: [] },
+  }, {
+    fetchPeerComparisonFromTickers: async (_subject, tickers) => {
+      calls.push(tickers.join(","));
+      return { subject: company("AAPL"), peers: [asml], peerAvg: peerAvgFromPeers([asml]) };
+    },
+  });
+  check("ASML löst genau 1 Request aus", added.ok && added.adopted === true && calls.length === 1 && calls[0] === "ASML", calls.join("|"));
+  if (added.ok && added.adopted) {
+    const names = added.analysis.peerComparison?.peers.map(p => p.ticker) ?? [];
+    check("NVO und TM bleiben, ASML kommt dazu", names.includes("NVO") && names.includes("TM") && names.includes("ASML") && names.length === 3, names.join(","));
+    check("AAPL-Score bleibt nach dem neuen Peer", added.analysis.scoring?.finalScore === scoring.finalScore && added.analysis.scoring === scoring);
+    check("AAPL-Rating bleibt nach dem neuen Peer", added.analysis.moatRating === "Narrow" && JSON.stringify(added.analysis.peerSet) === JSON.stringify(analysis.peerSet));
+    check("AAPL-Entry bleibt nach dem neuen Peer", added.analysis.dcfFairValue === 190 && JSON.stringify(added.analysis.biasFix) === JSON.stringify({ decisionPerShare: 160 }));
+  }
+
+  const rows = [
+    company("NVO", { pe: 40, roic: 150, pb: -1 }),
+    company("TM", { pe: 10, roic: 12 }),
+    company("ASML", { pe: null, ps: null, pb: null }),
+  ];
+  const got = peerAvgFromPeers(rows);
+  const kept = rows.filter(p => p.pe !== null || p.ps !== null || p.pb !== null);
+  const legacyAvg = (values: Array<number | null>, lo = -1000, hi = 1000): number | null => {
+    const valid = values.filter((v): v is number => v !== null && !isNaN(v) && isFinite(v) && v > lo && v < hi);
+    return valid.length > 0 ? +(valid.reduce((a, b) => a + b, 0) / valid.length).toFixed(2) : null;
+  };
+  const legacy = {
+    pe: legacyAvg(kept.map(p => p.pe), 0, 500),
+    roic: legacyAvg(kept.map(p => (p.roic == null || !isFinite(p.roic) || Math.abs(p.roic) > 100 ? null : p.roic))),
+    pb: legacyAvg(kept.map(p => (p.pb && p.pb > 0 ? p.pb : null)), 0, 200),
+  };
+  check("Ø-Formel entspricht news-peers.ts auf main", got.pe === legacy.pe && got.roic === legacy.roic && got.pb === legacy.pb && got.pe === 25 && got.roic === 12, JSON.stringify({ got, legacy }));
 }
 
 console.log(failed === 0 ? "\n✅ peer-add-guard Tests bestanden" : `\n❌ ${failed} Test(s) fehlgeschlagen`);
