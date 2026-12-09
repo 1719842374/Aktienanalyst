@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { withoutApproved326 } from "./guard-approved-326";
 import { withoutApproved180 } from "./guard-approved-180";
+import { exemptApproved461 } from "./guard-approved-461";
 import type { AddressInfo } from "node:net";
 
 const FRED_CSV = readFileSync("script/fixtures/fred-VIXCLS-2026-10-25.csv", "utf8");
@@ -93,7 +94,7 @@ async function child(scen: Scenario) {
   console.error = origErr; console.warn = origWarn;
   const spy = (s10Json.markets ?? []).find((m: any) => m.id === "SPY") ?? {};
   const qqq = (s10Json.markets ?? []).find((m: any) => m.id === "QQQ") ?? {};
-  const firstYahoo = (l: string[]) => l.findIndex(u => u.includes("yahoo"));
+  const firstYahoo = (l: string[]) => l.findIndex(u => u.includes("finance.yahoo.com/v8/finance/chart/%5EVIX"));
   const fredIdx = (l: string[]) => l.map((u, i) => (u.includes("id=VIXCLS") ? i : -1)).filter(i => i >= 0);
   origLog(JSON.stringify({
     s9Title: (s9.match(/VIX[^·]*Index/) ?? [""])[0], s9Text: s9.slice(0, 400), s9Fred, s9Yahoo: firstYahoo(s9Log), s9FredIdx: fredIdx(s9Log),
@@ -146,7 +147,8 @@ async function parent() {
   ok("QQQ (VXNCLS, kein Yahoo-Zwilling): kein volSource, Notiz wie main", c.qqqHasSource === false && c.qqqNote === "FRED VXNCLS leer", JSON.stringify([c.qqqHasSource, c.qqqNote]));
   const base = execFileSync("git", ["merge-base", "HEAD", "origin/main"], { encoding: "utf8" }).trim();
   const touched = execFileSync("git", ["diff", "--name-only", base], { encoding: "utf8" }).split("\n");
-  ok("Score-Pfad unberührt (recession.ts, analyze-route.ts, researcher.ts)", !withoutApproved180(base, withoutApproved326(base, touched)).some(f => /server\/(recession|analyze-route|researcher)\.ts$/.test(f)), touched.join(",")); // #326/#180: zeilengenaue Freigabe
+  const blocked = exemptApproved461(base, withoutApproved180(base, withoutApproved326(base, touched)));
+  ok("Score-Pfad unberührt (recession.ts, analyze-route.ts, researcher.ts)", !blocked.some(f => /server\/(recession|analyze-route|researcher)\.ts$/.test(f)), blocked.join(",")); // #326/#180 bleiben. #461 nur der exakte Diff von server/recession.ts gegen 9b0f7086.
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

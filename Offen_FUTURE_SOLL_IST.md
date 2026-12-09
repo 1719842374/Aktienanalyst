@@ -221,6 +221,38 @@ Ein VIX- oder VSTOXX-Fallback, der einen heute leeren Slot füllt, **ändert** K
 
 **PR 5** nach PR 2: `vixReading` bei nicht-endlichem FRED auf Yahoo `^VIX`. VSTOXX: STOXX-Pfad behalten, Yahoo nur wenn FMP und STOXX leer. SPY-`quoteSummary` nicht in denselben PR (anderer Datenfluss, Factpack).
 
+### (g) Nachzug 08.11.2026, Pin `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
+
+Die Absätze (a)–(f) bleiben der Inventurstand vom 11.10.2026. Future_2 bleibt **offen / teilweise**. Die Datei `Future_2_NA_Fixes_Research.md` wird nicht nach `fertig_` gedreht.
+
+Auf diesem Pin liegt mehr als (b) beschreibt: Trends-Cache 12 h, Last-Good 48 h über `acceptGoogleTrendsFetch`, UI-Stale ab 24 h, pytrends, VIX-Score und VIX-Chart mit Yahoo `^VIX`, Buffett-Retry und `period2` in `buffett-route.ts`, SPY-`quoteSummary` wenn FMP-PE leer. Der Satz in (c) „Fallbacks Yahoo und Trends-Cache fehlen“ gilt für den 11.10., nicht für diesen Pin.
+
+Dieser Nachzug ändert nur den `rate_limited`-Zweig in `scoreGoogleTrends`: ein endlicher Druck innerhalb 48 h bleibt im einen Store (Memory und Disk) und wird weiter gescort. Ohne solchen Druck, oder nach Ablauf, wird der n/a-Grund `n/a — Google Trends 429` gespeichert. Frische Treffer unter 12 h fragen pytrends nicht. Die Score-Formel von `googleReading` bleibt.
+
+Nicht in diesem Nachzug, und keine Fertig-Bedingung: dieselbe Retry-Funktion für VIX-Score und VIX-Chart; dieselbe Robustheit für `scoreBuffett` und `buffett-route.ts`. Beides ist offene Auslegung, kein Fixauftrag.
+
+VSTOXX-Pfad bleibt FMP, dann STOXX `h_v2tx.txt`. Keine Quellenumstellung. Öffentliche Prüfung am 08.11.2026, ohne FMP-Key: Yahoo-Chart `^V2TX` und `V2TX.DE` HTTP 404, Body „No data found, symbol may be delisted“. STOXX-Datei HTTP 200, 7090 Punkte, 1999-01-04 bis 2026-11-06, letzter Wert 21.2793. FMP ohne authentifizierten Abruf offen.
+
+EZ-Serien `IRLTLT01EZM156N` und `IR3TIB01EZM156N`: der öffentliche `fredgraph.csv`-Abruf endete in Timeout und HTTP/2-Fehler, 0 Bytes, kein 404 und kein leerer CSV-Körper. Das ist keine belegte Lücke. ECB-Yield wird nicht gebaut.
+
+Der Wächter in `script/test-vix-fred-retry-source.ts` lässt für `server/recession.ts` nur den vollständigen Diff von `e723d51ecb289e61433a245c3446ee6f371e2a0e` gegen `9b0f70866882a0a897b62dfe3b8d04052d1f6da0` durch (`script/guard-approved-461.ts`, `git diff --full-index -U3`, Hunklage und Kontext). `reviewedHead` ist die Quelle dieses Diffs. Reihenfolge, Häufigkeit, derselbe Text an anderer Stelle und jeder weitere Hunk bleiben gesperrt. Das ist keine #326-Freigabe. Sobald die Vergleichsbasis nicht mehr dieser Pin ist, gilt die Ausnahme nicht mehr. Philip 09.12.2026 22:13 Europe/Madrid: letzten guten Wert unter 48 h nutzen. Das ersetzt die #414-Regel für einen Google-429. Die Guard-Ausnahme für exakt diesen Diff ist freigegeben. Der S10-VIX-Fehler wird davon nicht ausgenommen.
+
+### (h) Nachzug 09.12.2026, main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
+
+Diese Datei bleibt `Offen_`. `fertig_`/`Fertig_` werden nicht nach `Offen_` zurückgedreht. Auf main heißen die Recherche-Notizen bereits `fertig_2` bis `fertig_5`; das kam mit dem Merge und wird hier nicht umbenannt.
+
+Soll der drei offenen PRs: Last-Good bei pytrends `rate_limited` (#461), 429-Backoff ohne Score-Änderung (#371), begrenzter Retry (#298), n/a-Grund in der UI (#371). Der Google-Trends-Score (`googleReading`, Zonen, ×1,7, Max 11,9) bleibt.
+
+| Absicht | Ist auf main `9b0f7086` | Dieser Nachzug |
+|---|---|---|
+| Last-Good bei `rate_limited` | Nicht. `server/recession.ts` schreibt bei `rate_limited` den Cache mit `naReason` und gibt n/a zurück, auch wenn ein Druck innerhalb 48 h liegt | `acceptGoogleTrendsFetch` vor dem Schreiben. Der Druck bleibt, der Score bleibt, `fetchNote` ist `n/a — Google Trends 429` |
+| 429-Backoff (#371) | Nicht. Ein `trendsGet`, bei HTTP 429 sofort pytrends | `server/cache/google-trends-retry.ts`: 3 Versuche, 400 ms dann 800 ms, Deckel 2000 ms. `function scoreGoogleTrends(): IndicatorResult` bleibt |
+| Begrenzter Retry (#298) | Nicht | Dieselben 3 Versuche, Gesamtbudget 15 s, Retry-After nur darin, danach 15 min kein SerpApi. Der Fetch bleibt `trendsGet` → `fetchUrlResult` |
+| n/a-Grund in der UI | Teilweise. Geschlossener Slot: `recessionDashboardPartsB2.tsx` zeigt `google.value`, wenn es mit `n/a —` beginnt. Neben einem gehaltenen Druck fehlt der Grund | `fetchNote` in der Alterszeile und in der Indikatorzeile. Die Score-Zellen bleiben Zahlen |
+| Offizielle Trends-API | Nicht genutzt. `server/cache/google-trends-pytrends.ts` sagt „braucht Philip“ | Bleibt. Kein zweiter Abruf |
+
+`const raw = fetchUrl(url, 12000)` steht auf diesem main nicht. Der aktuelle Fetch-Pfad ist `trendsGet` → `fetchUrlResult`. Der wird nicht durch `execFile` ersetzt. Der Wächter pinnt danach den exakten Diff von `server/recession.ts` gegen `9b0f7086`. Eine andere Basis trägt die Ausnahme nicht.
+
 ---
 
 ## Future_3, Future_4, Future_5 (ein Thema)

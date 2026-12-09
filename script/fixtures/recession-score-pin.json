@@ -1,0 +1,112 @@
+{
+  "google": {
+    "low": {
+      "value": "20 (7d Ø)",
+      "rawScore": -4,
+      "weight": 1.7,
+      "weightedScore": -6.8,
+      "maxWeighted": 11.9,
+      "zone": "Niedrig (20 <30) → Sorglosigkeit",
+      "available": true
+    },
+    "floor": {
+      "value": "30 (7d Ø)",
+      "rawScore": 0,
+      "weight": 1.7,
+      "weightedScore": 0,
+      "maxWeighted": 11.9,
+      "zone": "Normal (30 30-60)",
+      "available": true
+    },
+    "normal": {
+      "value": "59 (7d Ø)",
+      "rawScore": 0,
+      "weight": 1.7,
+      "weightedScore": 0,
+      "maxWeighted": 11.9,
+      "zone": "Normal (59.1 30-60)",
+      "available": true
+    },
+    "high": {
+      "value": "60 (7d Ø)",
+      "rawScore": 4,
+      "weight": 1.7,
+      "weightedScore": 6.8,
+      "maxWeighted": 11.9,
+      "zone": "Hoch (60 60-75) → Erhöhtes Interesse",
+      "available": true
+    },
+    "top": {
+      "value": "75 (7d Ø)",
+      "rawScore": 4,
+      "weight": 1.7,
+      "weightedScore": 6.8,
+      "maxWeighted": 11.9,
+      "zone": "Hoch (75 60-75) → Erhöhtes Interesse",
+      "available": true
+    },
+    "extreme": {
+      "value": "80 (7d Ø)",
+      "rawScore": 7,
+      "weight": 1.7,
+      "weightedScore": 11.9,
+      "maxWeighted": 11.9,
+      "zone": "Extrem hoch (80 >75) → Panik-Suchen",
+      "available": true
+    },
+    "closed": {
+      "value": "N/A",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "available": false
+    },
+    "reason": {
+      "value": "n/a — Google Trends 429",
+      "rawScore": 0,
+      "weight": 0,
+      "weightedScore": 0,
+      "maxWeighted": 0,
+      "zone": "N/A",
+      "available": false
+    }
+  },
+  "vix31": {
+    "value": "31.0",
+    "rawScore": 4,
+    "weight": 1,
+    "weightedScore": 4,
+    "maxWeighted": 4,
+    "zone": "Panik (31.0 >30)",
+    "available": true
+  },
+  "correction": {
+    "closed": {
+      "net": 4,
+      "max": 4,
+      "probability": 95
+    },
+    "neutral": {
+      "net": 4,
+      "max": 15.9,
+      "probability": 65
+    },
+    "panic": {
+      "net": 15.9,
+      "max": 15.9,
+      "probability": 95
+    },
+    "calm": {
+      "net": -2.8,
+      "max": 15.9,
+      "probability": 40
+    }
+  },
+  "anchor": {
+    "formulaPct": 12.5,
+    "anchorPct": 12.5,
+    "probability": 15
+  }
+}

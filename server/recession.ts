@@ -33,6 +33,7 @@ import {
   readPytrendsOutcome,
   type TrendsHttpResponse,
 } from "./cache/google-trends-pytrends";
+import { fetchGoogleTrendsWithRetry } from "./cache/google-trends-retry";
 import { sOfZ } from "./fiscal-frontend-math";
 import { emptyRegionalPrints, fetchRegionalPrints, scoreRegionalCatalogs, usSlotsFromIndicators } from "./recession-regions";
 import { isStale, type RegionalCatalogs } from "../shared/recession-regions";
@@ -61,18 +62,28 @@ function fetchUrl(url: string, timeoutMs = 20000, headers: Record<string, string
 }
 
 /** Same curl as fetchUrl, plus the HTTP status. A 429 body is not a market value. */
-function fetchUrlResult(url: string, timeoutMs = 20000, headers: Record<string, string> = {}): { status: number; body: string } {
+function fetchUrlResult(url: string, timeoutMs = 20000, headers: Record<string, string> = {}): { status: number; body: string; retryAfter?: string } {
   try {
     const headerArgs = Object.entries(headers)
       .map(([k, v]) => `-H "${k}: ${v.replace(/"/g, "\\\"")}"`)
       .join(" ");
     const raw = execSync(
-      `curl -sL --max-time ${Math.floor(timeoutMs / 1000)} -w "\\n__STATUS__%{http_code}" ${headerArgs} "${url}"`,
+      `curl -sL --max-time ${Math.floor(timeoutMs / 1000)} -w "\\n__STATUS__%{http_code}\\n__RETRY__%header{retry-after}" ${headerArgs} "${url}"`,
       { encoding: "utf-8", timeout: timeoutMs + 5000, maxBuffer: 50 * 1024 * 1024 },
     );
-    const match = raw.match(/\n__STATUS__(\d{3})$/);
-    if (!match) return { status: 0, body: raw };
-    return { status: Number(match[1]), body: raw.slice(0, -match[0].length) };
+    const retryMarker = "\n__RETRY__";
+    const statusMarker = "\n__STATUS__";
+    const retryAt = raw.lastIndexOf(retryMarker);
+    const head = retryAt >= 0 ? raw.slice(0, retryAt) : raw;
+    const retryAfter = retryAt >= 0 ? raw.slice(retryAt + retryMarker.length).trim() : "";
+    const statusAt = head.lastIndexOf(statusMarker);
+    if (statusAt < 0) return { status: 0, body: raw };
+    const status = Number(head.slice(statusAt + statusMarker.length).trim());
+    return {
+      status: Number.isFinite(status) ? status : 0,
+      body: head.slice(0, statusAt),
+      ...(retryAfter ? { retryAfter } : {}),
+    };
   } catch {
     return { status: 0, body: "" };
   }
@@ -218,6 +229,8 @@ export interface IndicatorResult {
   ageHours?: number;
   /** True when the Google Trends print is over 24h. The zone weight stays ×1.7. */
   isStale?: boolean;
+  /** Failed Google Trends refresh that kept the last print. Not a score and not a substitute value. */
+  fetchNote?: string;
 }
 
 // ============================================================
@@ -527,9 +540,10 @@ export function finraMarginPoints(buf: Buffer): { date: string; debitMillions: n
 }
 
 // 11. Google Trends "Recession"
-// Order: fresh cache → SerpApi only when a key is set → pytrends → n/a with a reason.
-// A Google 429 is n/a and is not written into the cache. Other misses still keep
-// the last print inside 48h. One cache, no second route.
+// Order: fresh cache → SerpApi, with a bounded 429 retry, only when a key is set → pytrends → n/a with a reason.
+// A finite print inside 48h stays in the one store, including when pytrends is
+// rate_limited. That reading keeps its score and carries the n/a reason as fetchNote.
+// Without that print the n/a reason is stored. One cache, no second route.
 export type GoogleTrendsTransport = (
   url: string,
   timeoutMs: number,
@@ -543,7 +557,20 @@ export function setGoogleTrendsTransportForTests(transport: GoogleTrendsTranspor
   trendsTransport = transport;
 }
 
-export function scoreGoogleTrendsForTests(): IndicatorResult {
+let trendsSleepForTests: ((ms: number) => void | Promise<void>) | null = null;
+
+/** Tests skip the pause. Production yields; the curl fetch itself stays synchronous. */
+export function setGoogleTrendsSleepForTests(sleep: ((ms: number) => void | Promise<void>) | null): void {
+  trendsSleepForTests = sleep;
+}
+
+function trendsSleep(ms: number): Promise<void> {
+  if (trendsSleepForTests) return Promise.resolve(trendsSleepForTests(ms));
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+export function scoreGoogleTrendsForTests(): Promise<IndicatorResult> {
   return scoreGoogleTrends();
 }
 
@@ -555,7 +582,7 @@ function trendsGet(url: string, timeoutMs: number, headers?: Record<string, stri
   return raw;
 }
 
-function scoreGoogleTrends(): IndicatorResult {
+async function scoreGoogleTrends(): Promise<IndicatorResult> {
   const serpKey = process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY || "";
   const now = Date.now();
   const cached = readGoogleTrendsCache();
@@ -568,19 +595,40 @@ function scoreGoogleTrends(): IndicatorResult {
   }
 
   let fetched: { value: number; source: string; points?: { date: string; value: number }[] } | null = null;
+  let serpRateLimited = false;
   if (serpKey) {
     try {
       const url = `https://serpapi.com/search.json?engine=google_trends&q=Recession&geo=US&date=now%207-d&data_type=TIMESERIES&api_key=${encodeURIComponent(serpKey)}`;
-      const res = trendsGet(url, 12000);
-      if (res.status === 429) {
-        console.log("  Google Trends SerpApi: n/a — 429, weiter zu pytrends");
-      } else {
-        const parsed = parseSerpApiGoogleTrends(res.body);
+      const outcome = await fetchGoogleTrendsWithRetry(
+        timeoutMs => {
+          const res = trendsGet(url, timeoutMs);
+          return { status: res.status, body: res.body, ...(res.retryAfter ? { retryAfter: res.retryAfter } : {}) };
+        },
+        trendsSleep,
+      );
+      if (outcome.reason === "ok") {
+        const parsed = parseSerpApiGoogleTrends(outcome.body);
         if (parsed) {
-          const points = parseSerpApiTrendPoints(res.body) ?? undefined;
+          const points = parseSerpApiTrendPoints(outcome.body) ?? undefined;
           fetched = { value: parsed.value, source: parsed.source, ...(points?.length ? { points } : {}) };
           console.log(`  Google Trends (SerpApi): avg=${parsed.value}, latest=${parsed.latest}, peak=${parsed.peak}`);
         }
+      } else if (
+        outcome.reason === "cooldown"
+        || outcome.reason === "busy"
+        || outcome.reason === "budget"
+        || outcome.reason === "retry-after-over-budget"
+        || outcome.reason === "exhausted"
+      ) {
+        if (outcome.status === 429) {
+          serpRateLimited = true;
+          console.log("  Google Trends SerpApi: n/a — 429, weiter zu pytrends");
+        } else {
+          console.log(`  Google Trends SerpApi miss (${outcome.reason}, attempts=${outcome.attempts}), weiter zu pytrends`);
+        }
+      } else {
+        const unreachable: never = outcome.reason;
+        console.log(`  Google Trends SerpApi: unbekannter Retry-Ausgang ${String(unreachable)}`);
       }
     } catch (err: any) {
       console.log(`  Google Trends SerpApi failed: ${err?.message?.substring(0, 200)}`);
@@ -607,6 +655,14 @@ function scoreGoogleTrends(): IndicatorResult {
   }
 
   if (googleRateLimited) {
+    const kept = acceptGoogleTrendsFetch(null, cached, now);
+    if (kept.value != null) {
+      console.log(`  Google Trends last good after 429 (age=${kept.ageHours}h stale=${kept.isStale})`);
+      return googleReading(kept.value, kept.source, {
+        ageHours: kept.ageHours ?? 0,
+        isStale: kept.isStale,
+      }, undefined, GOOGLE_TRENDS_RATE_LIMIT_NA);
+    }
     writeGoogleTrendsCache({
       value: null,
       timestamp: now,
@@ -634,7 +690,7 @@ function scoreGoogleTrends(): IndicatorResult {
   return googleReading(decided.value, decided.source, {
     ageHours: decided.ageHours ?? 0,
     isStale: decided.isStale,
-  });
+  }, undefined, !fetched && serpRateLimited ? GOOGLE_TRENDS_RATE_LIMIT_NA : undefined);
 }
 
 // One crowd leg: live CNN, otherwise a single VIX proxy. Crypto is only the proxy flag.
@@ -1376,6 +1432,7 @@ export function googleReading(
   source = "Google Trends",
   freshness?: { ageHours: number; isStale: boolean },
   naReason?: string,
+  fetchNote?: string,
 ): IndicatorResult {
   const base = {
     name: "Google Trends \"Recession\"",
@@ -1402,6 +1459,7 @@ export function googleReading(
     maxWeighted: 11.9,
     zone,
     ...(freshness ? { ageHours: freshness.ageHours, isStale: freshness.isStale } : {}),
+    ...(fetchNote && fetchNote.startsWith("n/a —") ? { fetchNote } : {}),
   };
 }
 

@@ -20,6 +20,8 @@ export interface IndicatorResult {
   ageHours?: number;
   /** True when the Google Trends print is over 24h. Zone weights stay unchanged. */
   isStale?: boolean;
+  /** Failed Google Trends refresh that kept the last print. The value and the score stay. */
+  fetchNote?: string;
 }
 
 export interface SubgroupResult {

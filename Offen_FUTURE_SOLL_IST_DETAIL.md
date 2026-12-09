@@ -164,7 +164,7 @@ Z.1–65 erklären SerpApi, Limits und Fehlerbild (ℹ️). §6 (Z.86–93) und 
 | F3-01 | Z.70, 102 | Cache auf 6–12 h erhöhen | `server/cache/google-trends-cache.ts:9` 12 h, `server/recession.ts:513–517` Treffer ohne SerpApi-Call. SHA `8add9ed` | ✅ | Keiner |
 | F3-02 | Z.71, 90 | Letzten gültigen Wert halten statt 0 | `google-trends-cache.ts:81–108` | ✅ | Keiner |
 | F3-03 | Z.72, 91 | UI: „Google Trends: letzter Wert von vor X Stunden“ | `recessionDashboardPartsB2.tsx:72` (wörtlich so) | ✅ | Keiner |
-| F3-04 | Z.75 | Retry mit exponentiellem Backoff bei 429 | `server/recession.ts:519–531` ein Versuch, 12 s Timeout | ❌ | Autonom, klein (vorsichtig: jeder Retry kostet SerpApi-Kontingent) |
+| F3-04 | Z.75 | Retry mit exponentiellem Backoff bei 429 | Nachzug 09.12.2026 gegen main `9b0f7086`: `server/cache/google-trends-retry.ts:11–18` (3 Versuche, 400/800 ms, Deckel 2000 ms, Budget 15 s). Aufruf `server/recession.ts:605`. Vorher ein `trendsGet` | ✅ Code | Kontingent: nur 429/5xx/Timeout, nicht leeres 200 |
 | F3-05 | Z.76 | Ersatz über pytrends | 0 Treffer | ❌ | = F2-03 |
 | F3-06 | Z.77, 92 | Bei dauerhaftem 429 „nicht verfügbar“ statt 0 | `server/recession.ts:535–536` → `googleReading(null)`; Slot aus Netto und Max (`:677`) | ✅ | Keiner |
 | F3-07 | Z.80 | SerpApi-Plan prüfen (Developer ca. 75 $/Monat oder höher) | kein Nachweis | ⛔ | Kosten, keine Freigabe |
@@ -181,7 +181,7 @@ Z.1–63 beschreiben den Konflikt (ℹ️). §4-Tabelle (Z.114–119) wiederholt
 | F4-02 | Z.72–73, 117 | Bei 429 / leer / Timeout letzten gültigen Wert verwenden | `server/recession.ts:529–540` | ✅ | Keiner |
 | F4-03 | Z.74, 118 | UI: „letzter Wert von vor X Stunden“ | `recessionDashboardPartsB2.tsx:65–72` | ✅ | Keiner |
 | F4-04 | Z.75, 130 | Nur wenn 48 h kein gültiger Wert: „nicht verfügbar“, nicht 0 | `google-trends-cache.ts:11, 97, 108`; `server/recession.ts:535–536` | ✅ | Keiner |
-| F4-05 | Z.100 | Retry mit exponentiellem Backoff | fehlt | ❌ | = F3-04 |
+| F4-05 | Z.100 | Retry mit exponentiellem Backoff | = F3-04, Nachzug 09.12.2026, `google-trends-retry.ts:76` | ✅ Code | = F3-04 |
 | F4-06 | Z.101 | Ersatz über pytrends | fehlt | ❌ | = F2-03 |
 | F4-07 | Z.102, 119 | Wert älter als 24 h: Gewicht senken oder Indikator ausblenden | `server/recession.ts:192` „zone weight stays ×1.7“, `googleReading` Gewicht 1,7 fest | ❌ | Score-Änderung → **braucht Philip** |
 | F4-08 | Z.106 | SerpApi-Plan prüfen | kein Nachweis | ⛔ | = F3-07 (Kosten) |
@@ -493,3 +493,15 @@ Die Datei im Repo ist eine Woche alt und an diesen Stellen nicht mehr richtig: �
 
 - `Offen_WORK_BUFFETT_ASIA_10Y.md`, `Offen_WORK_CAPEX_SECTOR_MAP.md`, `Offen_WORK_RESEARCHER_CAPEX_MAP.md`, `Offen_WORK_BITCOIN_MINER_MAP.md` (darin die 2D-Weltkarte), `WORK_PEER_SELECTION*.md`, `WORK_DASHBOARD_FEATURES_2026-10.md`, `WORK_GURUFOCUS_METRICS_ASSESSMENT.md`: keine Future-Dateien, deshalb hier nicht gezählt. Sie stehen weiter im Work.MD-Vergleich.
 - Keine Live-Tests in der Oberfläche. Alle ✅ sind Code-Belege; für UI-Punkte gilt laut Regel erst mit Tester-PASS als abgenommen.
+
+## Nachzug 09.12.2026 — #461, #371, #298 gegen main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0`
+
+Diese Datei bleibt `Offen_`. Die Zeilen oben bleiben der Inventurstand. Dieser Block ist der Soll-Ist der drei offenen Google-Trends-PRs. Auf main sind die Recherche-Dateien bereits `fertig_2` bis `fertig_5`; sie werden nicht nach `Offen_` zurückbenannt.
+
+| PR | Soll | Ist auf main | Nach dem Nachzug |
+|---|---|---|---|
+| #461 | Last-Good bei pytrends `rate_limited` | Nicht. Der `rate_limited`-Zweig schreibt n/a in den Cache | Druck ≤ 48 h wird weiter gescort. Ohne Druck bleibt `n/a — Google Trends 429` |
+| #371 | 429-Backoff, n/a-Grund, Score unverändert | Backoff fehlt. n/a-Grund nur am geschlossenen Slot (`recessionDashboardPartsB2.tsx`, Wert beginnt mit `n/a —`). Score-Formel ist die von main | Backoff wie F3-04. Gehaltener Druck trägt `fetchNote`, Wert und Gewicht bleiben. `scoreGoogleTrends(): IndicatorResult` bleibt synchron |
+| #298 | F3-04, Retry mit begrenztem Backoff | Ein Versuch | 3 Versuche, 15 s Budget, Retry-After nur im Budget, 15 min Cooldown. Fetch bleibt `trendsGet` → `fetchUrlResult` |
+
+Der Rezessions-Score einer festen Trends-Fixture ist byte-gleich (`script/fixtures/recession-score-pin.json`). Die offizielle Google-Trends-API (Alpha) nutzt main nicht; sie wird hier nicht gebaut. `researcher.ts` ist nicht angefasst.
