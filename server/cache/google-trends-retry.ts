@@ -73,11 +73,11 @@ export function parseRetryAfterMs(raw: string | undefined, nowMs: number): numbe
   return Math.max(0, at - nowMs);
 }
 
-export function fetchGoogleTrendsWithRetry(
+export async function fetchGoogleTrendsWithRetry(
   fetchOnce: (timeoutMs: number) => TrendsAttempt,
-  sleep: (ms: number) => void,
+  sleep: (ms: number) => void | Promise<void>,
   now: () => number = Date.now,
-): TrendsRetryOutcome {
+): Promise<TrendsRetryOutcome> {
   if (now() < cooldownUntil) return { status: 0, body: "", attempts: 0, reason: "cooldown" };
   if (inFlight) return { status: 0, body: "", attempts: 0, reason: "busy" };
   inFlight = true;
@@ -112,7 +112,7 @@ export function fetchGoogleTrendsWithRetry(
           reason: retryAfter != null ? "retry-after-over-budget" : "budget",
         };
       }
-      sleep(wait);
+      await sleep(wait);
     }
     cooldownUntil = now() + GOOGLE_TRENDS_COOLDOWN_MS;
     return { status: last.status, body: last.body, attempts, reason: "exhausted" };

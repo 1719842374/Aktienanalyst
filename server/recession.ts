@@ -557,23 +557,20 @@ export function setGoogleTrendsTransportForTests(transport: GoogleTrendsTranspor
   trendsTransport = transport;
 }
 
-let trendsSleepForTests: ((ms: number) => void) | null = null;
+let trendsSleepForTests: ((ms: number) => void | Promise<void>) | null = null;
 
-/** Tests skip the pause. Production waits here because the fetch stays the sync curl. */
-export function setGoogleTrendsSleepForTests(sleep: ((ms: number) => void) | null): void {
+/** Tests skip the pause. Production yields; the curl fetch itself stays synchronous. */
+export function setGoogleTrendsSleepForTests(sleep: ((ms: number) => void | Promise<void>) | null): void {
   trendsSleepForTests = sleep;
 }
 
-function trendsSleep(ms: number): void {
-  if (trendsSleepForTests) {
-    trendsSleepForTests(ms);
-    return;
-  }
-  if (!(ms > 0)) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function trendsSleep(ms: number): Promise<void> {
+  if (trendsSleepForTests) return Promise.resolve(trendsSleepForTests(ms));
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export function scoreGoogleTrendsForTests(): IndicatorResult {
+export function scoreGoogleTrendsForTests(): Promise<IndicatorResult> {
   return scoreGoogleTrends();
 }
 
@@ -585,7 +582,7 @@ function trendsGet(url: string, timeoutMs: number, headers?: Record<string, stri
   return raw;
 }
 
-function scoreGoogleTrends(): IndicatorResult {
+async function scoreGoogleTrends(): Promise<IndicatorResult> {
   const serpKey = process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY || "";
   const now = Date.now();
   const cached = readGoogleTrendsCache();
@@ -602,7 +599,7 @@ function scoreGoogleTrends(): IndicatorResult {
   if (serpKey) {
     try {
       const url = `https://serpapi.com/search.json?engine=google_trends&q=Recession&geo=US&date=now%207-d&data_type=TIMESERIES&api_key=${encodeURIComponent(serpKey)}`;
-      const outcome = fetchGoogleTrendsWithRetry(
+      const outcome = await fetchGoogleTrendsWithRetry(
         timeoutMs => {
           const res = trendsGet(url, timeoutMs);
           return { status: res.status, body: res.body, ...(res.retryAfter ? { retryAfter: res.retryAfter } : {}) };
