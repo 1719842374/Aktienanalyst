@@ -199,7 +199,7 @@ function cleanRows(points: readonly PricePoint[]): Row[] {
     if (typeof point.price !== "number" || !Number.isFinite(point.price) || !(point.price > 0)) continue;
     byDate.set(point.date, { date: point.date, price: point.price });
   }
-  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function emptyView(assetClass: MarketAssetClass, params: MarketPhaseParams): MarketPhaseView {
