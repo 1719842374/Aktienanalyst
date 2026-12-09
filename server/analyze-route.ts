@@ -973,6 +973,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
           const home = await homeExchangeChartHistory({
             symbol: upperTicker,
             companyName,
+            country: typeof profile?.country === "string" ? profile.country : null,
             bars: ohlcvPoints,
             isEtf: profile?.isEtf === true,
             isFund: profile?.isFund === true,

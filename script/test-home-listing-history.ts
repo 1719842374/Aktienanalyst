@@ -10,8 +10,11 @@ import {
   companyKey,
   fillCarriedAndGaps,
   homeExchangeChartHistory,
+  homeExchangeForCountry,
   homeListingCandidates,
   isLondonSymbol,
+  medianCloseRatio,
+  orderHomeCandidates,
   isCarriedPrint,
   isFlatOhlc,
   listingHistoryIsThin,
@@ -86,6 +89,27 @@ const hits: YahooSearchHit[] = [
 const picked = homeListingCandidates("PRIM", "Example SE", hits);
 check("nur die gleiche Firma, keine .L-, OTC- oder ETF-Zeile", picked.length === 1 && picked[0].symbol === "EX.SW", picked.map((h) => h.symbol).join(","));
 check(".L erkannt", isLondonSymbol("SHEL.L") && !isLondonSymbol("EX.SW"));
+const paris = homeListingCandidates("BOUYF", "Bouygues SA", [
+  { symbol: "BOUYF", longname: "Bouygues SA", quoteType: "EQUITY", exchange: "PNK", exchDisp: "OTC Markets" },
+  { symbol: "BYG.F", longname: "Bouygues SA", quoteType: "EQUITY", exchange: "FRA", exchDisp: "Frankfurt" },
+  { symbol: "EN.PA", longname: "Bouygues SA", quoteType: "EQUITY", exchange: "PAR", exchDisp: "Paris" },
+]);
+const parisFirst = orderHomeCandidates(paris, "France");
+check("Frankreich nimmt die Pariser Zeile, nicht Frankfurt", parisFirst[0]?.symbol === "EN.PA", parisFirst.map((h) => h.symbol).join(","));
+const swiss = homeListingCandidates("SGSOF", "SGS SA", [
+  { symbol: "SGSOF", longname: "SGS SA", quoteType: "EQUITY", exchange: "PNK", exchDisp: "OTC Markets" },
+  { symbol: "SGSN.SW", longname: "SGS SA", quoteType: "EQUITY", exchange: "EBS", exchDisp: "Swiss" },
+]);
+check("kurzer Firmenkern SGS findet die Schweizer Zeile", swiss.length === 1 && swiss[0].symbol === "SGSN.SW" && homeExchangeForCountry("Switzerland") === "EBS");
+const prefRatio = medianCloseRatio(
+  [{ date: "2026-01-05", open: 80, high: 81, low: 79, close: 80, volume: 10, source: "fmp" }],
+  [{ date: "2026-01-05", open: 79, high: 82, low: 78, close: 80.5, volume: 1000, source: "yahoo" }],
+);
+const commonRatio = medianCloseRatio(
+  [{ date: "2026-01-05", open: 80, high: 81, low: 79, close: 80, volume: 10, source: "fmp" }],
+  [{ date: "2026-01-05", open: 60, high: 62, low: 59, close: 61, volume: 1000, source: "yahoo" }],
+);
+check("Vorzug liegt näher an 1 als die Stammaktie", prefRatio != null && commonRatio != null && Math.abs(prefRatio - 1) < Math.abs(commonRatio - 1), `${prefRatio} vs ${commonRatio}`);
 
 console.log("\n=== Skala: 2×-Band, nicht der letzte Druck ===");
 const home = weekdays("2021-01-04", 40, (i) => 100 + i * 0.1);
@@ -156,7 +180,7 @@ const nov = flatPrimary.find((b) => b.date === "2025-11-05")!;
 check("05.11.2025 ist der echte Zweipreis-Druck", !isFlatOhlc(nov) && isCarriedPrint(nov) && ohlcValueCount(nov) === 2 && nov.open === 117.72 && nov.close === 115.36);
 const novDropped = fillCarriedAndGaps([nov], []);
 check("05.11.2025 ohne Referenz fällt weg", novDropped.bars.every((b) => b.date !== nov.date) && novDropped.dropped === 1);
-const flatHome = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.reference));
+const flatHome = named.filter((row) => !row.traded).map((row) => bar(row.date, row.reference, 1000));
 const feb: DailyBar = {
   date: "2022-02-02", open: 62.38903045654297, high: 62.65517044067383, low: 62.38903045654297,
   close: 62.641510009765625, volume: 1000, source: "fmp",
@@ -167,7 +191,7 @@ for (const n of [0, 1, 2, 5]) {
   const extra = weekdays("2024-06-03", n, (i) => 100 + i);
   const filledN = fillCarriedAndGaps(
     [...extra, ...flatPrimary, feb, orphan],
-    [...extra.map((b) => bar(b.date, b.close * 0.99, 1000)), ...flatHome, flatAt(feb.date, 60.901912442350294)],
+    [...extra.map((b) => bar(b.date, b.close, 1000)), ...flatHome, bar(feb.date, feb.close, 1000)],
   );
   const closes = flatPrimary.map((b) => filledN.bars.find((x) => x.date === b.date)?.close);
   signatures.push(closes.join(","));
@@ -197,6 +221,26 @@ for (const row of sessions) {
   const src = sessionPrimary.find((b) => b.date === row.date)!;
   check(`${row.date} hat mindestens drei Preise und bleibt ${row.close}`, ohlcValueCount(src) >= 3 && got != null && got.close === row.close, String(got?.close));
 }
+
+console.log("\n=== Feiertag und Ausreißer ===");
+const holidayHome = [
+  flatAt("2015-12-25", 100),
+  bar("2015-12-28", 101, 1000),
+];
+const holidayFill = fillCarriedAndGaps([flatAt("2015-12-25", 100), bar("2015-12-28", 101, 50)], holidayHome);
+check("Börsenfeiertag ohne Spanne wird nicht aufgefüllt", holidayFill.bars.every((b) => b.date !== "2015-12-25"));
+check("Handelstag daneben bleibt", holidayFill.bars.some((b) => b.date === "2015-12-28" && b.close === 101));
+const quietHome = weekdays("2023-04-03", 8, (i) => 90 + i * 0.4);
+const spikeDay = quietHome.find((b) => b.date === "2023-04-12") ?? quietHome[quietHome.length - 1];
+const spikeBar: DailyBar = { date: spikeDay.date, open: 2200, high: 2233.28, low: 2100, close: 2233.28, volume: 10, source: "fmp" };
+const spikedBook = fillCarriedAndGaps(
+  [bar(quietHome[0].date, quietHome[0].close, 20), spikeBar],
+  quietHome,
+);
+const spikeGot = spikedBook.bars.find((b) => b.date === spikeBar.date);
+check("Spike über der größten Referenz-Tagesrendite wird der Referenzschluss", spikeGot != null && spikeGot.close === spikeDay.close, String(spikeGot?.close));
+const stayed = spikedBook.bars.find((b) => b.date === quietHome[0].date);
+check("echter Tag innerhalb der Referenzbewegung bleibt", stayed != null && stayed.close === quietHome[0].close);
 
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
 const noLondon = await homeExchangeChartHistory({ symbol: "VOD.L", companyName: "Vodafone", bars: flats });
