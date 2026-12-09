@@ -5,6 +5,8 @@
 > Nachzug Squash `ef79c90cc7783f2e0795a4467ff76b3c2ec9ad64` (#398, Parent `c5f300e0b55530aada1f5cd04df013cdb2a61ba3`): Prompt 4, AISC aus dem TA-Chart.  
 > Design-Spec: Gold „Spot vs. Miner-Breakeven (AISC)“ analog BTC Section 13.  
 > Status dieser Datei: **Offen_** bis S1–S9 vollständig ✅ sind. Nicht von Hand auf `Fertig_` drehen, solange eine Zeile offen ist.
+>
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 für den Umfang von PR #416 (offen) und PR #477 (offen): AISC-Pane, Zonen und S1–S9 im Sinne von #416, sowie die Stufe erst ab Quellen-Datum und das Quartals-Perzentil aus #477. Die Datei wird nicht umbenannt. Sie deckt auch #398, #399, #374 und #429 ab, die nicht in der Liste stehen. BTC-Schwellen adaptiv bleiben außerhalb dieses Entscheids (in der Spec „nicht dieser Auftrag“). Der Text darunter bleibt stehen.
 
 Reine Anzeige. Kein GIS, kein adaptiver Score (`inScore: false`). BTC-Miner-Kernformeln bleiben unberührt.
 
