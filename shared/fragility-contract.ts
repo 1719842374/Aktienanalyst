@@ -19,8 +19,11 @@ export const FRAGILITY_REFERENCE_VERSION = "v1";
 /** Sichtbarer Soll-Satz, solange kein eingefrorenes Set vorliegt. Nicht abkürzen. */
 export const FRAGILITY_REFERENCE_MISSING = "n/a – Referenzset v1 fehlt";
 export const FRAGILITY_PORTER_MISSING = "Porter-Score fehlt";
-/** Spec §12 Punkt 1. sec-llm ist für die Formel nicht freigegeben. */
-export const FRAGILITY_SEC_LLM_APPROVED = false;
+/**
+ * Philip, 09.12.2026 22:23: KI-extrahierte Anteile dürfen in den Index,
+ * die Karte kennzeichnet sie mit „KI-extrahiert“.
+ */
+export const FRAGILITY_SEC_LLM_APPROVED = true;
 export const FRAGILITY_SEC_LLM_REASON = "nur KI-extrahiert vorhanden, nicht freigegeben";
 
 export const FRAGILITY_COMPONENT_KEYS = ["k1", "k2", "k3", "k4"] as const;

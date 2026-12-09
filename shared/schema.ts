@@ -489,10 +489,12 @@ export interface FragilityComponent {
   basis?: "Produktaufschlüsselung" | "Segmente";
   /**
    * 0–100, höher = fragiler. null bei na.
-   * K1–K3: Perzentil gegen das eingefrorene Referenzset (Rechenkern, noch nicht da).
+   * K1–K3: Perzentil gegen das eingefrorene Referenzset.
    * K4: lineare Abbildung des Porter-Avg.-Scores, kein Perzentil.
    */
   percentile: number | null;
+  /** Belegte Anteile für die vorhandene Faktenzeile der Karte. */
+  summary?: string;
   flags?: string[];
 }
 

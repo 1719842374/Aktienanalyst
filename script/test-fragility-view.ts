@@ -111,12 +111,13 @@ const k4 = componentView("k4", component({ status: "ok", percentile: 35, source:
 check("K4 zeigt den Porter-Avg.", k4.headline === "Porter-Avg. 2,4 / 5", k4.headline);
 check("K4-Zahl ohne P-Präfix", k4.percentileLabel === "35");
 check("K4-Erklärung ohne Proxys", FRAGILITY_K_HELP.k4.includes("Sektion 13") && !FRAGILITY_K_HELP.k4.includes("DSO"));
-check("K1–K3 erklären keine unberechneten Kennzahlen", !/HHI|N_eff|Americas|EMEA|APAC|<10/.test(`${FRAGILITY_K_HELP.k1} ${FRAGILITY_K_HELP.k2} ${FRAGILITY_K_HELP.k3}`));
+check("K1 erklärt das normierte HHI", FRAGILITY_K_HELP.k1.includes("HHI") && FRAGILITY_K_HELP.k1.includes("Perzentil"));
+check("K1–K3 nennen keine Beispielregionen und keine effektive Anzahl", !/N_eff|Americas|EMEA|APAC/.test(`${FRAGILITY_K_HELP.k1} ${FRAGILITY_K_HELP.k2} ${FRAGILITY_K_HELP.k3}`));
 const missing = componentView("k3", component({ status: "na", percentile: null, reason: "Filing nicht lesbar" }), 0.25);
 check("fehlende Zahl ist n/a mit Grund", missing.percentileLabel === "n/a" && missing.naReason === "Filing nicht lesbar" && !missing.headline.includes("NaN") && !missing.headline.includes("undefined"));
 
 console.log("\n=== n/a-Bänder ===");
-const refMissing = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }] });
+const refMissing = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }], reference: null });
 check("Produktionshülle: Referenzset fehlt", naBand(refMissing).title === "n/a – Referenzset v1 fehlt");
 check("Fußzeile ist der Soll-Satz", fragilityFooter(refMissing) === "n/a – Referenzset v1 fehlt");
 const k1Missing = index({ status: "na", value: null, naReason: "Abdeckung zu gering", coverage: 0, reference: { version: "v1", asOf: null, n: 0, thresholds: null }, components: { k1: component({ status: "na", percentile: null, reason: "nicht berechnet" }), k2: component({ status: "na", percentile: null, reason: "x" }), k3: component({ status: "na", percentile: null, reason: "x" }), k4: component({ status: "na", percentile: null, reason: "x" }) } });

@@ -36,9 +36,9 @@ export const FRAGILITY_KI_TITLE = "Anteile per KI aus dem Filing gelesen und bel
 export const FRAGILITY_FOOTER_SOURCES = "Quellen: SEC EDGAR 10-K/20-F (XBRL), kuratierte Abschrift, FMP-Segmente. Vorjahreszuschnitte können abweichen.";
 
 export const FRAGILITY_K_HELP: Record<FragilityKey, string> = {
-  k1: FRAGILITY_REFERENCE_MISSING,
-  k2: FRAGILITY_REFERENCE_MISSING,
-  k3: FRAGILITY_REFERENCE_MISSING,
+  k1: "Normiertes HHI der Produkt- oder Segmentzeilen aus der Analyse. F* = (HHI − 1/N) / (1 − 1/N), N ist die Zahl der Zeilen. Der Wert ist das Perzentil von F* im Referenzset v1. Höher heißt konzentrierter.",
+  k2: "Dieselbe Rechnung auf den Regionsumsätzen der Analyse. Der Wert ist das Perzentil von F* im Referenzset v1.",
+  k3: "HHI-Untergrenze der im Filing belegten Großkundenanteile am Konzernumsatz. Der übrige Umsatz wird nicht zu einem Kunden gemacht. Großhändler und Distributoren zählen mit und sind gekennzeichnet. Der Wert ist das Perzentil im Referenzset v1.",
   k4: "Übernimmt den Porter-Avg.-Score aus Sektion 13, den Mittelwert der fünf Kräfte auf der Bedrohungsskala 1–5 (1 = geringste Bedrohung). Eine starke Position ist ein niedriger Bedrohungswert und damit wenig fragil. Abbildung auf 0–100, höher = fragiler: (Mittel − 1) / 4 × 100. Keine eigene Rechnung und keine Abschlussproxys.",
 };
 
@@ -213,6 +213,7 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
     };
   }
   const facts: string[] = [];
+  if (component.summary) facts.push(component.summary);
   if (key === "k4") {
     const avg = fragilityToPorterThreat(component.percentile);
     const avgText = avg == null ? "n/a" : formatDe(avg, 1);

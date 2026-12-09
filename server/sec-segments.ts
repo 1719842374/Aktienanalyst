@@ -388,3 +388,29 @@ export async function fetchSecBusinessSegments(
     return null;
   }
 }
+
+/** Jüngstes 10-K oder 20-F als HTML. Dieselbe CIK- und Form-Wahl wie der Segment-Fallback. */
+export async function fetchLatestAnnualFilingHtml(ticker: string): Promise<{
+  formType: "10-K" | "20-F";
+  filingDate: string;
+  html: string;
+  url: string;
+} | null> {
+  try {
+    const cik10 = await getCikForTicker(ticker);
+    if (!cik10) return null;
+    const filing = await getLatestAnnualFiling(cik10);
+    if (!filing) return null;
+    const url = buildFilingUrl(String(Number(cik10)), filing.accessionNumber, filing.primaryDocument);
+    const resp = await fetch(url, {
+      headers: { "User-Agent": SEC_USER_AGENT },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!resp.ok) return null;
+    return { formType: filing.formType, filingDate: filing.filingDate, html: await resp.text(), url };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "unbekannt";
+    console.warn(`[SEC-SEGMENTS] Filing-HTML für ${ticker} nicht gelesen: ${message}`);
+    return null;
+  }
+}
