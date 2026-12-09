@@ -481,7 +481,7 @@ await ok("Abdeckung ist Label, ein einzelner Name bleibt, ein fehlender Druck wi
   assert.equal(thin.available, true);
   if (thin.available) {
     assert.equal(thin.prints[0].yoyPct, 10);
-    assert.match(thin.label, /^Schätzung · Top-Holdings · Abdeckung 20,0 % · 1 Namen$/);
+    assert.match(thin.label, /^Schätzung · Top-Holdings · Abdeckung 20,0 % · 1 Namen · Stand 2024-12-31$/);
     assert.match(thin.note, /Abdeckung 20,0 %/);
     assert.match(thin.note, /2026-12-09/);
     assert.match(thin.note, /umbasiert/);
@@ -566,7 +566,8 @@ await ok("Holdings unter der Mehrheit liefern YoY mit Abdeckung, g* bleibt aus",
   assert.equal(body.stats.available, true);
   if (body.stats.available) assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
   assert.match(body.realizedSource, /Abdeckung/);
-  assert.match(body.estimateLabel ?? "", /^Schätzung · Top-Holdings · Abdeckung .+ · \d+ Namen$/);
+  assert.match(body.estimateLabel ?? "", /^Schätzung · Top-Holdings · Abdeckung .+ · \d+ Namen · Stand \d{4}-\d{2}-\d{2}$/);
+  if (body.stats.available) assert.match(body.estimateLabel ?? "", new RegExp(`Stand ${body.stats.asOf}`));
   assert.match(body.realizedSource, /2026-12-09/);
   assert.match(body.realizedSource, /umbasiert/);
   assert.equal(body.indexReference, null);
@@ -689,20 +690,47 @@ await ok("veralteter Indexwert bleibt Referenz und bildet den Growth Gap nicht",
   assert.equal(body.indexReference, reference);
 });
 
-await ok("aktuelle Shiller-Datei wird gelesen, ein Formatbruch bliebe n/a", async () => {
-  const { decemberEarningsFromXls, shillerDecemberYoy, shillerSeriesValid } = await import("../server/shiller-ie");
-  const resp = await fetch("http://www.econ.yale.edu/~shiller/data/ie_data.xls", { signal: AbortSignal.timeout(20000) });
-  assert.equal(resp.status, 200);
-  const rows = decemberEarningsFromXls(Buffer.from(await resp.arrayBuffer()));
-  assert.equal(shillerSeriesValid(rows), true, "Formatbruch");
+await ok("Shiller-Fixture wird gelesen, ein Formatbruch bleibt n/a", async () => {
+  const { decemberEarningsFromStream, shillerDecemberYoy, shillerSeriesValid } = await import("../server/shiller-ie");
+  const buf = readFileSync("script/fixtures/shiller-december-excerpt.biff");
+  const rows = decemberEarningsFromStream(buf);
+  assert.equal(shillerSeriesValid(rows), true);
+  assert.equal(rows[0].year, 2011);
+  assert.equal(rows[rows.length - 1].year, 2022);
+  assert.ok(Math.abs(rows[rows.length - 1].eps - 168) < 1e-6);
   const yoy = shillerDecemberYoy(rows);
-  const last = yoy[yoy.length - 1];
-  const ref = indexReferenceReading(last, true, "2026-09-26", "2026-12-09", "Shiller", "g");
+  const ref = indexReferenceReading(yoy[yoy.length - 1], true, "2026-09-26", "2026-12-09", "Shiller", "g");
   assert.equal(ref.available, true);
   if (ref.available) {
-    assert.match(ref.asOf, /^\d{4}-\d{2}$/);
-    console.log(`  Shiller Stand ${ref.asOf} YoY ${ref.yoyPct.toFixed(1)} Rolle ${ref.role}`);
+    assert.equal(ref.asOf, "2022-12");
+    assert.equal(ref.role, "referenz");
   }
+  const broken = decemberEarningsFromStream(buf.subarray(0, 8));
+  assert.equal(shillerSeriesValid(broken), false);
+  const na = indexReferenceReading(null, false, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(na.available, false);
+});
+
+await ok("Shiller-Datei bleibt einen Tag im Arbeitsspeicher, ein Fehlschlag nicht", async () => {
+  const { loadCachedShillerFile, resetShillerFileCache } = await import("../server/recession-growth");
+  resetShillerFileCache();
+  let calls = 0;
+  const load = async () => {
+    calls += 1;
+    return Buffer.from("xls");
+  };
+  const first = await loadCachedShillerFile(load, 1_000);
+  const second = await loadCachedShillerFile(load, 1_000 + 23 * 60 * 60 * 1000);
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  await loadCachedShillerFile(load, 1_000 + 24 * 60 * 60 * 1000);
+  assert.equal(calls, 2);
+  resetShillerFileCache();
+  await assert.rejects(loadCachedShillerFile(async () => { throw new Error("weg"); }, 5));
+  const afterMiss = await loadCachedShillerFile(load, 6);
+  assert.equal(calls, 3);
+  assert.equal(afterMiss.toString(), "xls");
+  resetShillerFileCache();
 });
 
 await ok("Pins und Score-Pfade bleiben", () => {

@@ -2,9 +2,11 @@
  * Robert Shiller, ie_data.xls (Yale). Spalte E: nominales S&P-Composite-EPS.
  * Die aktuelle Datei wird gelesen. Ein Formatbruch bleibt n/a, kein festgenagelter Auszug.
  * http://www.econ.yale.edu/~shiller/data/ie_data.xls
+ * https bricht den TLS-Handshake mit unexpected EOF ab (geprüft 09.12.2026). http liefert die Datei.
  */
 import { GROWTH_GAP_PARAMS, type GrowthPrint } from "../shared/recession-growth";
 
+/** https://www.econ.yale.edu schließt TLS mit unexpected EOF. http antwortet 200, application/vnd.ms-excel. */
 export const SHILLER_IE_URL = "http://www.econ.yale.edu/~shiller/data/ie_data.xls";
 export const SHILLER_EPS_SOURCE = "Shiller ie_data.xls Spalte E (nominales S&P-Composite-EPS)";
 export const SHILLER_EPS_FORMULA = "g_t = E_Dez,t / E_Dez,t−1 − 1";

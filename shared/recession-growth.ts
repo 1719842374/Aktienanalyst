@@ -859,7 +859,8 @@ export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf 
   const coverageLabel = fraction != null && fraction <= 1.05
     ? `Abdeckung ${deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1)} %`
     : "Abdeckung der gelisteten Gewichte";
-  const label = `Schätzung · Top-Holdings · ${coverageLabel} · ${lastBucket.length} Namen${lowCoverageMark(yearFractions)}`;
+  const stand = prints[prints.length - 1].date;
+  const label = `Schätzung · Top-Holdings · ${coverageLabel} · ${lastBucket.length} Namen · Stand ${stand}${lowCoverageMark(yearFractions)}`;
   const note = `${label} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
   return {
     available: true,

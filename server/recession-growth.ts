@@ -120,10 +120,32 @@ async function defaultFetchMultpl(): Promise<string | null> {
   }
 }
 
-async function defaultFetchShiller(): Promise<Buffer> {
+const SHILLER_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+let shillerFileCache: { at: number; buf: Buffer } | null = null;
+
+export function resetShillerFileCache(): void {
+  shillerFileCache = null;
+}
+
+/**
+ * Tages-Cache der Shiller-Datei im Arbeitsspeicher, gleiches Muster wie der 6h-Körper-Cache
+ * der Route: Treffer nach Alter, Fehlschlag wird nicht behalten. Kein Platten-Cache.
+ */
+export async function loadCachedShillerFile(load: () => Promise<Buffer>, now = Date.now()): Promise<Buffer> {
+  if (shillerFileCache && now - shillerFileCache.at < SHILLER_FILE_TTL_MS) return shillerFileCache.buf;
+  const buf = await load();
+  shillerFileCache = { at: now, buf };
+  return buf;
+}
+
+async function downloadShillerFile(): Promise<Buffer> {
   const resp = await fetch(SHILLER_IE_URL, { signal: AbortSignal.timeout(20000) });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return Buffer.from(await resp.arrayBuffer());
+}
+
+async function defaultFetchShiller(): Promise<Buffer> {
+  return loadCachedShillerFile(downloadShillerFile);
 }
 
 let yahooHtmlEnabled = true;
