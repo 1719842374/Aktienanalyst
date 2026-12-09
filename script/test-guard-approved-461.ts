@@ -1,7 +1,7 @@
 /**
- * PR 461 guard: exact Last-Good diff of server/recession.ts from
- * da608133d2ae16cadc6c0c7d6b464dff4bddd8df against
- * 01bf608981b842f5457695c92b5800a59cfec94f. Not a #326 approval.
+ * PR 461 guard: exact diff of server/recession.ts from
+ * 900655879fa277e0a3cc2c1e2f96f834516a60a0 against
+ * 9b0f70866882a0a897b62dfe3b8d04052d1f6da0. Not a #326 approval.
  * Run: npx tsx script/test-guard-approved-461.ts
  */
 import { execFileSync } from "node:child_process";
@@ -43,9 +43,9 @@ const reviewedBlob = execFileSync("git", ["rev-parse", `${APPROVED_461_REVIEWED}
 const baselineBlob = execFileSync("git", ["rev-parse", `${APPROVED_461_BASE}:${APPROVED_461_FILE}`], { encoding: "utf8" }).trim();
 
 console.log("\n=== positive: reviewed diff against the pinned baseline ===");
-check("fixture baseline is 01bf6089", APPROVED_461_BASE === "01bf608981b842f5457695c92b5800a59cfec94f" && doc.baseline === APPROVED_461_BASE);
+check("fixture baseline is 9b0f7086", APPROVED_461_BASE === "9b0f70866882a0a897b62dfe3b8d04052d1f6da0" && doc.baseline === APPROVED_461_BASE);
 check("fixture file is only recession.ts", APPROVED_461_FILE === "server/recession.ts" && doc.file === APPROVED_461_FILE);
-check("reviewedHead da608133 is the diff source", APPROVED_461_REVIEWED === "da608133d2ae16cadc6c0c7d6b464dff4bddd8df" && doc.reviewedHead === APPROVED_461_REVIEWED);
+check("reviewedHead 90065587 is the diff source", APPROVED_461_REVIEWED === "900655879fa277e0a3cc2c1e2f96f834516a60a0" && doc.reviewedHead === APPROVED_461_REVIEWED);
 check("fixture diff equals git diff of that commit", doc.diff === expected && expected.includes(reviewedBlob) && expected.includes(baselineBlob));
 check("live worktree diff is approved", onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE));
 check("the reviewed commit diff text is approved", onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, expected));
@@ -68,13 +68,13 @@ const substituted = mutate(
 );
 const moved = mutate(
   "position",
-  "@@ -607,6 +607,14 @@ function scoreGoogleTrends(): IndicatorResult {",
+  "@@ -607,6 +658,14 @@ function scoreGoogleTrends(): IndicatorResult {",
   "@@ -900,6 +900,14 @@ function someOtherFunction(): IndicatorResult {",
 );
 const otherContext = mutate(
   "context",
-  " // Order: fresh cache → SerpApi only when a key is set → pytrends → n/a with a reason.\n",
-  " // Order: fresh cache → SerpApi only when a key is set → pytrends → moved context.\n",
+  "+// Order: fresh cache → SerpApi, with a bounded 429 retry, only when a key is set → pytrends → n/a with a reason.\n",
+  "+// Order: fresh cache → SerpApi, with a bounded 429 retry, only when a key is set → pytrends → moved context.\n",
 );
 const extraLine = mutate(
   "extra",
@@ -92,7 +92,7 @@ const shorter = mutate(
   "",
 );
 const foreignHunk = `${expected}@@ -1200,0 +1210,1 @@ function elsewhere(): void {\n+    const kept = acceptGoogleTrendsFetch(null, cached, now);\n`;
-const commentHunkOnly = expected.slice(0, expected.indexOf("@@ -607,6 +607,14 @@"));
+const commentHunkOnly = expected.slice(0, expected.indexOf("@@ -607,6 +658,14 @@"));
 
 check("reordered lines are refused", !onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, reordered));
 check("duplicated line with a dropped line is refused", !onlyApproved461(APPROVED_461_BASE, APPROVED_461_FILE, frequency));

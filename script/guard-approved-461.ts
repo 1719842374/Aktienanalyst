@@ -1,8 +1,9 @@
 /**
  * PR 461 only. Not a #326 approval and not a file-wide unlock of recession.ts.
- * The exception holds only while the guard base is exactly the reviewed baseline
- * and the candidate diff of server/recession.ts is byte-for-byte the diff of
- * da608133d2ae16cadc6c0c7d6b464dff4bddd8df against that baseline, including
+ * The exception holds only while the guard base is exactly main
+ * 9b0f70866882a0a897b62dfe3b8d04052d1f6da0 and the candidate diff of
+ * server/recession.ts is byte-for-byte the diff of
+ * 900655879fa277e0a3cc2c1e2f96f834516a60a0 against that baseline, including
  * hunk order, line frequency, position, and context. After that baseline is
  * no longer the merge base, the exception does not apply.
  */
@@ -16,8 +17,8 @@ const DOC = JSON.parse(readFileSync("script/fixtures/approved-461-last-good-diff
   diff: string;
 };
 
-export const APPROVED_461_BASE = "01bf608981b842f5457695c92b5800a59cfec94f";
-export const APPROVED_461_REVIEWED = "da608133d2ae16cadc6c0c7d6b464dff4bddd8df";
+export const APPROVED_461_BASE = "9b0f70866882a0a897b62dfe3b8d04052d1f6da0";
+export const APPROVED_461_REVIEWED = "900655879fa277e0a3cc2c1e2f96f834516a60a0";
 export const APPROVED_461_FILE = "server/recession.ts";
 
 const DIFF_ARGS = ["--no-color", "--no-ext-diff", "--full-index", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"];

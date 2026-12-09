@@ -94,7 +94,7 @@ async function child(scen: Scenario) {
   console.error = origErr; console.warn = origWarn;
   const spy = (s10Json.markets ?? []).find((m: any) => m.id === "SPY") ?? {};
   const qqq = (s10Json.markets ?? []).find((m: any) => m.id === "QQQ") ?? {};
-  const firstYahoo = (l: string[]) => l.findIndex(u => u.includes("yahoo"));
+  const firstYahoo = (l: string[]) => l.findIndex(u => u.includes("finance.yahoo.com/v8/finance/chart/%5EVIX"));
   const fredIdx = (l: string[]) => l.map((u, i) => (u.includes("id=VIXCLS") ? i : -1)).filter(i => i >= 0);
   origLog(JSON.stringify({
     s9Title: (s9.match(/VIX[^·]*Index/) ?? [""])[0], s9Text: s9.slice(0, 400), s9Fred, s9Yahoo: firstYahoo(s9Log), s9FredIdx: fredIdx(s9Log),
