@@ -14,6 +14,8 @@ import { attachFragility, buildFragilityShell } from "../server/fragility-attach
 import {
   FRAGILITY_PORTER_MISSING,
   FRAGILITY_REFERENCE_MISSING,
+  FRAGILITY_SEC_LLM_APPROVED,
+  FRAGILITY_SEC_LLM_REASON,
   fragilityIndexValue,
   mapRevenueSegmentSource,
   naComponent,
@@ -82,7 +84,7 @@ const llm = buildFragilityShell({
   reference: null,
 });
 check("sec wird zu sec-llm", mapRevenueSegmentSource("sec") === "sec-llm" && llm.components.k1.source === "sec-llm");
-check("Ohne Set bleibt auch eine volle Zeile ohne Perzentil", llm.components.k1.reason === FRAGILITY_REFERENCE_MISSING && llm.components.k1.percentile === null);
+check("sec-llm ist nicht freigegeben", FRAGILITY_SEC_LLM_APPROVED === false && llm.components.k1.reason === FRAGILITY_SEC_LLM_REASON && llm.components.k1.percentile === null);
 check("Auch dann bleibt der Index beim fehlenden Set", llm.naReason === FRAGILITY_REFERENCE_MISSING && llm.value === null);
 const llmLive = buildFragilityShell({
   revenueSegmentsSource: "sec",
@@ -90,9 +92,8 @@ const llmLive = buildFragilityShell({
   porterForces: forces([3, 3, 3, 3, 3]),
 });
 check(
-  "KI-extrahierte Anteile bekommen ein Perzentil und bleiben gekennzeichnet",
-  llmLive.components.k1.source === "sec-llm" && typeof llmLive.components.k1.percentile === "number",
-  String(llmLive.components.k1.percentile),
+  "Auch mit Set bleibt sec-llm ohne Perzentil",
+  llmLive.components.k1.source === "sec-llm" && llmLive.components.k1.percentile === null && llmLive.components.k1.reason === FRAGILITY_SEC_LLM_REASON,
 );
 check("Soll-Satz exakt", FRAGILITY_REFERENCE_MISSING === "n/a – Referenzset v1 fehlt");
 

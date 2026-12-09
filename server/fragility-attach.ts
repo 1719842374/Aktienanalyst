@@ -15,8 +15,11 @@ import {
   type FragilityReferenceFile,
 } from "../shared/fragility-reference";
 import {
+  FRAGILITY_K3_DEFERRED,
   FRAGILITY_PORTER_MISSING,
   FRAGILITY_REFERENCE_MISSING,
+  FRAGILITY_SEC_LLM_APPROVED,
+  FRAGILITY_SEC_LLM_REASON,
   FRAGILITY_WEIGHTS,
   fragilityCoverage,
   fragilityIndexValue,
@@ -25,6 +28,7 @@ import {
   missingReference,
   naComponent,
   publishFragilityValue,
+  segmentRowsAreSecLlmOnly,
   type SegmentSourceInput,
 } from "../shared/fragility-contract";
 import frozenReference from "../shared/fragility-reference-set.json";
@@ -148,8 +152,10 @@ export function buildFragilityShell(input: FragilityAttachInput): FragilityIndex
   const distributor = (input.customers ?? []).some((customer) => customer.distributor);
   const k1Source = sourceOfRows(input.revenueSegments, input.revenueSegmentsSource);
   const k2Source = sourceOfRows(input.geoSegments, null);
+  const k1LlmBlocked = !FRAGILITY_SEC_LLM_APPROVED && (k1Source === "sec-llm" || segmentRowsAreSecLlmOnly(input.revenueSegments));
+  const k2LlmBlocked = !FRAGILITY_SEC_LLM_APPROVED && (k2Source === "sec-llm" || segmentRowsAreSecLlmOnly(input.geoSegments));
   const components: FragilityIndex["components"] = {
-    k1: concentrationComponent(
+    k1: k1LlmBlocked ? naComponent(FRAGILITY_SEC_LLM_REASON, "sec-llm") : concentrationComponent(
       "k1",
       product.status === "ok" ? product.measure ?? null : null,
       product.reason,
@@ -161,7 +167,7 @@ export function buildFragilityShell(input: FragilityAttachInput): FragilityIndex
       product.shares ? shareSummary(product.shares) : undefined,
       undefined,
     ),
-    k2: concentrationComponent(
+    k2: k2LlmBlocked ? naComponent(FRAGILITY_SEC_LLM_REASON, "sec-llm") : concentrationComponent(
       "k2",
       region.status === "ok" ? region.measure ?? null : null,
       region.reason,
@@ -294,21 +300,24 @@ function shellIsCurrent(fragility: FragilityIndex | undefined): boolean {
 }
 
 /**
- * Antwort an den Client. Der gespeicherte Cache-Eintrag bleibt unverändert.
- * Eine Hülle ohne Schwellen (Stand vor dem Rechenkern) wird für die Antwort neu gerechnet.
+ * Cache-Antwort. Rechnet nur mit den Feldern, die schon auf der Analyse liegen.
+ * Kein SEC-Abruf und kein LLM. K3 bleibt n/a, bis der nächste Analyse-Lauf
+ * das 10-K/20-F (XBRL) gelesen hat. Der gespeicherte Cache wird nicht zurückgeschrieben.
  */
-export async function responseWithFragility<T extends Pick<StockAnalysis, "fragility" | "revenueSegments" | "geoSegments" | "revenueSegmentsSource" | "moatAssessment" | "ticker" | "sector">>(
+export function responseWithFragility<T extends Pick<StockAnalysis, "fragility" | "revenueSegments" | "geoSegments" | "revenueSegmentsSource" | "moatAssessment" | "ticker" | "sector">>(
   analysis: T,
-  deps?: FragilityAttachDeps,
-): Promise<T> {
+  _deps?: FragilityAttachDeps,
+): T {
   if (shellIsCurrent(analysis.fragility)) return analysis;
-  const fragility = await buildFragilityForAnalysis({
+  const fragility = buildFragilityShell({
     revenueSegments: analysis.revenueSegments,
     geoSegments: analysis.geoSegments,
     revenueSegmentsSource: analysis.revenueSegmentsSource,
     porterForces: analysis.moatAssessment?.porterForces,
     ticker: analysis.ticker,
     sector: analysis.sector,
-  }, deps);
+    customers: null,
+    customerReason: FRAGILITY_K3_DEFERRED,
+  });
   return { ...analysis, fragility };
 }

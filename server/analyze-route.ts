@@ -595,7 +595,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         }
         if (cacheHit) {
           console.log(`[ANALYZE] Cache hit for ${upperTicker}`);
-          return res.json(await responseWithFragility(cached!.result));
+          return res.json(responseWithFragility(cached!.result));
         }
         // RAM-Miss: 7-Tage-Disk (gleicher Key). KI-Blöcke bleiben, kurze HP wird einmal nachgeladen.
         const diskHit = diskCacheGet(cacheKey);
@@ -672,7 +672,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             usedLLM: !!(served.llmMode ?? served._useLLM ?? useLLM),
           });
           console.log(`[ANALYZE] Disk cache hit for ${upperTicker} (age=${_cacheAge}min)`);
-          return res.json(await responseWithFragility(served));
+          return res.json(responseWithFragility(served));
         }
       }
 

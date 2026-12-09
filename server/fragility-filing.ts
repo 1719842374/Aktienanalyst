@@ -1,6 +1,6 @@
 /**
  * Umsatzkonzentration aus dem jüngsten 10-K/20-F.
- * XBRL-Fakten, die das Filing schon trägt. Kein LLM.
+ * K3 nur aus XBRL-Prozentfakten (SEC EDGAR). Kein LLM, kein Satz-Parser.
  * Eine Zeile, die die Summe anderer Zeilen ist, fällt weg. Übrig bleibt die
  * feinste Aufteilung, die sich zum Konzernumsatz addiert.
  */
@@ -374,58 +374,6 @@ function customersFromXbrl(facts: Fact[], end: string): FilingCustomer[] {
   return customers.sort((a, b) => b.pct - a.pct);
 }
 
-function customersFromText(text: string): { year: number; customers: FilingCustomer[] } | null {
-  const plain = text
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&#160;|&nbsp;|&#160;/g, " ")
-    .replace(/&#\d+;|&[a-z]+;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ");
-  const found = new Map<string, { year: number; customer: FilingCustomer }>();
-  const add = (year: number, customer: FilingCustomer) => {
-    const key = customer.name.toLowerCase();
-    const previous = found.get(key);
-    if (!previous || year >= previous.year) found.set(key, { year, customer });
-  };
-  let match: RegExpExecArray | null;
-  const direct = /fiscal year (\d{4}), sales to one direct customer represented ([\d.]+)\s*% of total revenue(?: and sales to another direct customer represented ([\d.]+)\s*% of total revenue)?/gi;
-  while ((match = direct.exec(plain)) !== null) {
-    const year = Number(match[1]);
-    const pcts = [Number(match[2]), match[3] != null ? Number(match[3]) : null].filter((pct): pct is number => typeof pct === "number" && pct > 0 && pct <= 100);
-    pcts.forEach((pct, index) => add(year, { name: `Direktkunde ${index + 1}`, pct, distributor: false }));
-  }
-  const accounted = /(?:fiscal year (\d{4})[^.]{0,80})?one customer accounted for (?:approximately |about )?([\d.]+)\s*% of (?:our |the )?(?:total |net |consolidated )?(?:revenues?|net sales|sales)/gi;
-  while ((match = accounted.exec(plain)) !== null) {
-    const year = match[1] ? Number(match[1]) : 9999;
-    const pct = Number(match[2]);
-    if (pct > 0 && pct <= 100) add(year, { name: "Kunde 1", pct, distributor: false });
-  }
-  const pair = /two customers accounted for (?:approximately |about )?([\d.]+)\s*% and ([\d.]+)\s*% of (?:our |the )?(?:total |net |consolidated )?(?:revenues?|net sales|sales)/gi;
-  while ((match = pair.exec(plain)) !== null) {
-    [Number(match[1]), Number(match[2])].forEach((pct, index) => {
-      if (pct > 0 && pct <= 100) add(9999, { name: `Kunde ${index + 1}`, pct, distributor: false });
-    });
-  }
-  const wholesaler = /(McKesson|Cencora|AmerisourceBergen|Cardinal Health)[^.]{0,100}?([\d.]+)\s*% of (?:our |the )?(?:total |net |consolidated )?(?:revenues?|net sales)/gi;
-  while ((match = wholesaler.exec(plain)) !== null) {
-    const pct = Number(match[2]);
-    if (pct > 0 && pct <= 100) add(9999, { name: match[1], pct, distributor: true });
-  }
-  if (found.size === 0) return null;
-  const customers: FilingCustomer[] = [];
-  let year = 0;
-  found.forEach((entry) => {
-    customers.push(entry.customer);
-    const entryYear = entry.year === 9999 ? 0 : entry.year;
-    if (entryYear > year) year = entryYear;
-  });
-  const sum = customers.reduce((total, customer) => total + customer.pct, 0);
-  if (sum > 100.5) return null;
-  return { year, customers };
-}
-
 export function parseFilingConcentration(html: string, formType: "10-K" | "20-F", filingDate: string): FilingConcentration {
   const contexts = parseContexts(html);
   const facts = parseFacts(html, contexts);
@@ -434,19 +382,11 @@ export function parseFilingConcentration(html: string, formType: "10-K" | "20-F"
   const geoChosen = period ? bestOnAxes(facts, period, GEO_AXES) : null;
   const year = period ? period.end.slice(0, 4) : filingDate.slice(0, 4);
   const sourceLabel = `${formType} FY${year}`;
-  let customers = period ? customersFromXbrl(facts, period.end) : [];
-  let customerVia: FilingConcentration["customerVia"] = customers.length > 0 ? "xbrl" : null;
-  let customerReason: string | null = null;
-  if (customers.length === 0) {
-    const fromText = customersFromText(html);
-    if (fromText && (fromText.year === 0 || !period || String(fromText.year) === year || fromText.year >= Number(year))) {
-      customers = fromText.customers;
-      customerVia = "text";
-    }
-  }
-  if (customers.length === 0) {
-    customerReason = `${sourceLabel}: keine belegten Umsatzanteile von Großkunden`;
-  }
+  const customers = period ? customersFromXbrl(facts, period.end) : [];
+  const customerVia: FilingConcentration["customerVia"] = customers.length > 0 ? "xbrl" : null;
+  const customerReason = customers.length === 0
+    ? `${sourceLabel}: keine belegten Umsatzanteile von Großkunden im XBRL`
+    : null;
   const toSlice = (lines: Line[] | null): FilingSlice | null => {
     if (!lines || lines.length === 0) return null;
     return { lines: lines.map((line) => ({ name: line.name, revenue: line.revenue })) };

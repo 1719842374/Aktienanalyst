@@ -1,7 +1,9 @@
 /**
  * Rechenkern K1–K3. Kein Netz. Ausführen: npx tsx script/test-fragility-measure.ts
  */
+import { readFileSync } from "node:fs";
 import { parseFilingConcentration } from "../server/fragility-filing";
+import { FRAGILITY_SEC_LLM_APPROVED } from "../shared/fragility-contract";
 import { buildFragilityShell } from "../server/fragility-attach";
 import { FRAGILITY_REFERENCE_MISSING } from "../shared/fragility-contract";
 import {
@@ -58,6 +60,14 @@ const html = `<?xml version="1.0"?>
 const parsed = parseFilingConcentration(html, "10-K", "2026-02-25");
 check("Data Center als Summe fällt weg", parsed.product?.lines.length === 3, parsed.product?.lines.map((line) => line.name).join(","));
 check("Kunde 22 %", parsed.customers.length === 1 && parsed.customers[0].pct === 22);
+
+console.log("\n=== Kein LLM ===");
+{
+  const src = readFileSync("server/fragility-filing.ts", "utf8");
+  check("Parser importiert kein LLM", !/callLLM|llm-openrouter|OPENROUTER/.test(src));
+  check("Kunden nur aus XBRL", !src.includes("customersFromText"));
+  check("sec-llm-Flag ist false", FRAGILITY_SEC_LLM_APPROVED === false);
+}
 
 console.log("\n=== Ohne Set bleibt der Soll-Satz ===");
 const missing = buildFragilityShell({
