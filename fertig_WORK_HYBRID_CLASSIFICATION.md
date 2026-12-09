@@ -1,3 +1,5 @@
+> fertig_ auf Philips Entscheid 09.12.2026 22:11 (PR #366: offen).
+
 # WORK – Hybride Klassifikation für Unternehmen wie TSLA
 
 **Stand:** 27.10.2026  
