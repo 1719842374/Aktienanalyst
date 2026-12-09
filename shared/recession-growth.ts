@@ -52,7 +52,8 @@ export const GROWTH_GAP_PARAMS = {
 /**
  * Holdings-Konsens. maxNames ist die Länge der Yahoo-Top-Liste und die Obergrenze der FMP-Abfragen.
  * percentAbove trennt Prozent (8,3) von Fondsanteil (0,083). Beides sind Einheiten, keine Pp-Schwellen.
- * Veröffentlicht wird nur, wenn das belegte Gewicht breiter ist als die größte einzelne Position.
+ * Der Forward verlangt belegtes Gewicht breiter als die größte Position.
+ * Realisiertes YoY wird auf die Holdings mit Druck umbasiert. Die Abdeckung ist ein Label, keine n/a-Schwelle.
  */
 export const GROWTH_HOLDINGS_PARAMS = {
   maxNames: 10,
@@ -65,6 +66,9 @@ export const FORWARD_FORMULA_YAHOO_RATIO = "g_fwd = earningsTrend[+1y].avg / tra
 export const FORWARD_FORMULA_YAHOO_GROWTH = "g_fwd = earningsTrend[+1y].growth (Yahoo-YoY, nicht Konsens/TTM)";
 export const FORWARD_FORMULA_YAHOO_HTML = "g_fwd = forwardEps / trailingEps − 1";
 export const REALIZED_FORMULA = "g_t = EPS_t / EPS_{t−1} − 1";
+/** Top-Holdings, aktuelle Gewichte. Jedes g ist REALIZED_FORMULA auf dem FMP-Jahresabschluss. */
+export const REALIZED_FORMULA_HOLDINGS =
+  "g_t = Σ (w_i / Σ w) · (EPS_{i,t} / EPS_{i,t−1} − 1)";
 export const FAZIT_FORMULA =
   "(EPS-YoY − Median_10J) / σ_10J und (g_fwd − g_realized) / σ_10J; Bänder nearZeroSigma und coneSigma";
 export const FMP_LEGACY_NOTE = "v3 nicht abgefragt: /api/v3 ist für Abos nach 2025-08-31 Legacy";
@@ -171,6 +175,54 @@ export interface GrowthChartPoint {
   yoyPct: number | null;
 }
 
+/**
+ * Zusätzliche Index-Datei neben der Schätzung.
+ * role "referenz": der letzte Indexmonat ist älter als die Schätzung oder älter als ein Jahr.
+ * Daraus wird kein Growth Gap gebildet.
+ */
+export type IndexReference =
+  | {
+      available: true;
+      asOf: string;
+      yoyPct: number;
+      role: "aktuell" | "referenz";
+      source: string;
+      formula: string;
+      note: string;
+    }
+  | NaReading;
+
+export function indexReferenceReading(
+  last: GrowthPrint | null,
+  formatOk: boolean,
+  estimateAsOf: string | null,
+  today: string,
+  source: string,
+  formula: string,
+): IndexReference {
+  if (!formatOk || !last || !/^\d{4}-\d{2}-\d{2}$/.test(last.date) || !Number.isFinite(last.yoyPct)) {
+    return { available: false, reason: "n/a — Shiller-Datei: Formatbruch (Dezember-EPS nicht als zusammenhängende Reihe lesbar)" };
+  }
+  const asOf = last.date.slice(0, 7);
+  const olderThanEstimate = !!estimateAsOf && /^\d{4}-\d{2}/.test(estimateAsOf) && asOf < estimateAsOf.slice(0, 7);
+  const olderThanYear = asOf < monthShift(today, -12);
+  const role = olderThanEstimate || olderThanYear ? "referenz" : "aktuell";
+  const note = role === "referenz"
+    ? "Referenz mit Datum, nicht der aktuelle Wert. Growth Gap wird daraus nicht gebildet."
+    : "Zusätzliche Index-Referenz neben der Schätzung. g_t und Growth Gap bleiben die Holdings-Schätzung.";
+  return { available: true, asOf, yoyPct: last.yoyPct, role, source, formula, note };
+}
+
+function monthShift(iso: string, months: number): string {
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
+  if (!year || !month) return iso.slice(0, 7);
+  const abs = year * 12 + (month - 1) + months;
+  const nextYear = Math.floor(abs / 12);
+  const nextMonth = (abs % 12 + 12) % 12;
+  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth + 1).padStart(2, "0")}`;
+}
+
 export interface RecessionGrowthBody {
   index: GrowthIndex | null;
   label: string;
@@ -178,6 +230,10 @@ export interface RecessionGrowthBody {
   priceSource: string | null;
   priceError: string | null;
   realizedSource: string;
+  /** Kurzlablel der Holdings-Schätzung. null, wenn g_t nicht aus Top-Holdings kommt. */
+  estimateLabel: string | null;
+  /** S&P-500-Indexdatei neben der Schätzung. null, wenn der Index keine solche Datei hat. */
+  indexReference: IndexReference | null;
   realizedError: string | null;
   realizedFrequency: GrowthFrequency | null;
   realized: GrowthPrint[];
@@ -248,9 +304,27 @@ function daysBetween(later: string, earlier: string): number {
 }
 
 /**
+ * Basis-EPS ist nicht definiert als Wachstum, wenn sie nicht positiv ist oder gegen die eigene
+ * bisherige Historie zusammengebrochen ist: log(Basis) unter Median(log) − coneSigma·σ der positiven
+ * EPS bis einschließlich der Basis. Zu wenig Historie (unter minPrints): nur die positive-Basis-Regel.
+ * Kein Glätten großer, aber auf normaler Basis gerechneter Raten.
+ */
+export function isNearZeroEpsBase(priorPositiveEps: number[], base: number): boolean {
+  if (!(base > 0)) return true;
+  const logs = priorPositiveEps.filter(v => v > 0).map(v => Math.log(v));
+  if (logs.length < GROWTH_GAP_PARAMS.minPrints) return false;
+  const mean = logs.reduce((s, v) => s + v, 0) / logs.length;
+  const std = sampleStd(logs, mean);
+  if (!(std > GROWTH_GAP_PARAMS.minStd)) return false;
+  const med = median(logs);
+  return Math.log(base) < med - GROWTH_GAP_PARAMS.coneSigma * std;
+}
+
+/**
  * Spec: g = EPS_t / EPS_{t-1} − 1.
  * Paare außerhalb des Jahresabstands entfallen. Negative oder Null-Basis entfällt.
  * Kein Strecken über ein fehlendes Jahr, kein Auffüllen mit 0.
+ * Keine Log-σ-Prüfung: der direkte ETF-Abschluss (fmpRealized) bleibt bei dieser Regel.
  */
 export function yoyFromAnnualEps(levels: { date: string; eps: number }[]): GrowthPrint[] {
   const rows = levels
@@ -265,6 +339,29 @@ export function yoyFromAnnualEps(levels: { date: string; eps: number }[]): Growt
     if (days < GROWTH_GAP_PARAMS.annualStepMinDays || days > GROWTH_GAP_PARAMS.annualStepMaxDays) continue;
     if (!(prev.eps > 0) || !(cur.eps > 0)) continue;
     out.push({ date: cur.date, yoyPct: (cur.eps / prev.eps - 1) * GROWTH_GAP_PARAMS.percentScale });
+  }
+  return out;
+}
+
+/** Wie yoyFromAnnualEps, zusätzlich ohne YoY auf einer gegen die eigene Historie zusammengebrochenen Basis. Nur Holdings. */
+export function yoyFromAnnualEpsHoldings(levels: { date: string; eps: number }[]): GrowthPrint[] {
+  const rows = levels
+    .filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.eps))
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const out: GrowthPrint[] = [];
+  const priorPositive: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (i >= 1) {
+      const prev = rows[i - 1];
+      const cur = rows[i];
+      const days = daysBetween(cur.date, prev.date);
+      const spaced = days >= GROWTH_GAP_PARAMS.annualStepMinDays && days <= GROWTH_GAP_PARAMS.annualStepMaxDays;
+      if (spaced && prev.eps > 0 && cur.eps > 0 && !isNearZeroEpsBase(priorPositive, prev.eps)) {
+        out.push({ date: cur.date, yoyPct: (cur.eps / prev.eps - 1) * GROWTH_GAP_PARAMS.percentScale });
+      }
+    }
+    if (rows[i].eps > 0) priorPositive.push(rows[i].eps);
   }
   return out;
 }
@@ -652,6 +749,13 @@ export interface HoldingGrowthRow {
   gFwdPct: number | null;
 }
 
+export interface HoldingRealizedRow {
+  symbol: string;
+  weight: number;
+  /** Jahres-YoY dieses Namens. Ein fehlendes Jahr ist eine Lücke, keine 0. */
+  prints: GrowthPrint[];
+}
+
 export type WeightedForward =
   | { available: true; gFwdPct: number; fundFraction: number | null; used: string[]; formula: string; note: string }
   | { available: false; reason: string };
@@ -691,6 +795,97 @@ export function weightedHoldingsForward(rows: HoldingGrowthRow[]): WeightedForwa
     formula: FORWARD_FORMULA_HOLDINGS,
     note,
   };
+}
+
+export type WeightedRealized =
+  | { available: true; prints: GrowthPrint[]; used: string[]; formula: string; label: string; note: string }
+  | { available: false; reason: string };
+
+/** Anteil des Fonds, den die genannten Gewichte decken. null ohne positives Gewicht. */
+export function holdingsFundFraction(weights: { weight: number }[]): number | null {
+  const listed = weights.filter(w => Number.isFinite(w.weight) && w.weight > 0);
+  if (!listed.length) return null;
+  const total = listed.reduce((s, w) => s + w.weight, 0);
+  const max = listed.reduce((m, w) => Math.max(m, w.weight), 0);
+  return max > GROWTH_HOLDINGS_PARAMS.percentAbove ? total / 100 : total;
+}
+
+/**
+ * Je Kalenderjahr das auf die Namen mit Druck umbasierte Mittel.
+ * Ein Name ohne Druck zählt nicht als 0 und nicht als Ausschluss des Jahres.
+ * n/a nur, wenn kein Name einen Druck hat. Die Abdeckung ist das Label, keine Schwelle.
+ */
+export function weightedHoldingsRealized(rows: HoldingRealizedRow[], weightAsOf = "unbekannt"): WeightedRealized {
+  const listed = rows.filter(r => Number.isFinite(r.weight) && r.weight > 0);
+  if (!listed.length) return { available: false, reason: "n/a — Holdings ohne positives Gewicht" };
+  const byYear = new Map<string, { symbol: string; weight: number; yoyPct: number; date: string }[]>();
+  for (const row of listed) {
+    const latestByYear = new Map<string, GrowthPrint>();
+    for (const print of row.prints) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(print.date) || !Number.isFinite(print.yoyPct)) continue;
+      const year = print.date.slice(0, 4);
+      const prev = latestByYear.get(year);
+      if (!prev || prev.date < print.date) latestByYear.set(year, print);
+    }
+    for (const year of Array.from(latestByYear.keys())) {
+      const print = latestByYear.get(year);
+      if (!print) continue;
+      const bucket = byYear.get(year) ?? [];
+      bucket.push({ symbol: row.symbol, weight: row.weight, yoyPct: print.yoyPct, date: print.date });
+      byYear.set(year, bucket);
+    }
+  }
+  const prints: GrowthPrint[] = [];
+  const used = new Set<string>();
+  const yearFractions: number[] = [];
+  for (const year of Array.from(byYear.keys()).sort()) {
+    const bucket = byYear.get(year) ?? [];
+    if (!bucket.length) continue;
+    const included = bucket.reduce((s, r) => s + r.weight, 0);
+    if (!(included > 0)) continue;
+    const yoyPct = bucket.reduce((s, r) => s + r.weight * r.yoyPct, 0) / included;
+    const date = bucket.reduce((d, r) => (r.date > d ? r.date : d), bucket[0].date);
+    for (const row of bucket) used.add(row.symbol);
+    prints.push({ date, yoyPct });
+    const fraction = holdingsFundFraction(bucket);
+    if (fraction != null) yearFractions.push(fraction);
+  }
+  if (!prints.length) {
+    return { available: false, reason: "n/a — kein Holding mit Jahres-EPS-YoY" };
+  }
+  const lastYear = prints[prints.length - 1].date.slice(0, 4);
+  const lastBucket = byYear.get(lastYear) ?? [];
+  const fraction = yearFractions.length ? yearFractions[yearFractions.length - 1] : holdingsFundFraction(lastBucket);
+  const coverageLabel = fraction != null && fraction <= 1.05
+    ? `Abdeckung ${deFixed(fraction * GROWTH_GAP_PARAMS.percentScale, 1)} %`
+    : "Abdeckung der gelisteten Gewichte";
+  const stand = prints[prints.length - 1].date;
+  const label = `Schätzung · Top-Holdings · ${coverageLabel} · ${lastBucket.length} Namen · Stand ${stand}${lowCoverageMark(yearFractions)}`;
+  const note = `${label} · ${REALIZED_FORMULA_HOLDINGS} · Gewichte Snapshot ${weightAsOf}, umbasiert auf ${lastBucket.length} Namen mit Druck · Quelle FMP income-statement annual`;
+  return {
+    available: true,
+    prints,
+    used: Array.from(used),
+    formula: REALIZED_FORMULA_HOLDINGS,
+    label,
+    note,
+  };
+}
+
+/**
+ * Die letzte Jahresabdeckung gegen die eigene Reihe. Dieselbe nearZeroSigma wie der EPS-z,
+ * keine feste Prozent-Schwelle. Stabil niedrige Abdeckung bleibt im Label stehen und wird nicht zusätzlich markiert.
+ */
+function lowCoverageMark(fractions: number[]): string {
+  if (fractions.length < 3) return "";
+  const latest = fractions[fractions.length - 1];
+  const mid = median(fractions);
+  const mean = fractions.reduce((s, v) => s + v, 0) / fractions.length;
+  const std = sampleStd(fractions, mean);
+  if (!(std > GROWTH_GAP_PARAMS.minStd)) return "";
+  const z = (latest - mid) / std;
+  if (z > -GROWTH_GAP_PARAMS.nearZeroSigma) return "";
+  return " · auffällig niedrig gegenüber der eigenen Historie";
 }
 
 export function sigmaBand(absZ: number): SigmaBand {
@@ -763,6 +958,8 @@ export interface GrowthBuildInput {
   priceError: string | null;
   realized: GrowthPrint[];
   realizedSource: string;
+  estimateLabel?: string | null;
+  indexReference?: IndexReference | null;
   realizedError: string | null;
   realizedFrequency: GrowthFrequency | null;
   forward: ForwardReading;
@@ -774,7 +971,10 @@ export interface GrowthBuildInput {
 
 export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
   const book = GROWTH_BOOKS[input.index];
-  const stats = realizedStats(input.realized);
+  const computed = realizedStats(input.realized);
+  const stats = !computed.available && input.realizedError
+    ? { available: false as const, reason: input.realizedError }
+    : computed;
   const gStar: GStarReading = { available: false, reason: GSTAR_NA_REASON };
   const growthGap = input.forward.available
     ? gapReading(input.forward.gFwdPct, "", stats)
@@ -796,6 +996,8 @@ export function buildGrowthBody(input: GrowthBuildInput): RecessionGrowthBody {
     priceSource: input.priceSource,
     priceError: input.priceError,
     realizedSource: input.realizedSource,
+    estimateLabel: input.estimateLabel ?? null,
+    indexReference: input.indexReference ?? null,
     realizedError: input.realizedError,
     realizedFrequency: input.realizedFrequency,
     realized: input.realized,
@@ -822,6 +1024,8 @@ export function emptyGrowthBody(reason: string): RecessionGrowthBody {
     priceSource: null,
     priceError: reason,
     realizedSource: "",
+    estimateLabel: null,
+    indexReference: null,
     realizedError: reason,
     realizedFrequency: null,
     realized: [],

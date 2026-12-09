@@ -143,20 +143,39 @@ async function bodySnippet(resp: Response): Promise<string> {
 
 let _crumb: { cookie: string; crumb: string; at: number } | null = null;
 /** Gleicher Fehlschlag (Cookie/Crumb) gilt für alle Symbole. Sonst wiederholt jeder Sektor-ETF den 429. */
-let _crumbMiss: { at: number; diag: YahooCallDiag } | null = null;
+let _crumbMiss: { at: number; diag: YahooCallDiag; ttlMs: number } | null = null;
 const CRUMB_MISS_TTL_MS = 60_000;
+/** 429 bleibt 15 Minuten liegen. Drei Regionen-Tabs teilen sich einen Versuch, kein sofortiger Retry. */
+const CRUMB_429_TTL_MS = 15 * 60 * 1000;
+let _crumbInflight: Promise<{ cookie: string; crumb: string } | null> | null = null;
 
 function noteCrumbMiss(diag: YahooCallDiag, sink?: YahooCallDiag[]): void {
-  _crumbMiss = { at: Date.now(), diag };
+  _crumbMiss = { at: Date.now(), diag, ttlMs: diag.status === 429 ? CRUMB_429_TTL_MS : CRUMB_MISS_TTL_MS };
   sink?.push(diag);
 }
 
 async function getCrumb(ticker = "-", sink?: YahooCallDiag[]): Promise<{ cookie: string; crumb: string } | null> {
   if (_crumb && Date.now() - _crumb.at < 60 * 60 * 1000) return _crumb;
-  if (_crumbMiss && Date.now() - _crumbMiss.at < CRUMB_MISS_TTL_MS) {
+  if (_crumbMiss && Date.now() - _crumbMiss.at < _crumbMiss.ttlMs) {
     sink?.push(_crumbMiss.diag);
     return null;
   }
+  if (_crumbInflight) {
+    const shared = await _crumbInflight;
+    if (shared) return shared;
+    if (_crumbMiss) sink?.push(_crumbMiss.diag);
+    return null;
+  }
+  const pending = loadCrumb(ticker, sink);
+  _crumbInflight = pending;
+  try {
+    return await pending;
+  } finally {
+    if (_crumbInflight === pending) _crumbInflight = null;
+  }
+}
+
+async function loadCrumb(ticker = "-", sink?: YahooCallDiag[]): Promise<{ cookie: string; crumb: string } | null> {
   let stage: "cookie" | "crumb" = "cookie";
   let cookie = "";
   let crumb = "";
@@ -303,7 +322,7 @@ export function cachedYahooChartCompanyName(symbol: string): string | null {
   return chartCompanyNames.get(String(symbol || "").toUpperCase()) ?? null;
 }
 
-export function clearYahooCache(): void { cache.clear(); inflight.clear(); chartCompanyNames.clear(); _crumb = null; _crumbMiss = null; tsCache.clear(); }
+export function clearYahooCache(): void { cache.clear(); inflight.clear(); chartCompanyNames.clear(); _crumb = null; _crumbMiss = null; _crumbInflight = null; tsCache.clear(); }
 
 /**
  * Yahoo-Snapshot für ein Symbol (gecacht). Braucht mindestens einen Kurs

@@ -22,12 +22,17 @@ import {
   growthChartPoints,
   growthFazit,
   holdingsFromYahooHtml,
+  indexReferenceReading,
   multplGrowthPrints,
   nextConsensusEps,
   realizedStats,
   sliceGrowthChart,
+  REALIZED_FORMULA_HOLDINGS,
   weightedHoldingsForward,
+  weightedHoldingsRealized,
+  isNearZeroEpsBase,
   yoyFromAnnualEps,
+  yoyFromAnnualEpsHoldings,
   type RecessionGrowthBody,
 } from "../shared/recession-growth";
 
@@ -255,6 +260,7 @@ await ok("HTTP-Kette: beide Pfade, n/a ohne erfundene Lücke", async () => {
     throw new Error(`unerwartet ${u.slice(0, 80)}`);
   }) as typeof fetch;
   delete process.env.FMP_API_KEY;
+  delete process.env.FMP_API_key;
   const app = express();
   registerRecessionGrowthRoutes(app);
   const server = await new Promise<import("node:http").Server>(resolve => {
@@ -451,8 +457,324 @@ await ok("402 am Index fällt auf Holdings-Konsens, Direkt-Treffer fragt Holding
     },
   });
   assert.equal(direct.forward.available, true);
-  if (direct.forward.available) assert.ok(Math.abs(direct.forward.gFwdPct - 10) < 1e-9);
-  assert.equal(directProbes.includes("/etf/holdings"), false);
+  if (direct.forward.available) {
+    assert.ok(Math.abs(direct.forward.gFwdPct - 10) < 1e-9);
+    assert.equal(direct.forward.formula.includes("Σ"), false);
+  }
+  assert.equal(directProbes.includes("/analyst-estimates"), true);
+});
+
+function annualIncome(base: number): { date: string; epsDiluted: number }[] {
+  const rows: { date: string; epsDiluted: number }[] = [];
+  let eps = base;
+  for (let year = 2013; year <= 2025; year++) {
+    rows.push({ date: `${year}-12-31`, epsDiluted: +eps.toFixed(4) });
+    eps *= 1 + 0.05 + (year % 4) * 0.04;
+  }
+  return rows;
+}
+
+await ok("Abdeckung ist Label, ein einzelner Name bleibt, ein fehlender Druck wird nicht 0", () => {
+  const thin = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: [{ date: "2024-12-31", yoyPct: 10 }] },
+  ], "2026-12-09");
+  assert.equal(thin.available, true);
+  if (thin.available) {
+    assert.equal(thin.prints[0].yoyPct, 10);
+    assert.match(thin.label, /^Schätzung · Top-Holdings · Abdeckung 20,0 % · 1 Namen · Stand 2024-12-31$/);
+    assert.match(thin.note, /Abdeckung 20,0 %/);
+    assert.match(thin.note, /2026-12-09/);
+    assert.match(thin.note, /umbasiert/);
+    assert.equal(thin.label.includes("auffällig"), false);
+  }
+  const none = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: [] },
+  ], "2026-12-09");
+  assert.equal(none.available, false);
+  if (!none.available) assert.match(none.reason, /kein Holding mit Jahres-EPS-YoY/);
+  const mixed = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 40, prints: [{ date: "2023-12-31", yoyPct: 10 }, { date: "2024-12-31", yoyPct: 20 }] },
+    { symbol: "BBB", weight: 25, prints: [{ date: "2024-12-31", yoyPct: 5 }] },
+  ], "2026-12-09");
+  assert.equal(mixed.available, true);
+  if (mixed.available) {
+    assert.deepEqual(mixed.prints.map(p => p.date), ["2023-12-31", "2024-12-31"]);
+    assert.equal(mixed.prints[0].yoyPct, 10);
+    assert.ok(Math.abs(mixed.prints[1].yoyPct - (40 * 20 + 25 * 5) / 65) < 1e-9);
+    assert.equal(mixed.formula, REALIZED_FORMULA_HOLDINGS);
+    assert.match(mixed.note, /Abdeckung/);
+  }
+});
+
+await ok("direkter Jahres-YoY behält die zusammengebrochene Basis, Holdings verwerfen sie", () => {
+  const levels: { date: string; eps: number }[] = [];
+  for (let year = 2012; year <= 2020; year++) levels.push({ date: `${year}-12-31`, eps: 10 });
+  levels.push({ date: "2021-12-31", eps: 0.2 });
+  levels.push({ date: "2022-12-31", eps: 10 });
+  const direct = yoyFromAnnualEps(levels);
+  const holdings = yoyFromAnnualEpsHoldings(levels);
+  assert.equal(direct.some(p => p.date === "2021-12-31"), true);
+  assert.equal(direct.some(p => p.date === "2022-12-31"), true);
+  assert.equal(holdings.some(p => p.date === "2021-12-31"), true);
+  assert.equal(holdings.some(p => p.date === "2022-12-31"), false);
+  assert.equal(direct.length, holdings.length + 1);
+  assert.equal(isNearZeroEpsBase(levels.filter(r => r.date <= "2021-12-31").map(r => r.eps), 0.2), true);
+  const negative = yoyFromAnnualEps([
+    { date: "2020-12-31", eps: -1 },
+    { date: "2021-12-31", eps: 5 },
+  ]);
+  assert.equal(negative.length, 0);
+});
+
+await ok("Holdings unter der Mehrheit liefern YoY mit Abdeckung, g* bleibt aus", async () => {
+  const { loadRecessionGrowth } = await import("../server/recession-growth");
+  const body = await loadRecessionGrowth("VGK", {
+    loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 70 }], source: "yahoo" as const, error: null }),
+    fetchMultpl: async () => { throw new Error("fetch failed (ECONNRESET)"); },
+    probeFmp: async (path, params) => {
+      if (path === "/income-statement" && params.symbol === "ASML.AS") {
+        return { status: 402, json: null, detail: "Special Endpoint: symbol" };
+      }
+      if (path === "/income-statement" && (params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: annualIncome(params.symbol === "ASML" ? 10 : 4), detail: "" };
+      }
+      if (path === "/analyst-estimates" && (params.symbol === "ASML.AS" || params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: [{ date: "2027-12-31", epsAvg: params.symbol.startsWith("ASML") ? 20 : 8 }], detail: "" };
+      }
+      if (path === "/ratios-ttm" && (params.symbol === "ASML.AS" || params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: [{ netIncomePerShareTTM: params.symbol.startsWith("ASML") ? 16 : 6 }], detail: "" };
+      }
+      if (path === "/etf/holdings") return { status: 402, json: null, detail: "Restricted Endpoint" };
+      return { status: 404, json: null, detail: "leer" };
+    },
+    loadIncome: async () => [],
+    loadYahooSummary: async (_symbol: string, modules: readonly string[]) => {
+      if (modules.includes("topHoldings")) {
+        return { topHoldings: { holdings: [
+          { symbol: "ASML.AS", holdingPercent: { raw: 8 } },
+          { symbol: "SHEL.L", holdingPercent: { raw: 5 } },
+        ] } };
+      }
+      return null;
+    },
+    loadYahooHtml: async () => ({ status: null, html: null, error: "im Test aus" }),
+    loadVix: async () => [],
+    fmpAvailable: true,
+    today: "2026-12-09",
+  });
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  if (body.stats.available) assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
+  assert.match(body.realizedSource, /Abdeckung/);
+  assert.match(body.estimateLabel ?? "", /^Schätzung · Top-Holdings · Abdeckung .+ · \d+ Namen · Stand \d{4}-\d{2}-\d{2}$/);
+  if (body.stats.available) assert.match(body.estimateLabel ?? "", new RegExp(`Stand ${body.stats.asOf}`));
+  assert.match(body.realizedSource, /2026-12-09/);
+  assert.match(body.realizedSource, /umbasiert/);
+  assert.equal(body.indexReference, null);
+  assert.match(body.consensusTrace, /statt ASML\.AS/);
+  assert.equal(body.forward.available, true);
+  assert.equal(body.growthGap.available, true);
+  assert.equal(body.gStar.available, false);
+  if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
+  assert.equal(body.impliedGap.available, false);
+});
+
+function yoyYears(from: number, to: number, yoyPct: number): { date: string; yoyPct: number }[] {
+  const out: { date: string; yoyPct: number }[] = [];
+  for (let year = from; year <= to; year++) out.push({ date: `${year}-12-31`, yoyPct });
+  return out;
+}
+
+await ok("stabil niedrige Abdeckung bleibt sichtbar, ein Einbruch gegen die eigene Historie wird markiert", () => {
+  const steady = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: yoyYears(2014, 2024, 8) },
+  ], "2026-12-09");
+  assert.equal(steady.available, true);
+  if (steady.available) assert.equal(steady.label.includes("auffällig"), false);
+  const dropped = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 50, prints: yoyYears(2014, 2024, 10) },
+    { symbol: "BBB", weight: 40, prints: yoyYears(2014, 2023, 12) },
+  ], "2026-12-09");
+  assert.equal(dropped.available, true);
+  if (dropped.available) {
+    assert.match(dropped.label, /auffällig niedrig gegenüber der eigenen Historie/);
+    assert.match(dropped.prints[dropped.prints.length - 1].yoyPct.toString(), /10/);
+  }
+});
+
+await ok("Shiller-Strom liest Dezember-EPS, ein Bruch bleibt leer", async () => {
+  const { decemberEarningsFromStream, decemberEarningsFromXls, shillerMonth } = await import("../server/shiller-ie");
+  assert.deepEqual(shillerMonth(2022.12), { year: 2022, month: 12 });
+  assert.equal(shillerMonth(2022.9583), null);
+  const rk = (row: number, col: number, value: number) => {
+    const body = Buffer.alloc(10);
+    body.writeUInt16LE(row, 0);
+    body.writeUInt16LE(col, 2);
+    body.writeUInt32LE((Math.round(value * 100) << 2) | 0b11, 6);
+    const head = Buffer.alloc(4);
+    head.writeUInt16LE(0x027E, 0);
+    head.writeUInt16LE(body.length, 2);
+    return Buffer.concat([head, body]);
+  };
+  const mulrk = (row: number, col: number, value: number) => {
+    const body = Buffer.alloc(12);
+    body.writeUInt16LE(row, 0);
+    body.writeUInt16LE(col, 2);
+    body.writeUInt32LE((Math.round(value * 100) << 2) | 0b11, 6);
+    body.writeUInt16LE(col, 10);
+    const head = Buffer.alloc(4);
+    head.writeUInt16LE(0x00BD, 0);
+    head.writeUInt16LE(body.length, 2);
+    return Buffer.concat([head, body]);
+  };
+  const stream = Buffer.concat([
+    rk(1, 0, 2021.12), mulrk(1, 3, 197.87),
+    rk(2, 0, 2022.12), mulrk(2, 3, 172.75),
+  ]);
+  const rows = decemberEarningsFromStream(stream);
+  assert.deepEqual(rows.map(r => r.year), [2021, 2022]);
+  assert.ok(Math.abs(rows[1].eps - 172.75) < 1e-6);
+  assert.equal(decemberEarningsFromXls(Buffer.from("kein ole")).length, 0);
+});
+
+await ok("veralteter Indexwert bleibt Referenz und bildet den Growth Gap nicht", () => {
+  const realized = yoyYears(2015, 2025, 37.3).map((row, i) => ({ ...row, yoyPct: 20 + (i % 5) }));
+  const reference = indexReferenceReading(
+    { date: "2022-12-31", yoyPct: -12.7 },
+    true,
+    "2026-09-26",
+    "2026-12-09",
+    "Shiller ie_data.xls Spalte E",
+    "g_t = E_Dez,t / E_Dez,t−1 − 1",
+  );
+  assert.equal(reference.available, true);
+  if (reference.available) {
+    assert.equal(reference.role, "referenz");
+    assert.equal(reference.asOf, "2022-12");
+    assert.match(reference.note, /nicht der aktuelle Wert/);
+    assert.match(reference.note, /Growth Gap wird daraus nicht gebildet/);
+  }
+  const fresh = indexReferenceReading(
+    { date: "2026-12-31", yoyPct: 4 },
+    true,
+    "2026-09-26",
+    "2026-12-09",
+    "Shiller",
+    "g",
+  );
+  assert.equal(fresh.available && fresh.role, "aktuell");
+  const broken = indexReferenceReading(null, false, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(broken.available, false);
+  const body = buildGrowthBody({
+    index: "SPY",
+    price: [{ date: "2026-09-26", close: 500 }],
+    priceSource: "yahoo",
+    priceError: null,
+    realized,
+    realizedSource: "Schätzung · Top-Holdings",
+    estimateLabel: "Schätzung · Top-Holdings · Abdeckung 19,7 % · 3 Namen",
+    indexReference: reference,
+    realizedError: null,
+    realizedFrequency: "annual",
+    forward: { available: true, gFwdPct: 15.8, epsConsensus: 11, epsTtm: 10, asOf: "2026-12-09", source: "FMP", formula: "g_fwd = EPS_consensus / EPS_TTM − 1" },
+    vixPoints: [],
+    vixSource: "FRED VIXCLS",
+    vixError: null,
+  });
+  assert.equal(body.stats.available, true);
+  assert.equal(body.growthGap.available, true);
+  if (body.stats.available && body.growthGap.available) {
+    assert.ok(Math.abs(body.growthGap.gapPp - (15.8 - body.stats.realizedPct)) < 1e-9);
+    assert.ok(Math.abs(body.stats.realizedPct - (-12.7)) > 1);
+  }
+  assert.equal(body.indexReference, reference);
+});
+
+await ok("Shiller-Fixture wird gelesen, ein Formatbruch bleibt n/a", async () => {
+  const { decemberEarningsFromStream, shillerDecemberYoy, shillerSeriesValid } = await import("../server/shiller-ie");
+  const buf = readFileSync("script/fixtures/shiller-december-excerpt.biff");
+  const rows = decemberEarningsFromStream(buf);
+  assert.equal(shillerSeriesValid(rows), true);
+  assert.equal(rows[0].year, 2011);
+  assert.equal(rows[rows.length - 1].year, 2022);
+  assert.ok(Math.abs(rows[rows.length - 1].eps - 168) < 1e-6);
+  const yoy = shillerDecemberYoy(rows);
+  const ref = indexReferenceReading(yoy[yoy.length - 1], true, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(ref.available, true);
+  if (ref.available) {
+    assert.equal(ref.asOf, "2022-12");
+    assert.equal(ref.role, "referenz");
+  }
+  const broken = decemberEarningsFromStream(buf.subarray(0, 8));
+  assert.equal(shillerSeriesValid(broken), false);
+  const na = indexReferenceReading(null, false, "2026-09-26", "2026-12-09", "Shiller", "g");
+  assert.equal(na.available, false);
+});
+
+await ok("Shiller-Datei bleibt einen Tag im Arbeitsspeicher, ein Fehlschlag nicht", async () => {
+  const { loadCachedShillerFile, resetShillerFileCache } = await import("../server/recession-growth");
+  resetShillerFileCache();
+  let calls = 0;
+  const load = async () => {
+    calls += 1;
+    return Buffer.from("xls");
+  };
+  const first = await loadCachedShillerFile(load, 1_000);
+  const second = await loadCachedShillerFile(load, 1_000 + 23 * 60 * 60 * 1000);
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  await loadCachedShillerFile(load, 1_000 + 24 * 60 * 60 * 1000);
+  assert.equal(calls, 2);
+  resetShillerFileCache();
+  await assert.rejects(loadCachedShillerFile(async () => { throw new Error("weg"); }, 5));
+  const afterMiss = await loadCachedShillerFile(load, 6);
+  assert.equal(calls, 3);
+  assert.equal(afterMiss.toString(), "xls");
+  resetShillerFileCache();
+});
+
+await ok("CN-A-Aktie nur über dieselbe Firma aus FMP search-symbol", async () => {
+  const { cnSecondListings, loadRecessionGrowth } = await import("../server/recession-growth");
+  const search = [
+    { symbol: "601318.SS", name: "Ping An Insurance Group", exchangeShortName: "SHH" },
+    { symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" },
+    { symbol: "PNGAY", name: "Other Bank", exchangeShortName: "OTC" },
+  ];
+  assert.deepEqual(cnSecondListings("601318.SS", search).map(row => row.symbol), ["2318.HK"]);
+  assert.deepEqual(cnSecondListings("601318.SS", [{ symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" }]), []);
+  const body = await loadRecessionGrowth("ASHR", {
+    loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 30 }], source: "yahoo" as const, error: null }),
+    fetchMultpl: async () => { throw new Error("fetch failed"); },
+    probeFmp: async (path, params) => {
+      if (path === "/income-statement" && params.symbol === "601318.SS") return { status: 402, json: null, detail: "Premium Query Parameter: Special Endpoint" };
+      if (path === "/income-statement" && params.symbol === "601318") return { status: 200, json: [], detail: "" };
+      if (path === "/income-statement" && params.symbol === "2318.HK") return { status: 200, json: annualIncome(4), detail: "" };
+      if (path === "/search-symbol" && params.query === "601318") return { status: 200, json: search, detail: "" };
+      if (path === "/etf/holdings") return { status: 402, json: null, detail: "Restricted Endpoint" };
+      if (params.symbol === "601318.SS") return { status: 402, json: null, detail: "Premium Query Parameter: Special Endpoint" };
+      return { status: 404, json: null, detail: "leer" };
+    },
+    loadIncome: async () => [],
+    loadYahooSummary: async (_symbol: string, modules: readonly string[]) => {
+      if (modules.includes("topHoldings")) {
+        return { topHoldings: { holdings: [{ symbol: "601318.SS", holdingPercent: { raw: 9.4 } }] } };
+      }
+      return null;
+    },
+    loadYahooHtml: async () => ({ status: null, html: null, error: "im Test aus" }),
+    loadVix: async () => [],
+    fmpAvailable: true,
+    today: "2026-12-09",
+  });
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  assert.match(body.realizedSource, /2318\.HK/);
+  assert.match(body.realizedSource, /Ping An Insurance Group/);
+  assert.match(body.realizedSource, /nicht erfüllt/);
+  assert.match(body.consensusTrace, /financial-growth/);
+  assert.match(body.consensusTrace, /key-metrics/);
+  assert.match(body.consensusTrace, /HTTP 402/);
+  assert.equal(body.gStar.available, false);
 });
 
 await ok("Pins und Score-Pfade bleiben", () => {
@@ -472,6 +794,8 @@ await ok("Pins und Score-Pfade bleiben", () => {
   assert.match(readFileSync("client/src/pages/RecessionDashboard.tsx", "utf8"), /RecessionGrowthSection/);
   assert.match(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8"), /\/api\/recession\/earnings-growth/);
   assert.match(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8"), /\/api\/recession\/growth-gap/);
+  const card = readFileSync("client/src/components/recession/RecessionGrowthSection.tsx", "utf8");
+  assert.match(card, /<details[\s\S]*Quellen-Log[\s\S]*recession-growth-trace/);
   assert.equal(/queryFn\s*:/.test(readFileSync("client/src/hooks/useRecessionGrowth.ts", "utf8")), false);
 });
 

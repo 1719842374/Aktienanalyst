@@ -16,6 +16,7 @@ import {
   GROWTH_GAP_PARAMS,
   GROWTH_INDEXES,
   REALIZED_FORMULA,
+  REALIZED_FORMULA_HOLDINGS,
   sliceGrowthChart,
   type GapDirection,
   type GapReading,
@@ -93,6 +94,12 @@ function chatFacts(body: RecessionGrowthBody): Record<string, ChatFactValue> {
     facts.vix = body.vix.reason;
   }
   facts.llm = body.llm.reason;
+  if (body.estimateLabel) facts.schaetzung = body.estimateLabel;
+  if (body.indexReference?.available) {
+    facts.indexReferenz = `${body.indexReference.role} · Stand ${body.indexReference.asOf} · ${round1(body.indexReference.yoyPct)}`;
+  } else if (body.indexReference) {
+    facts.indexReferenz = body.indexReference.reason;
+  }
   return facts;
 }
 
@@ -240,8 +247,10 @@ export function RecessionGrowthSection({ number }: { number: number }) {
                 testId="recession-growth-realized"
                 label="Realisiertes EPS-YoY"
                 value={gaps.stats.available ? signedPct(gaps.stats.realizedPct) : gaps.stats.reason}
+                lead={gaps.estimateLabel}
+                marked={!!gaps.estimateLabel?.includes("auffällig niedrig")}
                 detail={gaps.stats.available
-                  ? `${REALIZED_FORMULA} · ${gaps.realizedSource} · Stand ${gaps.stats.asOf} · Median ${signedPct(gaps.stats.median10y)} · Abstand ${signedPct(gaps.stats.distanceToMedianPp)} · Perzentil ${deNum(gaps.stats.percentile, 1)} % · z ${deNum(gaps.stats.z, 2)}`
+                  ? `${gaps.estimateLabel ? REALIZED_FORMULA_HOLDINGS : REALIZED_FORMULA} · ${gaps.estimateLabel ? "" : `${gaps.realizedSource} · `}Stand ${gaps.stats.asOf} · Median ${signedPct(gaps.stats.median10y)} · Abstand ${signedPct(gaps.stats.distanceToMedianPp)} · Perzentil ${deNum(gaps.stats.percentile, 1)} % · z ${deNum(gaps.stats.z, 2)}`
                   : "n/a"}
               />
               <Reading
@@ -252,7 +261,14 @@ export function RecessionGrowthSection({ number }: { number: number }) {
                   ? `${gaps.forward.formula} · Stand ${gaps.forward.asOf} · ${gaps.forward.source}`
                   : "n/a"}
               />
-              <GapCard testId="recession-growth-gap" label="Growth Gap" gap={gaps.growthGap} formula="g_fwd − g_realized" />
+              <GapCard
+                testId="recession-growth-gap"
+                label="Growth Gap"
+                gap={gaps.growthGap}
+                formula="g_fwd − g_realized"
+                lead={gaps.estimateLabel}
+                marked={!!gaps.estimateLabel?.includes("auffällig niedrig")}
+              />
               <GapCard testId="recession-growth-implied" label="Implied Gap" gap={gaps.impliedGap} formula="g* − g_realized" />
               <Reading
                 testId="recession-growth-gstar"
@@ -269,11 +285,22 @@ export function RecessionGrowthSection({ number }: { number: number }) {
                 detail={gaps.llm.reason}
               />
             </div>
+            {gaps.indexReference?.available && (
+              <p className="break-words text-[11px] text-foreground" data-testid="recession-growth-index-ref">
+                Index-Referenz S&P 500 · Stand {gaps.indexReference.asOf} · {signedPct(gaps.indexReference.yoyPct)} · {gaps.indexReference.formula} · {gaps.indexReference.source} · {gaps.indexReference.note}
+              </p>
+            )}
+            {gaps.indexReference && !gaps.indexReference.available && (
+              <p className="break-words text-[11px] text-muted-foreground" data-testid="recession-growth-index-ref">{gaps.indexReference.reason}</p>
+            )}
           </>
         )}
 
         {gaps?.consensusTrace && (
-          <p className="break-words text-[10px] text-muted-foreground" data-testid="recession-growth-trace">{gaps.consensusTrace}</p>
+          <details className="text-[10px] text-muted-foreground" data-testid="recession-growth-trace-toggle">
+            <summary className="cursor-pointer select-none hover:text-foreground transition-colors">Quellen-Log</summary>
+            <p className="mt-1 break-words" data-testid="recession-growth-trace">{gaps.consensusTrace}</p>
+          </details>
         )}
 
         <p className="text-[10px] text-muted-foreground" data-testid="recession-growth-sources">
@@ -295,23 +322,40 @@ function StatusLine({ query, label, testId }: {
   return null;
 }
 
-function Reading({ testId, label, value, detail }: { testId: string; label: string; value: string; detail: string }) {
+function Reading({ testId, label, value, detail, lead, marked }: {
+  testId: string;
+  label: string;
+  value: string;
+  detail: string;
+  lead?: string | null;
+  marked?: boolean;
+}) {
   return (
-    <div className="min-w-0 rounded-md border border-border bg-muted/30 px-3 py-2" data-testid={testId}>
+    <div className={`min-w-0 rounded-md border bg-muted/30 px-3 py-2 ${marked ? "border-amber-500/70" : "border-border"}`} data-testid={testId}>
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
       <div className="break-words text-sm font-semibold text-foreground">{value}</div>
+      {lead && <div className="break-words text-[11px] text-foreground" data-testid={`${testId}-label`}>{lead}</div>}
       <div className="break-words text-[11px] text-muted-foreground">{detail}</div>
     </div>
   );
 }
 
-function GapCard({ testId, label, gap, formula }: { testId: string; label: string; gap: GapReading; formula: string }) {
+function GapCard({ testId, label, gap, formula, lead, marked }: {
+  testId: string;
+  label: string;
+  gap: GapReading;
+  formula: string;
+  lead?: string | null;
+  marked?: boolean;
+}) {
   const na = gap as NaReading;
   return (
     <Reading
       testId={testId}
       label={label}
       value={gap.available ? signedPct(gap.gapPp) : na.reason}
+      lead={lead}
+      marked={marked}
       detail={gap.available
         ? `${formula} · z ${deNum(gap.z, 2)} · ${gapMeaning(gap.direction)}${gap.warn ? " · Warnung" : ""}`
         : "n/a"}

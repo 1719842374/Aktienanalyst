@@ -7,6 +7,7 @@
  * danach timeseries trailingPeRatio. Wirft nie. Fehlende Werte bleiben n/a.
  */
 import http2 from "node:http2";
+import zlib from "node:zlib";
 import type { EpsQuarter, FundamentalPoint, RoicPeriod, TtmPrint } from "../shared/earnings-yield-roic";
 import { sanitizeRoic } from "./news-peers";
 import {
@@ -115,6 +116,25 @@ export function yahooTrailingPeMissNote(probes: YahooCallDiag[]): string {
 
 function clipDiag(text: string): string {
   return maskYahooSecrets(text).replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
+/** Yahoo liefert die Quote-Seite manchen Clients gzip-komprimiert, auch ohne Accept-Encoding. */
+function decodeQuoteBody(buf: Buffer): string {
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    try {
+      return zlib.gunzipSync(buf).toString("utf8");
+    } catch {
+      return buf.toString("utf8");
+    }
+  }
+  if (buf.length >= 2 && buf[0] === 0x78 && (buf[1] === 0x01 || buf[1] === 0x9c || buf[1] === 0xda)) {
+    try {
+      return zlib.inflateSync(buf).toString("utf8");
+    } catch {
+      return buf.toString("utf8");
+    }
+  }
+  return buf.toString("utf8");
 }
 
 /**
@@ -250,10 +270,10 @@ export function fetchYahooQuoteHtml(symbol: string): Promise<{ status: number | 
       if (bytes >= 2_000_000) req.close();
     });
     req.on("end", () => {
-      finish({ status, html: Buffer.concat(chunks).toString("utf8"), error: null });
+      finish({ status, html: decodeQuoteBody(Buffer.concat(chunks)), error: null });
     });
     req.on("error", (err) => {
-      const html = chunks.length > 0 ? Buffer.concat(chunks).toString("utf8") : null;
+      const html = chunks.length > 0 ? decodeQuoteBody(Buffer.concat(chunks)) : null;
       finish({ status, html, error: err instanceof Error ? err.message : "Quote-Seite fehlgeschlagen" });
     });
     req.end();
