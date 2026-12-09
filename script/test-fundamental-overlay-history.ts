@@ -315,6 +315,24 @@ check("Tooltip nennt Formel und Grund", chart.includes("fmtPctOrNote") && chart.
 check("Tooltip nennt EPS, Datum und Quelle", chart.includes('data-testid="earnings-yield-eps"') && chart.includes('data-testid="earnings-yield-source"') && chart.includes("TTM_INCOMPLETE_BADGE") && TTM_INCOMPLETE_BADGE === "Schätzung / TTM unvollständig");
 check("negativer Earnings Yield ist rot und hat eine Nulllinie", chart.includes('dataKey="_eyNeg"') && chart.includes('stroke="#ef4444"') && chart.includes('yAxisId="fund" y={0}'));
 check("percentAxisDomain und der Lade-Text bleiben", chart.includes("const fundDomain = percentAxisDomain(") && chart.includes('eyLoading ? "wird geladen …"') && chart.includes("_eyKnown"));
+const dkkUsd = earningsYieldFromTtm(10, 200, "DKK", "USD", {
+  from: "DKK",
+  to: "USD",
+  rate: 0.14,
+  history: [{ date: "2026-09-29", rate: 0.15, source: "Yahoo DKKUSD=X" }],
+  asOf: "2026-09-30",
+});
+check(
+  "DKK-EPS wird mit dem Tageskurs in den USD-Kurs gerechnet",
+  dkkUsd.value != null && Math.abs(dkkUsd.value - (10 * 0.15 / 200) * 100) < 1e-9 && dkkUsd.fxRate === 0.15 && dkkUsd.note?.includes("DKKUSD") === true,
+  `${dkkUsd.value} ${dkkUsd.note}`,
+);
+check(
+  "ohne FX-Reihe bleibt die Währungsabweichung n/a mit Grund",
+  earningsYieldFromTtm(10, 200, "JPY", "USD").value === null && earningsYieldFromTtm(10, 200, "JPY", "USD").note?.includes("EPS in JPY") === true,
+);
+const routeFx = readFileSync("server/earnings-yield-roic-route.ts", "utf8");
+check("FX-Tagesreihe kommt aus yahooFxCloses und hängt an jeder EY-Antwort", routeFx.includes("yahooFxCloses") && routeFx.includes("attachFxHistory") && chart.includes("priceFxForEarningsYield"));
 check("Real10Y DFII10 bleibt im Chart", chart.includes('dataKey="_real10y"') && chart.includes("DFII10"));
 check("Peer-Kurs geht über /api/chart/peer-price, nicht über den 5-Jahres-OHLCV-Clamp", hook.includes("/api/chart/peer-price/") && !hook.includes("/api/ohlcv?tickers="));
 const routeSrc = readFileSync("server/earnings-yield-roic-route.ts", "utf8") + readFileSync("server/chart-peer-price-route.ts", "utf8");

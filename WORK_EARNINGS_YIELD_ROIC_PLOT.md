@@ -118,3 +118,9 @@ Dieselbe Lage wie in `WORK_EARNINGS_YIELD_ROIC_IMPLEMENTATION.md`. Annualisierun
 | Real10Y | DFII10 immer im Chart. | Overlay unverändert gegenüber main. |
 | Peer-Kurs | `GET /api/chart/peer-price/:symbol?from&to` | unverändert. |
 | Score und Entry | byte-gleich zu main. | keine Score-Datei in diesem Diff. |
+
+---
+
+## Soll-Ist, 09.12.2026 — EPS nach USD
+
+Dieselbe Lage wie in `WORK_EARNINGS_YIELD_ROIC_IMPLEMENTATION.md`. Der Plot rechnet `EPS der Berichtswährung × yahooFxCloses(Währung, USD) am Kurstag / USD-Schluss`. ROIC bleibt eine Prozentlinie. Real10Y (DFII10) bleibt.

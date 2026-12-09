@@ -92,8 +92,8 @@ export interface FxObservation {
 }
 
 /**
- * Listing-FX. `rate` ist der Kurs, der schon in der Chart-Historie steckt.
- * `history` ersetzt ihn je Kerze. Ohne Tageskurs kein fester Ersatzkurs.
+ * Listing-FX. `history` ist die Tagesreihe der EPS-Währung in die Kurswährung.
+ * Der Yield multipliziert das EPS mit dem Kurs dieses Tages. Der Chart-Schluss bleibt unverändert.
  */
 export interface PriceFx {
   from: string;
@@ -117,8 +117,10 @@ export interface FundJoinPoint {
   /** Wert für den Tooltip, auch wenn die Linie aus ist. */
   earningsYieldKnown: number | null;
   earningsYieldNote: string | null;
-  /** Zähler an dieser Kerze. Roh-EPS, wenn der Yield annualisiert ist. */
+  /** Zähler an dieser Kerze. Nach FX die EPS in der Kurswährung, sonst das Roh-EPS. */
   earningsYieldEps: number | null;
+  /** Währung von earningsYieldEps. USD, wenn der Zähler umgerechnet ist. */
+  earningsYieldEpsCurrency: string | null;
   earningsYieldEpsDate: string | null;
   earningsYieldSource: string | null;
   /** Gesetzt, wenn das TTM unvollständig oder ein Quartal annualisiert ist. */
@@ -564,35 +566,35 @@ export function earningsYieldFromTtm(
   epsCurrency: string | null,
   priceCurrency: string | null,
   fx: PriceFx | null = null,
-): { value: number | null; note: string | null } {
-  if (!Number.isFinite(ttmEps)) return { value: null, note: "n/a — TTM-EPS fehlt" };
-  if (!Number.isFinite(close) || close <= 0) return { value: null, note: "n/a — Kurs fehlt oder nicht positiv" };
+): { value: number | null; note: string | null; fxRate: number | null } {
+  if (!Number.isFinite(ttmEps)) return { value: null, note: "n/a — TTM-EPS fehlt", fxRate: null };
+  if (!Number.isFinite(close) || close <= 0) return { value: null, note: "n/a — Kurs fehlt oder nicht positiv", fxRate: null };
   const epsCode = ccyCode(epsCurrency);
   const priceCode = ccyCode(priceCurrency);
   let eps = ttmEps;
-  let price = close;
+  let fxRate: number | null = null;
   let fxNote: string | null = null;
   if (epsCode && priceCode && epsCode !== priceCode) {
     const from = ccyCode(fx?.from);
     const to = ccyCode(fx?.to);
     const day = fx?.history ? fxObservationAt(fx.history, fx.asOf ?? "") : null;
     if (day && from === epsCode && to === priceCode) {
-      const scale = fx && fx.rate > 0 ? fx.rate : day.rate;
+      fxRate = day.rate;
       eps = ttmEps * day.rate;
-      price = close / scale * day.rate;
-      fxNote = `${fx?.from ?? ""}${fx?.to ?? ""} ${day.rate} am ${day.date}, Quelle ${day.source}`;
+      fxNote = `${from}${to} ${day.rate} am ${day.date}, Quelle ${day.source}`;
     } else if (!fx?.history && fx && from === epsCode && to === priceCode && fx.rate > 0) {
+      fxRate = fx.rate;
       eps = ttmEps * fx.rate;
       fxNote = `Fallback: EPS ${epsCurrency} × ${fx.from}${fx.to} ${fx.rate} auf Kurswährung ${priceCurrency}`;
     } else if (fx?.history) {
-      return { value: null, note: `n/a — kein ${fx.from}${fx.to} bis ${fx.asOf ?? "zum Stichtag"}` };
+      return { value: null, note: `n/a — kein ${fx.from}${fx.to} bis ${fx.asOf ?? "zum Stichtag"}`, fxRate: null };
     } else {
-      return { value: null, note: `n/a — EPS in ${epsCurrency}, Kurs in ${priceCurrency}` };
+      return { value: null, note: `n/a — EPS in ${epsCurrency}, Kurs in ${priceCurrency}`, fxRate: null };
     }
   }
-  const value = (eps / price) * 100;
-  if (!Number.isFinite(value)) return { value: null, note: "n/a — Earnings Yield nicht berechenbar" };
-  return { value, note: fxNote };
+  const value = (eps / close) * 100;
+  if (!Number.isFinite(value)) return { value: null, note: "n/a — Earnings Yield nicht berechenbar", fxRate: null };
+  return { value, note: fxNote, fxRate };
 }
 
 const ROIC_ANNUAL_FALLBACK = "Fallback: Jahres-ROIC, Quartalsfenster unvollständig";
@@ -783,6 +785,7 @@ export function joinFundamentalsOntoPrices(
     let earningsYieldPct: number | null = null;
     let earningsYieldNote: string | null = null;
     let earningsYieldEps: number | null = null;
+    let earningsYieldEpsCurrency: string | null = null;
     let earningsYieldEpsDate: string | null = null;
     let earningsYieldSource: string | null = null;
     let earningsYieldBadge: string | null = null;
@@ -790,12 +793,14 @@ export function joinFundamentalsOntoPrices(
       if (useQuarters) {
         const numerator = epsNumeratorAt(args.epsQuarters ?? [], args.ttmPrints ?? [], args.annualEps ?? [], row.date);
         const yieldHit = numerator.eps == null
-          ? { value: null, note: numerator.note }
+          ? { value: null, note: numerator.note, fxRate: null }
           : earningsYieldFromTtm(numerator.eps, row.close, numerator.currency, args.priceCurrency ?? null, args.priceFx ? { ...args.priceFx, asOf: row.date } : null);
         earningsYieldPct = yieldHit.value;
         const bits = [`Formel: ${numerator.formula}`, numerator.note, yieldHit.note].filter((part): part is string => !!part);
         earningsYieldNote = bits.filter((part, index) => bits.indexOf(part) === index).join(" · ") || null;
-        earningsYieldEps = numerator.displayEps ?? numerator.eps;
+        const localEps = numerator.displayEps ?? numerator.eps;
+        earningsYieldEps = localEps != null && yieldHit.fxRate != null ? localEps * yieldHit.fxRate : localEps;
+        earningsYieldEpsCurrency = yieldHit.fxRate != null ? (args.priceCurrency ?? null) : (numerator.currency ?? null);
         earningsYieldEpsDate = numerator.asOf;
         earningsYieldSource = numerator.source;
         earningsYieldBadge = numerator.badge;
@@ -829,6 +834,7 @@ export function joinFundamentalsOntoPrices(
       earningsYieldKnown: resolveEy ? earningsYieldPct : null,
       earningsYieldNote: resolveEy ? earningsYieldNote : null,
       earningsYieldEps: resolveEy ? earningsYieldEps : null,
+      earningsYieldEpsCurrency: resolveEy ? earningsYieldEpsCurrency : null,
       earningsYieldEpsDate: resolveEy ? earningsYieldEpsDate : null,
       earningsYieldSource: resolveEy ? earningsYieldSource : null,
       earningsYieldBadge: resolveEy ? earningsYieldBadge : null,

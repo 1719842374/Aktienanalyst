@@ -155,9 +155,11 @@ const fxJoined = joinFundamentalsOntoPrices(["2023-09-30"], {
   showPeerRoic: false,
   showPeerPrice: false,
 });
+const usdClose = 100 * 1.12016;
+const eyOnUsd = (4.55 * 1.05 / usdClose) * 100;
 check(
-  "historischer EURUSD ersetzt den Spotkurs in der Kerze",
-  fxJoined[0].earningsYieldPct != null && Math.abs(fxJoined[0].earningsYieldPct - 4.55) < 1e-9 && fxJoined[0].earningsYieldNote?.includes("2023-09-29") === true && fxJoined[0].earningsYieldNote?.includes("1.05") === true,
+  "Tageskurs rechnet das EPS in den USD-Kurs",
+  fxJoined[0].earningsYieldPct != null && Math.abs(fxJoined[0].earningsYieldPct - eyOnUsd) < 1e-9 && fxJoined[0].earningsYieldNote?.includes("2023-09-29") === true && fxJoined[0].earningsYieldNote?.includes("1.05") === true && Math.abs((fxJoined[0].earningsYieldEps ?? 0) - 4.55 * 1.05) < 1e-9 && fxJoined[0].earningsYieldEpsCurrency === "USD",
   `${fxJoined[0].earningsYieldPct} ${fxJoined[0].earningsYieldNote}`,
 );
 

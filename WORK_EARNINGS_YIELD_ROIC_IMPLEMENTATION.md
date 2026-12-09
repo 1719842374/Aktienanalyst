@@ -134,3 +134,16 @@ Annualisierung war auf main `9b0f70866882a0a897b62dfe3b8d04052d1f6da0` nicht vor
 | DCF-FX | Pfad von #538 (fehlender Kurs ist null, nicht 1) nicht zurückdrehen. | `server/analyze-helpers.ts`, `server/analyze-route.ts`, `server/dividend-route.ts` sind main. Kein eigener Ersatz. |
 | 10Y Real | Overlay DFII10 bleibt. | `dataKey="_real10y"` unangetastet. |
 | Score und Entry | byte-gleich zu main. | keine Score-, Rating- oder Entry-Datei in diesem Diff. |
+
+---
+
+## Soll-Ist, 09.12.2026 — EPS nach USD, main fd82755a
+
+Nicht-US-EPS (NVO DKK, ASML EUR, TM JPY) gegen den USD-Kurs. Die Tagesreihe ist `yahooFxCloses` aus `server/history-fallback.ts`, dieselbe Quelle wie die Heimatbörsen-Lücken. Keine neue FX-Quelle. Diese Datei bleibt `WORK_`.
+
+| | Soll | Ist |
+| --- | --- | --- |
+| Kette | Server hängt `fxHistory` an `GET /api/chart/earnings-yield/:symbol`. Der Chart gibt sie an `earningsYieldFromTtm`. EPS × Kurs des Tages / USD-Schluss. | `attachFxHistory` in `loadEarningsYield`, auch außerhalb von `.DE`. `priceFxForEarningsYield` braucht kein `currencyInfo.converted`. |
+| Fehlender Kurs | n/a mit Grund | `n/a — EPS in …, Kurs in USD` nur ohne Reihe. `n/a — kein … bis …` nur ohne Tageskurs. |
+| Tooltip | EPS in der Kurswährung, ROIC weiter in Prozent | `EPS {betrag} {USD} am {datum}`. ROIC bleibt `fmtPctOrNote` in %. |
+| RSL | #480 auf main | Merge `fd82755a`. Section3 ruft `toFixed` nur, wenn `calculateRSL` einen Wert liefert. |

@@ -34,7 +34,7 @@ import {
 } from "@/lib/scenarioCone";
 import { useEarningsYield, usePeerPriceBars, useRoicSeries } from "@/lib/useFundamentalSeries";
 import { FUNDAMENTAL_PEER_ROW_CLASS } from "@/lib/fundamentalOverlayLayout";
-import { EARNINGS_YIELD_FORMULA, QUARTER_ANNUALIZED_BADGE, ROIC_FORMULA, TTM_INCOMPLETE_BADGE, estimateBadge, joinFundamentalsOntoPrices, latestFinite, percentAxisDomain, type FundJoinPoint } from "@shared/earnings-yield-roic";
+import { EARNINGS_YIELD_FORMULA, QUARTER_ANNUALIZED_BADGE, ROIC_FORMULA, TTM_INCOMPLETE_BADGE, estimateBadge, joinFundamentalsOntoPrices, latestFinite, percentAxisDomain, type FundJoinPoint, type PriceFx } from "@shared/earnings-yield-roic";
 import {
   paintPhaseRows, TA_PHASE_BADGE, TA_PHASE_STROKE,
   type TaPhase,
@@ -198,6 +198,24 @@ function priceDomain(points: WindowPoint[], visible: Set<MAKey>, showBB: boolean
   if (!isFinite(min) || !isFinite(max)) return [0, 1];
   const pad = min === max ? (Math.abs(min) * 0.05 || 1) : (max - min) * 0.05;
   return [min - pad, max + pad];
+}
+
+function firstEpsCurrency(ey: { quarters?: { currency?: string | null }[]; ttmPrints?: { currency?: string | null }[]; annualEps?: { currency?: string | null }[] } | null | undefined): string {
+  const rows = [...(ey?.quarters ?? []), ...(ey?.ttmPrints ?? []), ...(ey?.annualEps ?? [])];
+  const hit = rows.find(row => row.currency && row.currency.trim());
+  return (hit?.currency ?? "").trim().toUpperCase();
+}
+
+/** EPS-Währung gegen den USD-Kurs. Die Tagesreihe kommt aus der Earnings-Yield-Antwort (yahooFxCloses). */
+export function priceFxForEarningsYield(
+  priceCurrency: string | null | undefined,
+  ey: { quarters?: { currency?: string | null }[]; ttmPrints?: { currency?: string | null }[]; annualEps?: { currency?: string | null }[]; fxHistory?: PriceFx["history"] } | null | undefined,
+): PriceFx | null {
+  const history = ey?.fxHistory ?? [];
+  const from = firstEpsCurrency(ey);
+  const to = (priceCurrency ?? "").trim().toUpperCase();
+  if (history.length === 0 || !from || !to || from === to) return null;
+  return { from, to, rate: 0, history };
 }
 
 export function TechnicalChart({
@@ -607,14 +625,7 @@ export function TechnicalChart({
       ttmPrints: fundActive ? (eyQuery.data?.ttmPrints ?? []) : null,
       annualEps: fundActive ? (eyQuery.data?.annualEps ?? []) : null,
       priceCurrency: data.currency ?? null,
-      priceFx: data.currencyInfo?.converted && eyQuery.data?.fxHistory && eyQuery.data.fxHistory.length > 0
-        ? {
-            from: data.currencyInfo.reportedCurrency,
-            to: data.currencyInfo.tradingCurrency,
-            rate: data.currencyInfo.fxRate,
-            history: eyQuery.data.fxHistory,
-          }
-        : null,
+      priceFx: priceFxForEarningsYield(data.currency, eyQuery.data),
       roic: fundActive ? (roicQuery.data?.points ?? null) : null,
       roicSeriesNote: !fundActive
         ? null
@@ -2731,6 +2742,7 @@ type FundFields = {
   _eyKnown?: number | null;
   _eyNote?: string | null;
   _eyEps?: number | null;
+  _eyEpsCcy?: string | null;
   _eyEpsDate?: string | null;
   _eySource?: string | null;
   _eyBadge?: string | null;
@@ -2758,6 +2770,7 @@ function withFundOverlay<T extends WindowPoint>(points: T[], series: FundJoinPoi
       _eyKnown: f?.earningsYieldKnown ?? null,
       _eyNote: f?.earningsYieldNote ?? null,
       _eyEps: f?.earningsYieldEps ?? null,
+      _eyEpsCcy: f?.earningsYieldEpsCurrency ?? null,
       _eyEpsDate: f?.earningsYieldEpsDate ?? null,
       _eySource: f?.earningsYieldSource ?? null,
       _eyBadge: f?.earningsYieldBadge ?? null,
@@ -2839,7 +2852,7 @@ function FundTooltipRows({ p }: { p: FundFields }) {
   return (
     <div className="mt-1 pt-1 border-t border-border max-w-[280px] whitespace-normal">
       <div className="flex justify-between gap-3" data-testid="tooltip-earnings-yield"><span className={ey != null && ey < 0 ? "text-red-500" : "text-sky-500"}>Earnings Yield</span><span className={`font-mono${ey != null && ey < 0 ? " text-red-500" : ""}`}>{fmtPctOrNote(ey, ey != null ? null : p._eyNote)}</span></div>
-      {p._eyEps != null && <div data-testid="earnings-yield-eps">EPS {p._eyEps} am {p._eyEpsDate ?? "—"}</div>}
+      {p._eyEps != null && <div data-testid="earnings-yield-eps">EPS {p._eyEps}{p._eyEpsCcy ? ` ${p._eyEpsCcy}` : ""} am {p._eyEpsDate ?? "—"}</div>}
       {p._eySource ? <div data-testid="earnings-yield-source">Quelle: {p._eySource}</div> : null}
       {p._eyBadge === TTM_INCOMPLETE_BADGE || p._eyBadge === QUARTER_ANNUALIZED_BADGE ? <div data-testid="earnings-yield-incomplete-badge">{p._eyBadge}</div> : null}
       {ey != null && p._eyNote ? <div className="text-muted-foreground">{p._eyNote}</div> : null}

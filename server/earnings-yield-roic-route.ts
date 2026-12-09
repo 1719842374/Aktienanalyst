@@ -42,7 +42,7 @@ import {
 } from "./fmp";
 import { loadYahooFundamentalBundle, type YahooSeriesBundle } from "./yahoo-fundamental-fallback";
 import { isGermanXetraTicker } from "./yahoo-fetcher";
-import { yahooFetch } from "./history-fallback";
+import { yahooFxCloses } from "./history-fallback";
 import { registerPeerPriceRoute } from "./chart-peer-price-route";
 import {
   MAX_LISTING_CANDIDATES,
@@ -436,15 +436,30 @@ async function germanFmpSymbol(symbol: string, deps: FundamentalDeps, now: numbe
   return { fetchSymbol: listing.fmpSymbol, listing, miss: null };
 }
 
+function epsCurrencyOf(body: EarningsYieldResponse): string | null {
+  return body.quarters.find(row => row.currency)?.currency
+    ?? body.ttmPrints.find(row => row.currency)?.currency
+    ?? body.annualEps.find(row => row.currency)?.currency
+    ?? null;
+}
+
+/** Tagesreihe aus history-fallback.yahooFxCloses, dieselbe Quelle wie die Heimatbörsen-Lücken. */
 async function fxHistoryFor(currency: string | null, now: number): Promise<FxObservation[]> {
   const code = (currency ?? "").trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(code) || code === "USD") return [];
   const from = overlayHistoryStart(new Date(now));
   const to = new Date(now).toISOString().slice(0, 10);
-  const bars = await yahooFetch(`${code}USD=X`, from, to).catch(() => []);
-  return bars
-    .filter(bar => bar.close > 0)
-    .map(bar => ({ date: bar.date, rate: bar.close, source: `Yahoo ${code}USD=X` }));
+  const rates = await yahooFxCloses(code, "USD", from, to).catch(() => new Map<string, number>());
+  return Array.from(rates.entries())
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > 0)
+    .map(([date, rate]) => ({ date, rate, source: `Yahoo ${code}USD=X` }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+async function attachFxHistory(body: EarningsYieldResponse, now: number): Promise<EarningsYieldResponse> {
+  const fxHistory = await fxHistoryFor(epsCurrencyOf(body), now);
+  if (fxHistory.length === 0) return body;
+  return { ...body, fxHistory };
 }
 
 function tagQuarters(rows: EpsQuarter[], source: string): EpsQuarter[] {
@@ -533,11 +548,7 @@ async function loadGermanEarningsYield(symbol: string, deps: FundamentalDeps, no
   const body = quarters.length || prints.length || annual.length
     ? yieldBody(symbol, quarters, source, note, prints, annual)
     : yieldBody(symbol, [], source, note ?? "n/a — weder Yahoo noch FMP mit EPS", prints, annual);
-  const epsCurrency = body.quarters.find(row => row.currency)?.currency
-    ?? body.ttmPrints.find(row => row.currency)?.currency
-    ?? body.annualEps.find(row => row.currency)?.currency
-    ?? null;
-  const withFx = { ...body, fxHistory: await fxHistoryFor(epsCurrency, now) };
+  const withFx = await attachFxHistory(body, now);
   if (withFx.quarters.length > 0 || withFx.ttmPrints.length > 0 || withFx.annualEps.length > 0) eyCache.set(symbol, { at: now, body: withFx });
   return withFx;
 }
@@ -633,9 +644,10 @@ export async function loadEarningsYield(symbol: string, deps: FundamentalDeps = 
     }
     const source = parts.join("; ");
     const note = joinNotes(income.error ? errorNote(new Error(income.error)) : built.note, heldBack);
-    const body = quarters.length || prints.length || annual.length
+    const builtBody = quarters.length || prints.length || annual.length
       ? finishEy(yieldBody(symbol, quarters, source, note, prints, annual), german.listing)
       : finishEy(yieldBody(symbol, [], source, note ?? "n/a — weder FMP noch Yahoo mit EPS", prints, annual), german.listing);
+    const body = await attachFxHistory(builtBody, now);
     if (body.quarters.length > 0 || body.ttmPrints.length > 0 || body.annualEps.length > 0) eyCache.set(symbol, { at: now, body });
     return body;
   } catch (err) {
