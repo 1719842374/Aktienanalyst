@@ -12,7 +12,10 @@ import {
   homeExchangeChartHistory,
   homeListingCandidates,
   isLondonSymbol,
+  isCarriedPrint,
+  isFlatOhlc,
   listingHistoryIsThin,
+  ohlcValueCount,
   referenceMoveLimit,
   shareScaleAgrees,
   tradedSessions,
@@ -133,11 +136,22 @@ console.log("\n=== Flacher Schluss, unabhängig von der Zahl echter Tage ===");
 const quiet = weekdays("2025-08-01", 40, (i) => 100 * (1 + i * 0.002));
 const limit = referenceMoveLimit(quiet);
 check("Referenzgrenze ist die größte eigene Tagesrendite", limit != null && limit < 0.01, String(limit));
-const named = JSON.parse(readFileSync("script/fixtures/scotf-outlier-days.json", "utf8")) as { date: string; primary: number; reference: number; traded: boolean }[];
+const named = JSON.parse(readFileSync("script/fixtures/scotf-outlier-days.json", "utf8")) as {
+  date: string; primary: number; reference: number; traded: boolean;
+  open?: number; high?: number; low?: number; close?: number;
+}[];
 function flatAt(date: string, close: number): DailyBar {
   return { date, open: close, high: close, low: close, close, volume: 100, source: "fmp" };
 }
-const flatPrimary = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.primary));
+function namedBar(row: (typeof named)[number]): DailyBar {
+  if (row.open != null && row.high != null && row.low != null && row.close != null) {
+    return { date: row.date, open: row.open, high: row.high, low: row.low, close: row.close, volume: 100, source: "fmp" };
+  }
+  return flatAt(row.date, row.primary);
+}
+const flatPrimary = named.filter((row) => !row.traded).map(namedBar);
+const half = flatPrimary.find((b) => b.date === "2026-02-12")!;
+check("12.02.2026 ist ein Zweipreis-Druck, keine flache Kerze", !isFlatOhlc(half) && isCarriedPrint(half) && ohlcValueCount(half) === 2);
 const flatHome = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.reference));
 const keptRow = named.find((row) => row.traded)!;
 const keptBar = bar(keptRow.date, keptRow.primary, 800);
@@ -161,6 +175,22 @@ for (const n of [0, 1, 2, 5]) {
   check(`n=${n} flacher Tag ohne Referenz fällt weg`, filledN.bars.every((b) => b.date !== orphan.date));
 }
 check("flache Bars sind bei n=0, 1, 2 und 5 gleich", signatures.every((s) => s === signatures[0]), signatures.join(" | "));
+
+console.log("\n=== Drei Preise bleiben, auch über 2 % ===");
+const sessions: { date: string; open: number; high: number; low: number; close: number; reference: number }[] = [
+  { date: "2022-02-02", open: 62.38903045654297, high: 62.65517044067383, low: 62.38903045654297, close: 62.641510009765625, reference: 60.901912442350294 },
+  { date: "2020-03-19", open: 48.9, high: 49.4, low: 48.2, close: 48.753, reference: 50 },
+  { date: "2022-11-04", open: 101.4, high: 102.6, low: 101.1, close: 102.14, reference: 100 },
+  { date: "2016-06-24", open: 98.1, high: 98.9, low: 97.4, close: 97.87, reference: 100 },
+];
+const sessionPrimary = sessions.map((row) => ({ date: row.date, open: row.open, high: row.high, low: row.low, close: row.close, volume: 1000, source: "fmp" as const }));
+const sessionHome = sessions.map((row) => flatAt(row.date, row.reference));
+const sessionFill = fillCarriedAndGaps(sessionPrimary, sessionHome);
+for (const row of sessions) {
+  const got = sessionFill.bars.find((b) => b.date === row.date);
+  const src = sessionPrimary.find((b) => b.date === row.date)!;
+  check(`${row.date} hat mindestens drei Preise und bleibt ${row.close}`, ohlcValueCount(src) >= 3 && got != null && got.close === row.close, String(got?.close));
+}
 
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
 const noLondon = await homeExchangeChartHistory({ symbol: "VOD.L", companyName: "Vodafone", bars: flats });
@@ -215,7 +245,14 @@ if (process.env.HOME_HISTORY_LIVE === "1") {
         const fiveYears = repaired.bars.filter((b) => b.date >= "2021-12-09");
         const hi5 = fiveYears.reduce((a, b) => b.close > a.close ? b : a);
         const lo5 = fiveYears.reduce((a, b) => b.close < a.close ? b : a);
-        console.log(`  clean kept=${repaired.kept} replaced=${repaired.replaced} outliers=${repaired.outliers} inserted=${repaired.inserted} seam=${repaired.maxAdjacentRatio.toFixed(3)} source=${repaired.priceSource} ${repaired.note}`);
+        const added = chart.bars.filter((b) => ohlcValueCount(b) === 2);
+        console.log(`  clean kept=${repaired.kept} replaced=${repaired.replaced} dropped=${repaired.dropped} outliers=${repaired.outliers} inserted=${repaired.inserted} seam=${repaired.maxAdjacentRatio.toFixed(3)} source=${repaired.priceSource} ${repaired.note}`);
+        console.log(`  zusätzlich Zweipreis ${added.length}: ${added.map((b) => `${b.date} O${b.open.toFixed(2)} H${b.high.toFixed(2)} L${b.low.toFixed(2)} C${b.close.toFixed(2)} n=${ohlcValueCount(b)}`).join(" | ") || "keine"}`);
+        for (const date of ["2022-02-02", "2020-03-19", "2022-11-04", "2016-06-24"]) {
+          const raw = chart.bars.find((b) => b.date === date);
+          const got = repaired.bars.find((b) => b.date === date);
+          console.log(`  sitzung ${date} n=${raw ? ohlcValueCount(raw) : "fehlt"} otc=${raw ? raw.close.toFixed(2) : "fehlt"} serie=${got ? got.close.toFixed(2) : "fehlt"} gleich=${raw && got ? got.close === raw.close : "n/a"}`);
+        }
         const seriesPrice = analysisPrice(76.49, repaired.priceSource === "fmp" ? "fmp-home" : "yahoo-home", last.close);
         console.log(`  stichtage last ${last.date} ${last.close.toFixed(2)} analysisPrice ${seriesPrice.toFixed(2)} high ${hi.date} ${hi.close.toFixed(2)} low ${lo.date} ${lo.close.toFixed(2)} 5y-high ${hi5.date} ${hi5.close.toFixed(2)} 5y-low ${lo5.date} ${lo5.close.toFixed(2)}`);
         for (const date of ["2025-08-08", "2026-02-12", "2026-04-28"]) {

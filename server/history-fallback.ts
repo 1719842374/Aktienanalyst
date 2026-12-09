@@ -603,6 +603,25 @@ export function isFlatOhlc(bar: DailyBar): boolean {
   return sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
 }
 
+/** How many different prices open, high, low and close print. Equality is the existing close comparison. */
+export function ohlcValueCount(bar: DailyBar): number {
+  const values = [bar.open, bar.high, bar.low, bar.close];
+  const distinct: number[] = [];
+  for (const value of values) {
+    if (!distinct.some((seen) => sameClose(seen, value))) distinct.push(value);
+  }
+  return distinct.length;
+}
+
+/**
+ * A vendor print, not a session. One price is a flat candle. Two prices are a
+ * broken print, such as open = high and low = close. A session prints at least
+ * three different values. No percent is involved.
+ */
+export function isCarriedPrint(bar: DailyBar): boolean {
+  return ohlcValueCount(bar) <= 2;
+}
+
 /**
  * Flat candle that repeats the previous close. Volume does not make it a session:
  * the OTC book prints a size on a carried last sale. A high-low range is a session.
@@ -796,18 +815,19 @@ export interface GapFillStats {
   kept: number;
   replaced: number;
   inserted: number;
-  /** Flat prints replaced by that day's reference close. */
+  /** Prints replaced by that day's reference close. */
   outliers: number;
+  /** Prints with no reference close. They are left out. */
+  dropped: number;
   /** Largest day-to-day close ratio, folded above 1. The existing seam band is 2. */
   maxAdjacentRatio: number;
 }
 
 /**
- * Keep a day that has a high-low range. A flat candle is not a session: when
- * that day has a reference close, the bar becomes that close. A flat day with
- * no reference is left out. A ranged session is never rewritten. Home bars
- * are already in USD. No deviation cutoff: the decision does not depend on
- * how many ranged days the name has.
+ * Keep a day that prints at least three different OHLC prices. One or two
+ * prices are not a session: when that day has a reference close, the bar
+ * becomes that close. A print with no reference is left out. Home bars are
+ * already in USD. The decision does not use a deviation cutoff.
  */
 export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): GapFillStats {
   const home = new Map<string, DailyBar>();
@@ -819,9 +839,10 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
   let kept = 0;
   let replaced = 0;
   let outliers = 0;
+  let dropped = 0;
   for (const bar of sorted) {
     const homeBar = home.get(bar.date);
-    if (!isFlatOhlc(bar)) {
+    if (!isCarriedPrint(bar)) {
       byDate.set(bar.date, bar);
       kept++;
       continue;
@@ -832,6 +853,7 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
       outliers++;
       continue;
     }
+    dropped++;
   }
   let inserted = 0;
   for (const [date, bar] of Array.from(home.entries())) {
@@ -847,7 +869,7 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
     const jump = ratio >= 1 ? ratio : 1 / ratio;
     if (jump > maxAdjacentRatio) maxAdjacentRatio = jump;
   }
-  return { bars, kept, replaced, inserted, outliers, maxAdjacentRatio };
+  return { bars, kept, replaced, inserted, outliers, dropped, maxAdjacentRatio };
 }
 
 async function dailyFxToUsd(currency: string, from: string, to: string, loadFmp?: HomeBookLoader): Promise<Map<string, number>> {
@@ -875,6 +897,7 @@ export interface HomeChartHistory {
   replaced: number;
   inserted: number;
   outliers: number;
+  dropped: number;
   maxAdjacentRatio: number;
 }
 
@@ -989,7 +1012,7 @@ export async function homeExchangeChartHistory(opts: {
   const note = (best.currency === "USD"
     ? `${provider} ${best.symbol} (USD)`
     : `${provider} ${best.symbol} (${best.currency}→USD täglich)`) + marked;
-  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} flache Drucke ersetzt, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
+  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} Drucke ersetzt, ${filled.dropped} ohne Referenz weg, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
   return {
     bars: filled.bars,
     note,
@@ -1000,6 +1023,7 @@ export async function homeExchangeChartHistory(opts: {
     replaced: filled.replaced,
     inserted: filled.inserted,
     outliers: filled.outliers,
+    dropped: filled.dropped,
     maxAdjacentRatio: filled.maxAdjacentRatio,
   };
 }
