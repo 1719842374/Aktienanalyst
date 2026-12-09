@@ -677,10 +677,22 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
               if (home) {
                 const pts = home.bars.slice(-TA_OHLCV_MAX_POINTS).map(({ source: _s, ...bar }) => bar);
                 const px = pts[pts.length - 1]?.close || Number(served.currentPrice) || 0;
+                const hp = Array.isArray(served.historicalPrices) ? served.historicalPrices : [];
+                const primaryBars = hp
+                  .map((p: { date?: string; close?: number }) => {
+                    const close = Number(p?.close) || 0;
+                    const date = String(p?.date ?? "").slice(0, 10);
+                    return { date, open: close, high: close, low: close, close, volume: 0 };
+                  })
+                  .filter((p: { date: string; close: number }) => p.close > 0 && p.date.length === 10);
+                const quote = Number(served.currentPrice) || primaryBars[primaryBars.length - 1]?.close || 0;
+                const primaryIndicators = served.primaryTechnicalIndicators
+                  ?? (primaryBars.length > 0 ? buildTechnicalIndicators(primaryBars, quote) : served.technicalIndicators);
                 served = {
                   ...served,
                   ohlcvData: pts,
                   technicalIndicators: buildTechnicalIndicators(pts, px),
+                  primaryTechnicalIndicators: primaryIndicators,
                   historyDataSource: "yahoo-home",
                   historySourceNote: home.note,
                   historyTruncated: home.truncated,
@@ -2510,6 +2522,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       }
       if (chartPoints !== scorePoints) {
         analysis.ohlcvData = chartPoints;
+        analysis.primaryTechnicalIndicators = scoreIndicators;
         analysis.technicalIndicators = technicalIndicators;
         analysis.historyDataSource = "yahoo-home";
         analysis.historySourceNote = historySourceNote;

@@ -5,6 +5,7 @@
  */
 
 import { buildDefaultDCFParams, calculateFCFFDCF, calculateReverseDCF } from "./valuation-signal";
+import { primaryTechnicalIndicators } from "./primary-technical";
 import { sumUpsideGb } from "./bias-fixes";
 
 export type ConflictSignal = "positiv" | "neutral" | "negativ" | "n/a";
@@ -129,6 +130,7 @@ export interface ConflictSource {
   isFund?: boolean | null;
   scoring?: { qualityScore?: number | null; gateInputs?: { marginDeltaYoYPp?: number | null; relativeGrowthDeltaYoYPp?: number | null } | null } | null;
   technicalIndicators?: { currentStatus?: ConflictInputs["technical"] } | null;
+  primaryTechnicalIndicators?: { currentStatus?: ConflictInputs["technical"] } | null;
 }
 
 /** One place that reads the analysis, with ?. along every chain. Shared by UI and PDF export. */
@@ -145,7 +147,7 @@ export function conflictInputsFromAnalysis(
     relativeGrowthDeltaYoYPp: data?.scoring?.gateInputs?.relativeGrowthDeltaYoYPp,
     reverseDcfRating: reverseDcf?.rating,
     impliedGrowth: reverseDcf?.impliedGrowth,
-    technical: data?.technicalIndicators?.currentStatus,
+    technical: primaryTechnicalIndicators(data)?.currentStatus,
     catalystUpsidePct,
     etfOrFund: isEtfOrFund(data),
   };

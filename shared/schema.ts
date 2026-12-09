@@ -680,8 +680,15 @@ export interface StockAnalysis {
    *  Regel "Zahlen-Prinzip"). Optional, additiv. */
   historyTruncated?: boolean;
 
-  // NEW: Technical indicators (MAs, MACD, signals)
+  // Chart-Indikatoren. Bei dünner Primärhistorie die Heimatbörse, sonst dieselbe Reihe wie der Score.
   technicalIndicators?: TechnicalIndicators;
+
+  /**
+   * Indikatoren der Primärreihe für Score, Bias, Exec-Summary und die anderen
+   * Server-Leser. Gesetzt nur, wenn der Chart eine andere Reihe zeigt.
+   * Fehlt das Feld, ist technicalIndicators die Primärreihe.
+   */
+  primaryTechnicalIndicators?: TechnicalIndicators;
 
   // NEW: Porter's Five Forces & Moat
   moatAssessment?: MoatAssessment;
