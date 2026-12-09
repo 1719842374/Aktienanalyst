@@ -26,7 +26,9 @@ import {
   nextConsensusEps,
   realizedStats,
   sliceGrowthChart,
+  REALIZED_FORMULA_HOLDINGS,
   weightedHoldingsForward,
+  weightedHoldingsRealized,
   yoyFromAnnualEps,
   type RecessionGrowthBody,
 } from "../shared/recession-growth";
@@ -255,6 +257,7 @@ await ok("HTTP-Kette: beide Pfade, n/a ohne erfundene Lücke", async () => {
     throw new Error(`unerwartet ${u.slice(0, 80)}`);
   }) as typeof fetch;
   delete process.env.FMP_API_KEY;
+  delete process.env.FMP_API_key;
   const app = express();
   registerRecessionGrowthRoutes(app);
   const server = await new Promise<import("node:http").Server>(resolve => {
@@ -451,8 +454,90 @@ await ok("402 am Index fällt auf Holdings-Konsens, Direkt-Treffer fragt Holding
     },
   });
   assert.equal(direct.forward.available, true);
-  if (direct.forward.available) assert.ok(Math.abs(direct.forward.gFwdPct - 10) < 1e-9);
-  assert.equal(directProbes.includes("/etf/holdings"), false);
+  if (direct.forward.available) {
+    assert.ok(Math.abs(direct.forward.gFwdPct - 10) < 1e-9);
+    assert.equal(direct.forward.formula.includes("Σ"), false);
+  }
+  assert.equal(directProbes.includes("/analyst-estimates"), true);
+});
+
+function annualIncome(base: number): { date: string; epsDiluted: number }[] {
+  const rows: { date: string; epsDiluted: number }[] = [];
+  let eps = base;
+  for (let year = 2013; year <= 2025; year++) {
+    rows.push({ date: `${year}-12-31`, epsDiluted: +eps.toFixed(4) });
+    eps *= 1 + 0.05 + (year % 4) * 0.04;
+  }
+  return rows;
+}
+
+await ok("gewichtetes Jahres-YoY lässt ein einzelnes Gewicht aus und füllt kein fehlendes Jahr mit 0", () => {
+  const solo = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: [{ date: "2024-12-31", yoyPct: 10 }] },
+  ]);
+  assert.equal(solo.available, false);
+  const mixed = weightedHoldingsRealized([
+    { symbol: "AAA", weight: 20, prints: [{ date: "2023-12-31", yoyPct: 10 }, { date: "2024-12-31", yoyPct: 20 }] },
+    { symbol: "BBB", weight: 10, prints: [{ date: "2024-12-31", yoyPct: 5 }] },
+  ]);
+  assert.equal(mixed.available, true);
+  if (mixed.available) {
+    assert.deepEqual(mixed.prints.map(p => p.date), ["2024-12-31"]);
+    assert.ok(Math.abs(mixed.prints[0].yoyPct - (20 * 20 + 10 * 5) / 30) < 1e-9);
+    assert.equal(mixed.formula, REALIZED_FORMULA_HOLDINGS);
+  }
+});
+
+await ok("Holdings-EPS-YoY liefert Median, Kegel und Growth Gap; g* bleibt aus", async () => {
+  const { loadRecessionGrowth } = await import("../server/recession-growth");
+  const body = await loadRecessionGrowth("VGK", {
+    loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 70 }], source: "yahoo" as const, error: null }),
+    fetchMultpl: async () => { throw new Error("fetch failed (ECONNRESET)"); },
+    probeFmp: async (path, params) => {
+      if (path === "/income-statement" && params.symbol === "ASML.AS") {
+        return { status: 402, json: null, detail: "Special Endpoint: symbol" };
+      }
+      if (path === "/income-statement" && (params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: annualIncome(params.symbol === "ASML" ? 10 : 4), detail: "" };
+      }
+      if (path === "/analyst-estimates" && (params.symbol === "ASML.AS" || params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: [{ date: "2027-12-31", epsAvg: params.symbol.startsWith("ASML") ? 20 : 8 }], detail: "" };
+      }
+      if (path === "/ratios-ttm" && (params.symbol === "ASML.AS" || params.symbol === "ASML" || params.symbol === "SHEL.L")) {
+        return { status: 200, json: [{ netIncomePerShareTTM: params.symbol.startsWith("ASML") ? 16 : 6 }], detail: "" };
+      }
+      if (path === "/etf/holdings") return { status: 402, json: null, detail: "Restricted Endpoint" };
+      return { status: 404, json: null, detail: "leer" };
+    },
+    loadIncome: async () => [],
+    loadYahooSummary: async (_symbol: string, modules: readonly string[]) => {
+      if (modules.includes("topHoldings")) {
+        return { topHoldings: { holdings: [
+          { symbol: "ASML.AS", holdingPercent: { raw: 8 } },
+          { symbol: "SHEL.L", holdingPercent: { raw: 5 } },
+        ] } };
+      }
+      return null;
+    },
+    loadYahooHtml: async () => ({ status: null, html: null, error: "im Test aus" }),
+    loadVix: async () => [],
+    fmpAvailable: true,
+    today: "2026-12-09",
+  });
+  assert.equal(body.realizedError, null);
+  assert.equal(body.stats.available, true);
+  if (body.stats.available) {
+    assert.ok(body.stats.prints >= GROWTH_GAP_PARAMS.minPrints);
+    assert.ok(Number.isFinite(body.stats.median10y));
+    assert.ok(body.stats.coneHigh === body.stats.median10y + GROWTH_GAP_PARAMS.coneSigma * body.stats.std10y);
+  }
+  assert.equal(body.forward.available, true);
+  assert.equal(body.growthGap.available, true);
+  assert.equal(body.gStar.available, false);
+  if (!body.gStar.available) assert.equal(body.gStar.reason, GSTAR_NA_REASON);
+  assert.equal(body.impliedGap.available, false);
+  assert.match(body.realizedSource, /Σ/);
+  assert.match(body.consensusTrace, /statt ASML\.AS/);
 });
 
 await ok("Pins und Score-Pfade bleiben", () => {

@@ -65,6 +65,9 @@ export const FORWARD_FORMULA_YAHOO_RATIO = "g_fwd = earningsTrend[+1y].avg / tra
 export const FORWARD_FORMULA_YAHOO_GROWTH = "g_fwd = earningsTrend[+1y].growth (Yahoo-YoY, nicht Konsens/TTM)";
 export const FORWARD_FORMULA_YAHOO_HTML = "g_fwd = forwardEps / trailingEps − 1";
 export const REALIZED_FORMULA = "g_t = EPS_t / EPS_{t−1} − 1";
+/** Top-Holdings, aktuelle Gewichte. Jedes g ist REALIZED_FORMULA auf dem FMP-Jahresabschluss. */
+export const REALIZED_FORMULA_HOLDINGS =
+  "g_t = Σ (w_i / Σ w) · (EPS_{i,t} / EPS_{i,t−1} − 1)";
 export const FAZIT_FORMULA =
   "(EPS-YoY − Median_10J) / σ_10J und (g_fwd − g_realized) / σ_10J; Bänder nearZeroSigma und coneSigma";
 export const FMP_LEGACY_NOTE = "v3 nicht abgefragt: /api/v3 ist für Abos nach 2025-08-31 Legacy";
@@ -652,6 +655,13 @@ export interface HoldingGrowthRow {
   gFwdPct: number | null;
 }
 
+export interface HoldingRealizedRow {
+  symbol: string;
+  weight: number;
+  /** Jahres-YoY dieses Namens. Ein fehlendes Jahr ist eine Lücke, keine 0. */
+  prints: GrowthPrint[];
+}
+
 export type WeightedForward =
   | { available: true; gFwdPct: number; fundFraction: number | null; used: string[]; formula: string; note: string }
   | { available: false; reason: string };
@@ -689,6 +699,77 @@ export function weightedHoldingsForward(rows: HoldingGrowthRow[]): WeightedForwa
     fundFraction: coverage != null ? fundFraction : null,
     used: used.map(r => r.symbol),
     formula: FORWARD_FORMULA_HOLDINGS,
+    note,
+  };
+}
+
+export type WeightedRealized =
+  | { available: true; prints: GrowthPrint[]; used: string[]; formula: string; note: string }
+  | { available: false; reason: string };
+
+/**
+ * Je Kalenderjahr das gewichtete Mittel der Jahres-YoY.
+ * Pro Name zählt der späteste Druck in diesem Jahr. Ein Name ohne Druck zählt nicht als 0.
+ * Dieselbe Deckungsregel wie der Forward-Konsens: belegtes Gewicht breiter als die größte Position.
+ */
+export function weightedHoldingsRealized(rows: HoldingRealizedRow[]): WeightedRealized {
+  const listed = rows.filter(r => Number.isFinite(r.weight) && r.weight > 0);
+  if (!listed.length) return { available: false, reason: "n/a — Holdings ohne positives Gewicht" };
+  const byYear = new Map<string, { symbol: string; weight: number; yoyPct: number; date: string }[]>();
+  for (const row of listed) {
+    const latestByYear = new Map<string, GrowthPrint>();
+    for (const print of row.prints) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(print.date) || !Number.isFinite(print.yoyPct)) continue;
+      const year = print.date.slice(0, 4);
+      const prev = latestByYear.get(year);
+      if (!prev || prev.date < print.date) latestByYear.set(year, print);
+    }
+    for (const year of Array.from(latestByYear.keys())) {
+      const print = latestByYear.get(year);
+      if (!print) continue;
+      const bucket = byYear.get(year) ?? [];
+      bucket.push({ symbol: row.symbol, weight: row.weight, yoyPct: print.yoyPct, date: print.date });
+      byYear.set(year, bucket);
+    }
+  }
+  const prints: GrowthPrint[] = [];
+  const used = new Set<string>();
+  let skipped = 0;
+  for (const year of Array.from(byYear.keys()).sort()) {
+    const bucket = byYear.get(year) ?? [];
+    const included = bucket.reduce((s, r) => s + r.weight, 0);
+    const largest = bucket.reduce((m, r) => Math.max(m, r.weight), 0);
+    if (!(included > largest)) {
+      skipped++;
+      continue;
+    }
+    const yoyPct = bucket.reduce((s, r) => s + r.weight * r.yoyPct, 0) / included;
+    const date = bucket.reduce((d, r) => (r.date > d ? r.date : d), bucket[0].date);
+    for (const row of bucket) used.add(row.symbol);
+    prints.push({ date, yoyPct });
+  }
+  if (!prints.length) {
+    return {
+      available: false,
+      reason: skipped
+        ? "n/a — kein Jahr, in dem das belegte Gewicht breiter ist als die größte Position"
+        : "n/a — kein Holding mit Jahres-EPS-YoY",
+    };
+  }
+  const lastYear = prints[prints.length - 1].date.slice(0, 4);
+  const lastBucket = byYear.get(lastYear) ?? [];
+  const included = lastBucket.reduce((s, r) => s + r.weight, 0);
+  const maxListed = listed.reduce((m, r) => Math.max(m, r.weight), 0);
+  const fundFraction = maxListed > GROWTH_HOLDINGS_PARAMS.percentAbove ? included / 100 : included;
+  const coverage = fundFraction <= 1.05 ? fundFraction * GROWTH_GAP_PARAMS.percentScale : null;
+  const note = coverage != null
+    ? `Deckung ${deFixed(coverage, 1)} % des Fonds im letzten Druck, ${lastBucket.length} Namen, ${prints.length} Jahresdrucke, ${skipped} Jahre ohne Deckung`
+    : `${prints.length} Jahresdrucke, ${lastBucket.length} Namen im letzten Druck, Regel belegtes Gewicht > größte Position, ${skipped} Jahre ohne Deckung`;
+  return {
+    available: true,
+    prints,
+    used: Array.from(used),
+    formula: REALIZED_FORMULA_HOLDINGS,
     note,
   };
 }
