@@ -1,7 +1,7 @@
 /**
  * Fragilitäts-Ampel Release 1. Nur Anzeige.
  * F = 100 · Σ s_i² ist das rohe HHI der gewerteten Segmente.
- * Farbe und Perzentile laufen auf 100·F*, nicht auf F.
+ * Farbe und Perzentile laufen auf diesem HHI. 100·F* ist nur Info.
  * Score, Rating und DCF lesen dieses Modul nicht.
  */
 import referenceSetJson from "./fragility-reference-set.json";
@@ -12,6 +12,7 @@ const referenceSet = referenceSetJson as {
   rows?: Array<{
     ticker?: string;
     status?: string;
+    f?: number | null;
     measure?: number | null;
   }>;
 };
@@ -24,10 +25,10 @@ export const FRAGILITY_RED_PCTL = 75;
 export const FRAGILITY_REFERENCE_MIN = 20;
 
 /**
- * Startwerte, solange kein eingefrorenes Set im Repo liegt.
- * Philip, 03.12.2026: gelb ab P50 und rot ab P75 dieses Sets.
- * Das Script script/build-fragility-reference-set.ts schreibt das Set.
- * Ohne die Datei werden die Startwerte nicht durch erfundene F-Werte ersetzt.
+ * Notpfad auf der HHI-Skala, nur ohne Set oder bei weniger als 20 Werten.
+ * 25 ist das HHI von vier gleichen Segmenten, 50 das von zwei gleichen.
+ * Philip, 09.12.2026 17:18 Europe/Madrid: die Ampel färbt das rohe HHI.
+ * Diese Startwerte bleiben, weil sie schon auf dieser Skala lagen.
  */
 export const FRAGILITY_THRESHOLDS_V1 = {
   yellow: 25,
@@ -38,11 +39,11 @@ export const FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 = 50;
 
 export const FRAGILITY_MIN_COVERAGE_V1 = 0.7;
 
-/** Steht im Tooltip. Die Farbe kommt nur aus den Perzentilen. Der Anteil ist Info. */
+/** Steht im Tooltip. Die Farbe kommt nur aus den HHI-Perzentilen. */
 export const FRAGILITY_BASIS_NOTE =
-  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau). Farbe und Perzentile auf 100·F*, der nach Segmentzahl normierten Größe. Der größte Anteil steht nur als Info.";
+  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau). Farbe und Perzentile auf dem rohen HHI, 100·Σ s_i². 100·F* und der größte Anteil stehen nur als Info.";
 
-/** Bezeichnung des Maßes, das die Grenzen trägt. Das Set gilt nur mit diesem Wert. */
+/** Dateikennung des eingefrorenen Sets. Die Ampelreihe darin ist das Feld f. */
 export const FRAGILITY_MEASURE_ID = "fStarPoints" as const;
 
 const RESIDUAL_SEGMENT_NAME_PATTERNS: readonly RegExp[] = [
@@ -168,9 +169,9 @@ export function formatFragilityNumber(value: number): string {
   return text.endsWith(",") ? text.slice(0, -1) : text;
 }
 
-type ReferenceRow = { ticker?: string; status?: string; measure?: number | null };
+type ReferenceRow = { ticker?: string; status?: string; f?: number | null };
 
-/** Gemessene 100·F*-Werte. Ein Ticker im Set fällt bei seiner eigenen Bewertung heraus. */
+/** Rohes 100·HHI. Ein Ticker im Set fällt bei seiner eigenen Bewertung heraus. */
 export function measuresExcludingTicker(
   rows: readonly ReferenceRow[] | undefined,
   measureId: string | undefined,
@@ -182,12 +183,12 @@ export function measuresExcludingTicker(
   let excludedTicker: string | null = null;
   for (const row of rows) {
     const ticker = typeof row.ticker === "string" ? row.ticker.trim().toUpperCase() : "";
-    const usable = row.status === "ok" && typeof row.measure === "number" && Number.isFinite(row.measure);
+    const usable = row.status === "ok" && typeof row.f === "number" && Number.isFinite(row.f);
     if (exclude && ticker === exclude && usable) {
       excludedTicker = ticker;
       continue;
     }
-    if (usable && typeof row.measure === "number") values.push(row.measure);
+    if (usable && typeof row.f === "number") values.push(row.f);
   }
   return { values, excludedTicker };
 }
@@ -250,7 +251,7 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
   const basis = fragilityThresholdsForTicker(view?.ticker);
   const without = basis.excludedTicker ? ` ohne ${basis.excludedTicker}` : "";
   const referenceLine = basis.fromSet && basis.createdAt
-    ? `Referenz: ${basis.n} Aktien${without}, ${basis.createdAt}, gelb ab P${FRAGILITY_YELLOW_PCTL}, rot ab P${FRAGILITY_RED_PCTL}, Maß 100·F*`
+    ? `Referenz: ${basis.n} Aktien${without}, ${basis.createdAt}, gelb ab P${FRAGILITY_YELLOW_PCTL}, rot ab P${FRAGILITY_RED_PCTL}, Maß rohes HHI`
     : `Referenz: Startwerte gelb ${FRAGILITY_THRESHOLDS_V1.yellow}, rot ${FRAGILITY_THRESHOLDS_V1.red}`;
   const lines = ["hohe Abhängigkeit, kein Verkaufssignal", FRAGILITY_BASIS_NOTE, referenceLine];
   if (!view || view.status !== "ok" || view.largestName == null || view.largestSharePct == null || view.segmentCount == null || view.nEff == null) {
@@ -261,6 +262,7 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
   lines.push(`${view.largestName} ${formatFragilityShare(view.largestSharePct)}`);
   lines.push(`Segmentzahl ${view.segmentCount}`);
   lines.push(`N_eff ${formatFragilityNumber(view.nEff)}`);
+  if (view.measure != null) lines.push(`100·F* ${formatFragilityNumber(view.measure)}, nur Info`);
   if (view.coarseReporting) lines.push("grobe Berichtsstruktur");
   return lines.join("\n");
 }
@@ -479,7 +481,7 @@ export function computeRevenueFragility(input: {
   return {
     ...base,
     status: "ok",
-    color: fragilityColorForF(chosen.measure ?? 0, thresholds),
+    color: fragilityColorForF(f, thresholds),
     dimension: chosen.id,
     dimensionLabel: chosen.label,
     f,

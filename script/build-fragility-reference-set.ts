@@ -176,13 +176,13 @@ async function main(): Promise<void> {
     console.log(`${row.ticker} ${row.status} F=${row.f ?? "n/a"} Maß=${row.measure ?? "n/a"} ${row.dimension ?? ""} ${row.source}`);
   }
 
-  const measured = rows.filter((row) => row.status === "ok" && typeof row.measure === "number");
+  const measured = rows.filter((row) => row.status === "ok" && typeof row.f === "number");
   if (measured.length < FRAGILITY_REFERENCE_MIN) {
-    console.error(`Referenzset nicht geschrieben: ${measured.length} gemessene Maße, mindestens ${FRAGILITY_REFERENCE_MIN}`);
+    console.error(`Referenzset nicht geschrieben: ${measured.length} gemessene HHI-Werte, mindestens ${FRAGILITY_REFERENCE_MIN}`);
     process.exitCode = 2;
     return;
   }
-  const limits = resolveFragilityThresholds(measured.map((row) => row.measure as number));
+  const limits = resolveFragilityThresholds(measured.map((row) => row.f as number));
   const mainSha = execSync("git rev-parse origin/main", { encoding: "utf8" }).trim();
   const payload = {
     createdAt: new Date().toISOString().slice(0, 10),
@@ -225,25 +225,25 @@ function printDistribution(
   const only = { green: 0, yellow: 0, red: 0 };
   const withRule = { green: 0, yellow: 0, red: 0 };
   for (const row of measured) {
-    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.measure as number);
+    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.f as number);
     const own = resolveFragilityThresholds(series);
-    const base = percentileColor(row.measure as number, own);
+    const base = percentileColor(row.f as number, own);
     only[base] += 1;
-    const finalColor = row.singleSegmentRed ? "red" : base;
-    withRule[finalColor] += 1;
+    const info = row.singleSegmentRed ? "red" : base;
+    withRule[info] += 1;
   }
-  console.log(`Verteilung nur Perzentil, Leave-one-out: grün ${only.green}, gelb ${only.yellow}, rot ${only.red}`);
-  console.log(`Verteilung mit Einzelregel >50 %: grün ${withRule.green}, gelb ${withRule.yellow}, rot ${withRule.red}`);
+  console.log(`Verteilung HHI-Perzentil, Leave-one-out: grün ${only.green}, gelb ${only.yellow}, rot ${only.red}`);
+  console.log(`Info Anteil über 50 %, färbt nicht: grün ${withRule.green}, gelb ${withRule.yellow}, rot ${withRule.red}`);
   console.log(`Grenzen des vollen Sets, ohne Leave-one-out: gelb ${limits.yellow}, rot ${limits.red}`);
 }
 
 function printFocus(focusRows: readonly BuiltRow[], measured: readonly BuiltRow[]): void {
   console.log("Fokus AAPL MSFT NVO ASML TSM TM NSRGY LVMUY");
   for (const row of focusRows) {
-    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.measure as number);
+    const series = measured.filter((other) => other.ticker !== row.ticker).map((other) => other.f as number);
     const own = resolveFragilityThresholds(series);
-    const base = row.status === "ok" && typeof row.measure === "number" ? percentileColor(row.measure, own) : "na";
-    const color = row.singleSegmentRed ? "red" : base;
+    const base = row.status === "ok" && typeof row.f === "number" ? percentileColor(row.f, own) : "na";
+    const color = base;
     console.log(`${row.ticker} F=${row.f ?? "n/a"} F*=${row.fStar ?? "n/a"} Produkt-F=${row.productF ?? "n/a"} Regions-F=${row.regionF ?? "n/a"} Quelle=${row.source} Perzentil=${base} mitRegel=${color} ${row.reason ?? ""}`);
   }
 }
