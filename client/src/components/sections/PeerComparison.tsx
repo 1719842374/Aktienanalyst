@@ -4,6 +4,7 @@ import type { PeerNaFill } from "@shared/peer-na-fill";
 import { ArrowUp, ArrowDown, ArrowUpDown, Loader2 } from "lucide-react";
 import { PEER_VIEW_TABS, filterPeersForView, peerIndustryLabel, viewAverage, peForView, PEER_GICS_NA_TEXT, type PeerViewTab, type PeerPeBasis, type PeerIndustryBasis } from "@/lib/peerViewFilter";
 import { PEER_RESET_NOTICE_TEXT, addListFull, removeListFull } from "@/lib/peerOverrideLimits";
+import { classifyPeerAdd } from "@shared/peer-identity";
 
 function fmt(v: number | null | undefined, decimals = 1): string {
   if (v == null || isNaN(v) || !isFinite(v)) return "—";
@@ -77,6 +78,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [addInput, setAddInput] = useState("");
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
   // PR B Peer-Selection: Filter-Tabs sind reine Ansicht (Server-Ø, Score, PDF = volles Set).
   const [viewTab, setViewTab] = useState<PeerViewTab>("all");
   // Peer-Varianten A/B (umschaltbar, reine Ansicht): A = KGV-Basis, B = Industrie-Basis.
@@ -120,11 +122,21 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
 
   const handleAddTicker = () => {
     if (!onOverridesChange) return;
-    const t = addInput.trim().toUpperCase();
-    if (!t || t === data.ticker) return;
-    if (activeAdd.includes(t)) return;
+    const decision = classifyPeerAdd({
+      raw: addInput,
+      subject: data.ticker,
+      peers: visiblePeers.map(peer => peer.ticker),
+      activeAdd,
+    });
+    if (decision.kind === "empty") return;
+    if (!decision.request) {
+      setLocalNotice(decision.notice);
+      setAddInput("");
+      return;
+    }
+    setLocalNotice(null);
     if (capReached) return; // Ticket: max. 8 sichtbare Peers, max. 8 Einträge in der Add-Liste
-    onOverridesChange({ add: [...activeAdd, t], remove: activeRemove.filter(r => r !== t) });
+    onOverridesChange({ add: [...activeAdd, decision.ticker], remove: activeRemove.filter(r => r !== decision.ticker) });
     setAddInput("");
   };
 
@@ -145,7 +157,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   const overrideControls = onOverridesChange ? (
     <PeerOverrideControls
       addInput={addInput}
-      setAddInput={setAddInput}
+      setAddInput={(value) => { setAddInput(value); setLocalNotice(null); }}
       onAdd={handleAddTicker}
       onReset={handleResetDefaults}
       hasOverrides={activeAdd.length > 0 || activeRemove.length > 0}
@@ -153,6 +165,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
       visibleCapReached={visibleCapReached}
       addCapReached={addCapReached}
       peerBusy={peerBusy}
+      notice={localNotice}
       notAdopted={peerBusy ? [] : notAdopted}
       onDropAdd={handleDropAdd}
     />
@@ -499,7 +512,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   );
 }
 
-export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, hasOverrides, capReached, visibleCapReached = capReached, addCapReached = false, peerBusy, notAdopted, onDropAdd }: {
+export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, hasOverrides, capReached, visibleCapReached = capReached, addCapReached = false, peerBusy, notice = null, notAdopted, onDropAdd }: {
   addInput: string;
   setAddInput: (v: string) => void;
   onAdd: () => void;
@@ -509,6 +522,7 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
   visibleCapReached?: boolean;
   addCapReached?: boolean;
   peerBusy: boolean;
+  notice?: string | null;
   notAdopted: string[];
   onDropAdd?: (ticker: string) => void;
 }) {
@@ -518,7 +532,7 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
         <input
           type="text"
           value={addInput}
-          onChange={e => setAddInput(e.target.value)}
+          onChange={e => { setAddInput(e.target.value); }}
           onKeyDown={e => { if (e.key === "Enter") onAdd(); }}
           placeholder="Ticker hinzufügen (z.B. LLY)"
           className="text-[11px] bg-muted/30 border border-border/50 rounded-md px-2 py-1 w-40 focus:outline-none focus:ring-1 focus:ring-primary/40"
@@ -556,6 +570,9 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
           <span className="text-[10px] text-amber-400/70" data-testid="peer-add-cap-reached">Max. 8 Hinzufügungen erreicht — nicht übernommene entfernen oder Standard wiederherstellen</span>
         )}
       </div>
+      {notice && (
+        <div className="text-[10px] text-amber-500" role="status" data-testid="peer-add-notice">{notice}</div>
+      )}
       {notAdopted.length > 0 && (
         <div
           className="text-[10px] text-amber-400/80"
