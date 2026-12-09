@@ -13,6 +13,7 @@ import {
   homeExchangeForCountry,
   homeListingCandidates,
   isLondonSymbol,
+  chooseHomeBook,
   medianCloseRatio,
   orderHomeCandidates,
   isCarriedPrint,
@@ -110,6 +111,15 @@ const commonRatio = medianCloseRatio(
   [{ date: "2026-01-05", open: 60, high: 62, low: 59, close: 61, volume: 1000, source: "yahoo" }],
 );
 check("Vorzug liegt näher an 1 als die Stammaktie", prefRatio != null && commonRatio != null && Math.abs(prefRatio - 1) < Math.abs(commonRatio - 1), `${prefRatio} vs ${commonRatio}`);
+const noOverlap = medianCloseRatio(
+  [{ date: "2026-01-05", open: 80, high: 81, low: 79, close: 80, volume: 10, source: "fmp" }],
+  [{ date: "2024-01-05", open: 80, high: 81, low: 79, close: 80, volume: 10, source: "yahoo" }],
+);
+const keptBook = { symbol: "HEN3.DE", sessions: 1000, ratio: 1.08, band: 0 };
+const emptyBook = { symbol: "LEER", sessions: 5000, ratio: null, band: 0 };
+check("ohne gemeinsame Tage ist die Ratio nicht 1", noOverlap === null);
+check("Kandidat ohne Überlappung wird nicht gewählt", chooseHomeBook(null, emptyBook) === null);
+check("Kandidat ohne Überlappung verliert gegen einen Treffer", chooseHomeBook(keptBook, emptyBook)?.symbol === "HEN3.DE");
 
 console.log("\n=== Skala: 2×-Band, nicht der letzte Druck ===");
 const home = weekdays("2021-01-04", 40, (i) => 100 + i * 0.1);

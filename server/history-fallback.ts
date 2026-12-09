@@ -817,6 +817,28 @@ export function orderHomeCandidates(hits: YahooSearchHit[], country?: string | n
     .map((row) => row.hit);
 }
 
+/** A ranked home book. ratio null means the calendars do not overlap and the book is not a candidate. */
+export interface HomeBookRank {
+  symbol: string;
+  sessions: number;
+  ratio: number | null;
+  band: number;
+}
+
+/**
+ * Keep the better home book. A missing ratio is not 1: that book is left out.
+ * Same exchange and almost the same length: the closer price wins. Otherwise the longer book wins.
+ */
+export function chooseHomeBook(current: HomeBookRank | null, next: HomeBookRank): HomeBookRank | null {
+  if (next.ratio == null) return current;
+  if (current == null || current.ratio == null) return next;
+  const sameLength = Math.abs(next.sessions - current.sessions) / Math.max(next.sessions, current.sessions) < SAME_BOOK_LENGTH;
+  const better = next.band < current.band
+    || (next.band === current.band && sameLength && Math.abs(next.ratio - 1) < Math.abs(current.ratio - 1))
+    || (next.band === current.band && !sameLength && next.sessions > current.sessions);
+  return better ? next : current;
+}
+
 /** Median primary/home close. Null when the books do not overlap. Used to tell Stamm from Vorzug. */
 export function medianCloseRatio(primary: DailyBar[], home: DailyBar[]): number | null {
   const byDate = new Map(home.filter((b) => b.close > 0).map((b) => [b.date.slice(0, 10), b.close]));
@@ -1062,14 +1084,14 @@ export async function homeExchangeChartHistory(opts: {
         continue;
       }
       const sessions = bars.length;
-      const ratio = medianCloseRatio(primary, bars) ?? 1;
-      const band = exchangeBand(candidate.exchange);
-      const sameLength = best != null && Math.abs(sessions - best.sessions) / Math.max(sessions, best.sessions) < SAME_BOOK_LENGTH;
-      const betterBook = best == null
-        || band < exchangeBand(best.exchange)
-        || (band === exchangeBand(best.exchange) && sameLength && Math.abs(ratio - 1) < Math.abs(best.ratio - 1))
-        || (band === exchangeBand(best.exchange) && !sameLength && sessions > best.sessions);
-      if (betterBook) {
+      const ratio = medianCloseRatio(primary, bars);
+      if (ratio == null) {
+        console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} keine Überlappung — verworfen`);
+        continue;
+      }
+      const next = { symbol: candidate.symbol, sessions, ratio, band: exchangeBand(candidate.exchange) };
+      const chosen = chooseHomeBook(best == null ? null : { symbol: best.symbol, sessions: best.sessions, ratio: best.ratio, band: exchangeBand(best.exchange) }, next);
+      if (chosen === next) {
         best = { bars, sessions, ratio, exchange: candidate.exchange, symbol: candidate.symbol, currency, priceSource };
       }
     } catch (err) {
