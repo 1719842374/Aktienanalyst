@@ -299,7 +299,7 @@ async function main() {
     ],
   });
   assert.equal(bare.values.company, null);
-  assert.equal(bare.values.ampel, "n/a");
+  assert.equal(bare.values.ampel, null);
   const liveModel = {
     labels: {
       "Katalysator 1": "Phase drei und Marktstart",

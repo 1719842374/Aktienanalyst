@@ -98,7 +98,7 @@ const missing = { ticker: "AAPL", companyName: "Apple", currentPrice: 100 };
 const missingLage = lageOf(missing);
 check("ohne Rating sagt der Satz n/a", missingLage.startsWith("Apple ist n/a."), missingLage);
 check("ohne Rating sagt der Satz nicht neutral", !/ist neutral/.test(missingLage), missingLage);
-check("ohne Rating ist die Ampel n/a", ampelOf(missing) === "n/a");
+check("ohne Rating ist die Podcast-Ampel null und der Satz bleibt n/a", ampelOf(missing) === null && missingLage.startsWith("Apple ist n/a."), `${ampelOf(missing)} | ${missingLage}`);
 const neutralRating = lageOf({ ...missing, biasFix: { overallRating: "NEUTRAL" } });
 check("echtes NEUTRAL bleibt neutral", neutralRating.startsWith("Apple ist neutral."), neutralRating);
 const injected = lageOf({ ...missing, s17Verdict: "GRÜN" });
@@ -133,7 +133,7 @@ check("SHEL.L Rating am Payload unverändert", shel.raw.biasFix.overallRating ==
 const msft = runFixture("MSFT", "script/fixtures/analysis-MSFT.json");
 check("MSFT Fixture ohne gespeichertes Rating", msft.raw.biasFix?.overallRating == null && msft.raw.s17Verdict == null);
 check("MSFT Lage nachher ist n/a", firstClause(msft.lage) === "Microsoft Corporation ist n/a.", msft.lage);
-check("MSFT Ampel nachher ist n/a", msft.ampel === "n/a", String(msft.ampel));
+check("MSFT Ampel nachher fehlt", msft.ampel === null, String(msft.ampel));
 let uiRating = "nicht lauffähig";
 try {
   uiRating = buildBiasDecision(structuredClone(msft.raw)).overallRating;
@@ -147,8 +147,9 @@ console.log("\n=== Vorher/Nachher ===");
 console.log("| Ticker | Rating | Lage vorher | Lage nachher | Ampel vorher | Ampel nachher | Score byte-gleich |");
 console.log("| --- | --- | --- | --- | --- | --- | --- |");
 const shelRating = shel.raw.biasFix.overallRating;
-console.log(`| SHEL.L (Zusatzfixture) | ${shelRating} | ${firstClause(String(shel.raw.execSummary.fazit.lage))} | ${firstClause(shel.lage)} | leer | ${shel.ampel} | ja |`);
-console.log(`| MSFT | kein biasFix.overallRating | main-Fallback „ist neutral“ (s17Verdict leer, kein gespeicherter Satz) | ${firstClause(msft.lage)} | leer | ${msft.ampel} | ja |`);
+const ampelCell = (v: string | null) => v ?? "leer";
+console.log(`| SHEL.L (Zusatzfixture) | ${shelRating} | ${firstClause(String(shel.raw.execSummary.fazit.lage))} | ${firstClause(shel.lage)} | leer | ${ampelCell(shel.ampel)} | ja |`);
+console.log(`| MSFT | kein biasFix.overallRating | main-Fallback „ist neutral“ (s17Verdict leer, kein gespeicherter Satz) | ${firstClause(msft.lage)} | leer | ${ampelCell(msft.ampel)} | ja |`);
 for (const ticker of ["AAPL", "NVO", "ASML", "TM", "VOD.L", "SCOTF"]) {
   console.log(`| ${ticker} | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig | nicht lauffähig |`);
 }
