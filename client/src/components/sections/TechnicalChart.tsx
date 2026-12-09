@@ -28,7 +28,7 @@ import { treasury10YOverlaySeries, treasury10YWindowChange, TREASURY10Y_LABEL, t
 import { useMarketReal10Y } from "@/lib/useMarketReal10Y";
 import { REAL10Y_OVERLAY, formatReal10yTick, formatReal10yValue, real10yDomain, type Real10YMacroHistory } from "@/lib/real10yOverlay";
 import {
-  CONE_EDGE_LABEL, CONE_FORMULA, CONE_HORIZON_NAME, CONE_LEGEND, CONE_PARAMS, CONE_PROBABILITY_HINT, CONE_SOURCE, CONE_STYLE, attachConeSeries, coneDomainValues, coneHorizonLabel, coneIntervalLegend, coneMoveColor, coneMoveDirection, conePriceMovePct, formatConeMovePct, scenarioConeFromAnalysis, separateLabelYs,
+  CONE_EDGE_LABEL, CONE_FORMULA, CONE_HORIZON_NAME, CONE_LEGEND, CONE_PARAMS, CONE_PROBABILITY_HINT, CONE_SOURCE, CONE_STYLE, POS_NA, attachConeSeries, coneDomainValues, coneHorizonLabel, coneIntervalLegend, coneMoveColor, coneMoveDirection, conePriceMovePct, formatConeMovePct, formatConePosDe, scenarioConeFromAnalysis, separateLabelYs,
   type ConeMonteCarlo,
   type ConePlotFields, type LabelBox, type ScenarioCone,
 } from "@/lib/scenarioCone";
@@ -1298,8 +1298,6 @@ export function TechnicalChart({
           data-horizon={scenarioCone.horizonDays}
           data-short={scenarioCone.shortHistory ? "1" : "0"}
           data-drift={scenarioCone.driftPerDay ?? ""}
-          data-raw-drift={scenarioCone.rawDriftPerDay ?? ""}
-          data-order={scenarioCone.orderReason ?? ""}
           data-formula={CONE_FORMULA}
           title={`${CONE_SOURCE}. ${CONE_FORMULA}`}
         >
@@ -1307,13 +1305,11 @@ export function TechnicalChart({
           {" "}({scenarioCone.anchorDate}) · Horizont {scenarioCone.horizonDays} Handelstage
           {scenarioCone.sigmaDaily != null && <> · σ<sub>η</sub> <span className="font-mono">{scenarioCone.sigmaDaily.toFixed(4)}</span></>}
           {scenarioCone.driftPerDay != null && <> · b <span className="font-mono">{scenarioCone.driftPerDay.toFixed(6)}</span></>}
-          {scenarioCone.rawDriftPerDay != null && scenarioCone.rawDriftPerDay !== scenarioCone.driftPerDay && <> · b roh <span className="font-mono">{scenarioCone.rawDriftPerDay.toFixed(6)}</span> · auf 0 geschrumpft</>}
-          {scenarioCone.orderReason && <> · {scenarioCone.orderReason}</>}
           {scenarioCone.shortHistory && <> · Regressionsfenster kürzer als {CONE_PARAMS.regressionWindowDays} Tage</>}
           {scenarioCone.bandReason && <> · {scenarioCone.bandReason}</>}
           {" "}· 50%-Band und 80%-Band
           {" "}· {coneIntervalLegend("outer")} · {coneIntervalLegend("inner")}
-          {" "}· {scenarioCone.markers.map(m => `${m.price != null ? `${px(m.price)} · ` : ""}${m.caption}${m.sourceLabel ? ` · ${m.sourceLabel}` : ""}${m.formula ? ` · ${m.formula}` : ""}${m.posReason ? ` (${m.posReason})` : ""}`).join(" · ")}
+          {" "}· {scenarioCone.markers.map(m => `${CONE_HORIZON_NAME[m.id]} ${coneOverlayPosPhrase(m.probability)}${m.price != null ? ` · ${px(m.price)}` : ""} · ${m.caption}${m.sourceLabel ? ` · ${m.sourceLabel}` : ""}${m.formula ? ` · ${m.formula}` : ""}${m.posReason ? ` (${m.posReason})` : ""}`).join(" · ")}
           {" "}· {CONE_SOURCE}
           {" "}· nur Anzeige, kein Score
           <div data-testid="cone-legend" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1608,6 +1604,26 @@ const CONE_HORIZON_LABEL_PX = 16;
 /** Zusätzlicher Luftabstand zwischen zwei Kegel-Zeilen, über das Aneinanderstoßen hinaus. */
 const CONE_LABEL_GAP_PX = 10;
 
+/**
+ * PoS am bestehenden Kegel-Label. formatConePosDe liefert „60 %“ oder „PoS n/a“.
+ * Das Wort PoS steht nur hinter einer Zahl. Fehlende PoS bleibt „PoS n/a“, der Grund
+ * bleibt posReason in Statuszeile und Titel. Keine neue Skala und keine neue Farbe.
+ */
+function coneOverlayPosPhrase(probability: number | null | undefined): string {
+  const formatted = formatConePosDe(probability);
+  if (formatted === POS_NA) return formatted;
+  return `${formatted} PoS`;
+}
+
+function coneOverlayPosLead(lead: string, probability: number | null): string {
+  const formatted = formatConePosDe(probability);
+  if (formatted === POS_NA) return lead;
+  const token = `${formatted} ·`;
+  const at = lead.indexOf(token);
+  if (at < 0) return lead;
+  return `${lead.slice(0, at)}${coneOverlayPosPhrase(probability)} ·${lead.slice(at + token.length)}`;
+}
+
 function coneMoveParts(anchor: number, price: number): { text: string; color: string; direction: "up" | "down" | "flat" } | null {
   const pct = conePriceMovePct(anchor, price);
   const direction = coneMoveDirection(pct);
@@ -1699,8 +1715,8 @@ function ConeEndLabels({
             fontSize={CONE_HORIZON_LABEL_PX}
             fontWeight={600}
           >
-            <title>{[m.caption, m.formula, m.posReason].filter(Boolean).join(" · ")}</title>
-            <tspan fill={markerFill(m.id)} data-testid={`cone-pos-${m.id}`}>{line.lead}</tspan>
+            <title>{[coneOverlayPosPhrase(m.probability), m.caption, m.formula, m.posReason].filter(Boolean).join(" · ")}</title>
+            <tspan fill={markerFill(m.id)} data-testid={`cone-pos-${m.id}`}>{coneOverlayPosLead(line.lead, m.probability)}</tspan>
             <tspan fill={coneMoveColor(line.direction)} data-direction={line.direction}>{line.move}</tspan>
           </text>
         );
@@ -1786,8 +1802,8 @@ function ConeTooltipRows({ p, formatPx, cone, priceSymbol, priceFactor }: { p: C
     });
     if (!marker || !line) return null;
     return (
-      <div key={id} className="flex justify-between gap-3" title={[caption, marker.formula, marker.posReason].filter(Boolean).join(" · ") || undefined} data-testid={`cone-tip-${id}`}>
-        <span style={{ color: markerFill(id) }}>{line.lead}</span>
+      <div key={id} className="flex justify-between gap-3" title={[coneOverlayPosPhrase(marker.probability), caption, marker.formula, marker.posReason].filter(Boolean).join(" · ") || undefined} data-testid={`cone-tip-${id}`}>
+        <span style={{ color: markerFill(id) }}>{coneOverlayPosLead(line.lead, marker.probability)}</span>
         <span className="font-mono" data-testid="cone-move" data-direction={line.direction} style={{ color: coneMoveColor(line.direction) }}>{line.move}</span>
       </div>
     );
@@ -1798,14 +1814,6 @@ function ConeTooltipRows({ p, formatPx, cone, priceSymbol, priceFactor }: { p: C
         <div>{CONE_SOURCE}</div>
         <div>{CONE_FORMULA}</div>
         <div>{coneIntervalLegend("outer")} · {coneIntervalLegend("inner")}</div>
-        <div data-testid="cone-active-source">
-          {cone.markers.map(m => {
-            const src = m.sourceLabel ?? "Quelle n/a";
-            const h = m.shownHorizon ?? cone.horizonDays;
-            const sig = cone.sigmaDaily != null ? cone.sigmaDaily.toFixed(4) : "n/a";
-            return `${CONE_HORIZON_NAME[m.id]}: ${src} · H=${h} · σ_η=${sig}`;
-          }).join(" · ")}
-        </div>
       </div>
       {row(CONE_STYLE.outerStroke, CONE_EDGE_LABEL.p10, p.coneP10)}
       {row(CONE_STYLE.innerStroke, CONE_EDGE_LABEL.p25, p.coneInnerLow)}
