@@ -34,6 +34,8 @@
 
 ## 2. Suche in Relativer Bewertung zeigt keine automatischen Vorschläge
 
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 (PR #311: offen). Dieser Abschnitt (Autocomplete) gilt als erledigt. Die Datei bleibt ohne `fertig_`, weil §1 zum Draft #353 gehört und #353 nicht in der Liste steht, und weil §4 (Score-Wirksamkeit) nicht Teil von #420 ist. Der Text darunter bleibt stehen.
+
 ### Ist-Zustand
 
 | Punkt | Beobachtung |
@@ -57,6 +59,8 @@
 ---
 
 ## 3. KI findet weniger als 3 Peers und stellt sie falsch dar
+
+> Erledigt laut Philips Entscheid 09.12.2026 22:11 (PR #420: offen). Dieser Abschnitt gilt für die Anzeige in derselben Tabelle als erledigt. Die Score-Wirksamkeit (§4) bleibt außerhalb dieses Vermerks. Der Text darunter bleibt stehen.
 
 ### Ist-Zustand (Screenshot)
 

@@ -433,6 +433,15 @@ export interface RevenueSegment {
   // Optional + additive — never renames/removes the fields above.
   source?: "fmp" | "sec" | "curated"; // where this row's numbers came from
   fiscalYear?: string;     // e.g. "FY2025" or "2025-06-30" — reporting period label
+  /** Berichtswährung einer kuratierten Zeile. */
+  reportedCurrency?: string;
+  /** Accession und URL. Kuratiert heißt: belegt, aber kein Live-Messwert. */
+  filingSource?: string;
+  /** Betrag aus dem Bericht, in filingAmountUnit. Nicht der auf den Konzernumsatz skalierte Wert. */
+  filingRevenue?: number;
+  filingAmountUnit?: string;
+  /** Dimension aus dem Bericht, z. B. Geschäftssegment. */
+  segmentDimension?: string;
   // Management-Score-Fix (05.08.2026): Umsatzanteil (%) dieses Segments in der
   // VORPERIODE — noetig fuer ΔSegment-Anteil (S_Segment.S_Share). undefined,
   // wenn keine Vorperiode gefunden wurde (kein Fake-0).
@@ -455,6 +464,69 @@ export interface MacroCorrelations {
   correlations: MacroCorrelation[];
   overallMacroSensitivity: "Hoch" | "Mittel" | "Niedrig";
   keyInsight: string;     // One-sentence summary of most important macro relationship
+}
+
+/**
+ * Fragilitätsindex, nur Anzeige.
+ * K4 übernimmt den Porter-Avg.-Score aus S13 (`moatAssessment.porterForces[].score`,
+ * Bedrohung 1–5). Die 0–100-Abbildung liegt nicht im Schema, sondern in
+ * `shared/fragility-k4.ts`. `diagnosticOnly` und `raw` gibt es nicht:
+ * K4 zählt in der Indexzahl mit, sobald das Referenzset den Index freigibt.
+ */
+export type FragilitySource = "fmp" | "curated" | "sec-llm" | "sec-xbrl";
+
+/** Ampel. Setzt der Server aus den Schwellen des Referenzsets. Die UI rechnet sie nicht. */
+export type FragilityLevel = "low" | "mid" | "high";
+
+export interface FragilityComponent {
+  status: "ok" | "na";
+  /** Pflicht bei status "na". Deutsch, ohne Ersatzwert. */
+  reason?: string;
+  source: FragilitySource | null;
+  /** z. B. "20-F 2025" oder "S13 Porter". */
+  sourceLabel?: string;
+  /** Nur K1. */
+  basis?: "Produktaufschlüsselung" | "Segmente";
+  /**
+   * 0–100, höher = fragiler. null bei na.
+   * K1–K3: Perzentil gegen das eingefrorene Referenzset (Rechenkern, noch nicht da).
+   * K4: lineare Abbildung des Porter-Avg.-Scores, kein Perzentil.
+   */
+  percentile: number | null;
+  flags?: string[];
+}
+
+export interface FragilityReference {
+  version: string;
+  /** ISO-Datum des Einfrierens. null, solange das Set fehlt. */
+  asOf: string | null;
+  /** Anzahl Firmen im Set. 0, solange es fehlt. Keine erfundene Stichprobe. */
+  n: number;
+  /**
+   * Indexwert an P50 (`yellow`) und P75 (`red`) der Verteilung im Set.
+   * null, solange kein eingefrorenes Set vorliegt.
+   */
+  thresholds: { yellow: number; red: number } | null;
+}
+
+export interface FragilityIndex {
+  status: "ok" | "na" | "error";
+  /** 0–100, höher = fragiler. null bei na oder error. */
+  value: number | null;
+  level: FragilityLevel | null;
+  naReason?: string;
+  /** 0–1, Summe der Gewichte belegter Komponenten. */
+  coverage: number;
+  weights: { k1: number; k2: number; k3: number; k4: number };
+  reference: FragilityReference;
+  components: {
+    k1: FragilityComponent;
+    k2: FragilityComponent;
+    k3: FragilityComponent;
+    k4: FragilityComponent;
+  };
+  /** Kurz, ohne Stacktrace. Nur bei status "error". */
+  error?: string;
 }
 
 export interface StockAnalysis {
@@ -556,6 +628,21 @@ export interface StockAnalysis {
     };
     health: 'Excellent' | 'Good' | 'Moderate' | 'Weak' | 'Critical';
     healthReasons: string[];
+  };
+
+  /**
+   * Optionaler Ausweis der Bilanz-Kalibrierung. Alte Cache-Einträge ohne das Feld
+   * bleiben gültig. Die Anzeige rechnet Stufe, WACC, g1 und Terminal aus
+   * financialStatements.health neu und liest hier keinen gespeicherten Zielwert.
+   */
+  calibration?: {
+    lage: number;
+    waccAddPp: number;
+    g1Before: number;
+    g1After: number;
+    terminalBefore: number;
+    terminalAfter: number;
+    tvSharePct: number | null;
   };
 
   // TAM Analysis
@@ -704,8 +791,10 @@ export interface StockAnalysis {
   impliedGStar?: number | null; // null bei Yahoo-Daten (C1, #252): keine Bewertung
   /** Server-FCF-DCF je Aktie; null = n/a (Yahoo-Daten oder nicht berechenbar, nie 0 als Ersatz). */
   dcfFairValue?: number | null;
-  /** #326: Grund für dcfFairValue = null; nur gesetzt bei negativem FCF-TTM. */
-  dcfNaReason?: "negativer FCF";
+  /** Grund für dcfFairValue = null. „negativer FCF“ (#326) oder fehlender FX-Kurs. */
+  dcfNaReason?: "negativer FCF" | "FX-Kurs nicht verfügbar";
+  /** Kursquelle der Statement-Umrechnung. null bei USD oder wenn FMP und Yahoo keinen Kurs liefern. */
+  fxSource?: "fmp" | "yahoo" | null;
   consistencyWarnings?: ConsistencyWarning[];
   dataTimestamp?: string; // ISO date when data was fetched
   /** Datenquelle der Analyse. 'yahoo' = C1 (#252): FMP 402, Yahoo-Fallback ohne Statements →
@@ -733,6 +822,11 @@ export interface StockAnalysis {
   revenueSegmentsMessage?: string;
   isEtf?: boolean;
   isFund?: boolean;
+  /**
+   * Fragilitätsindex. Nur Anzeige. Fließt in keinen Score, kein Rating, keinen Entry und keine Peers.
+   * Optional, weil Cache-Einträge vor dem Feld das Feld nicht tragen.
+   */
+  fragility?: FragilityIndex;
 }
 
 // ─── NEW (WORK_PORTFOLIO.md — Virtuelles Portfolio, additive-only) ─────────────
@@ -1202,3 +1296,20 @@ export type {
 // ─── Sektor-KGV (Anzeige, Researcher) ────────────────────────────────────────
 // GET /api/researcher/sector-pe. Getrennt von pe/pe10y der Sektorrotation.
 export type { SectorPeDisplay, SectorPeResponse } from "./sector-pe-display";
+
+// ─── BTC Crowding / Positionierung (Anzeige) ────────────────────────────────
+// GET /api/analyze-btc/positioning. z und Q10/Q90 liegen in shared/btc-positioning.ts.
+// COT.adjustment ist "unbereinigt": für die CME-Basis gibt es keine Formel.
+// Funding ist das Tagesmittel × 1095. Der Basis-Spot ist Yahoo BTC-USD.
+// Kein GIS, kein GWS, keine 4/4-Ampel, kein Score.
+export type {
+  BtcPositioningResponse,
+  PositioningSeries,
+  PositioningPoint,
+  CrowdingIndexPoint,
+  CrowdingIndexSeries,
+  CotWeek,
+  CotField,
+  CotStatus,
+  PositioningLoadStatus,
+} from "./btc-positioning";
