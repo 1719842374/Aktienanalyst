@@ -4,7 +4,7 @@
  *
  * Run: npx tsx --tsconfig script/tsconfig.jsx.json script/test-home-listing-history.ts
  */
-import type { DailyBar } from "../server/history-fallback";
+import { readFileSync } from "node:fs";
 import {
   companyKey,
   fillCarriedAndGaps,
@@ -13,6 +13,7 @@ import {
   isLondonSymbol,
   listingHistoryIsThin,
   shareScaleAgrees,
+  tradedSessions,
   yahooChart,
   type DailyBar,
   type YahooSearchHit,
@@ -108,6 +109,19 @@ check("Nahtstelle unter 2", filled.maxAdjacentRatio <= 2 && filled.maxAdjacentRa
 const cliff = real.map((b) => ({ ...b, close: b.close * 10, open: b.close * 10, high: b.close * 10, low: b.close * 10 }));
 const noCliff = fillCarriedAndGaps(cliff, homeUsd);
 check("10×-Druck wird nicht als Klippe gezeichnet", noCliff.bars.every((b) => b.close < 200) && noCliff.maxAdjacentRatio <= 2);
+
+console.log("\n=== SCOTF-Ausschnitt: flache Wiederholung mit Volumen ===");
+const scotfExcerpt = (JSON.parse(readFileSync("script/fixtures/scotf-flat-repeat-excerpt.json", "utf8")) as DailyBar[])
+  .map((b) => ({ ...b, source: "fmp" as const }));
+check("Volumen lässt tradedSessions die Flats behalten", tradedSessions(scotfExcerpt).length === scotfExcerpt.length);
+check("dieselbe Reihe ist dünn", listingHistoryIsThin(scotfExcerpt) === true);
+const withVolume = repeats.map((b) => ({ ...b, volume: 100 }));
+const volumeBook = [...real, ...withVolume];
+check("Wiederholung mit Volumen wird ersetzt", fillCarriedAndGaps(volumeBook, homeUsd).replaced >= 10);
+const occasional = weekdays("2021-01-04", 80, (i) => 100 + i * 0.4);
+occasional[10] = { ...occasional[9], date: occasional[10].date, volume: 500 };
+occasional[11] = { ...occasional[9], date: occasional[11].date, volume: 500 };
+check("vereinzelte flache Tage einer liquiden Reihe lösen nicht aus", listingHistoryIsThin(occasional) === false);
 
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
 const noLondon = await homeExchangeChartHistory({ symbol: "SHEL.L", companyName: "Shell", bars: flats });

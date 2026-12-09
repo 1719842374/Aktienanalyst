@@ -599,19 +599,40 @@ function calendarGapDays(earlier: string, later: string): number {
 }
 
 /**
- * True when the vendor span is longer than a week and the median step between
- * real sessions (tradedSessions: no carried flat) is longer than a weekend.
- * A young but daily listing stays false. A full book of repeated last sales
- * becomes a handful of sessions and is true.
+ * Flat candle that repeats the previous close. Volume does not make it a session:
+ * the OTC book prints a size on a carried last sale. A new close or a high-low
+ * range is a session.
+ */
+export function isFlatOhlcRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
+  if (!prev) return false;
+  const flat = sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
+  return flat && sameClose(bar.close, prev.close);
+}
+
+/**
+ * True when flat OHLC repeats are the majority of the steps in the vendor span,
+ * or when the median step between the remaining sessions is longer than a weekend.
+ * Majority is the series itself: more repeated flat days than other days.
+ * A liquid book with a few flat days stays false. Volume is ignored.
  */
 export function listingHistoryIsThin(bars: DailyBar[]): boolean {
   const sorted = bars.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
   if (sorted.length < 2) return false;
   if (weekdayCount(sorted[0].date, sorted[sorted.length - 1].date) <= 5) return false;
-  const traded = tradedSessions(sorted);
-  if (traded.length < 2) return true;
+  const sessions: DailyBar[] = [];
+  let repeats = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && isFlatOhlcRepeat(sorted[i - 1], sorted[i])) {
+      repeats++;
+      continue;
+    }
+    sessions.push(sorted[i]);
+  }
+  const otherSteps = sorted.length - 1 - repeats;
+  if (repeats > otherSteps) return true;
+  if (sessions.length < 2) return true;
   const gaps: number[] = [];
-  for (let i = 1; i < traded.length; i++) gaps.push(calendarGapDays(traded[i - 1].date, traded[i].date));
+  for (let i = 1; i < sessions.length; i++) gaps.push(calendarGapDays(sessions[i - 1].date, sessions[i].date));
   gaps.sort((a, b) => a - b);
   return gaps[Math.floor((gaps.length - 1) / 2)] > EXCHANGE_WEEK_GAP_DAYS;
 }
@@ -741,9 +762,7 @@ export interface HomeBook {
 export type HomeBookLoader = (symbol: string, from: string, to: string) => Promise<HomeBook | null>;
 
 function carriedRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
-  if (!prev) return false;
-  const flat = sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
-  return !(bar.volume > 0) && flat && sameClose(bar.close, prev.close);
+  return isFlatOhlcRepeat(prev, bar);
 }
 
 function sameShareScale(a: number, b: number): boolean {
