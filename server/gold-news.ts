@@ -11,25 +11,32 @@
 import { callLLMJson, isLLMAvailable } from "./llm-openrouter";
 import { diskResearcherGetWithTtl, diskResearcherSet } from "./disk-cache";
 import type { GoldNewsImpact, GoldNewsItem } from "../shared/gold-schema";
+import { scoreHeadlineSentiment } from "./news-sentiment";
 
 export const GOLD_NEWS_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 export const GOLD_NEWS_CACHE_HOURS = 12;
 const CACHE_KEY = "gold_news_impact_v1";
+// JOB 16b: letzter guter Wert (Flag aus OpenRouter + Meldungen), überlebt Neustarts über die Disk.
+const LAST_GOOD_KEY = "gold_news_last_good_v1";
+export const GOLD_NEWS_LAST_GOOD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const FEEDS: { id: string; url: string; source: string; goldOnly: boolean }[] = [
-  { id: "wgc", url: "https://www.gold.org/rss.xml", source: "World Gold Council", goldOnly: false },
-  { id: "fed", url: "https://www.federalreserve.gov/feeds/press_all.xml", source: "Federal Reserve", goldOnly: true },
+// Alle vier Feeds sind englische Ausgaben (gold.org, federalreserve.gov, Google News hl=en-US).
+const FEEDS: { id: string; url: string; source: string; goldOnly: boolean; lang: "en" }[] = [
+  { id: "wgc", url: "https://www.gold.org/rss.xml", source: "World Gold Council", goldOnly: false, lang: "en" },
+  { id: "fed", url: "https://www.federalreserve.gov/feeds/press_all.xml", source: "Federal Reserve", goldOnly: true, lang: "en" },
   {
     id: "kitco",
     url: "https://news.google.com/rss/search?q=gold+site:kitco.com&hl=en-US&gl=US&ceid=US:en",
     source: "Kitco",
     goldOnly: false,
+    lang: "en",
   },
   {
     id: "reuters",
     url: "https://news.google.com/rss/search?q=gold+site:reuters.com&hl=en-US&gl=US&ceid=US:en",
     source: "Reuters",
     goldOnly: false,
+    lang: "en",
   },
 ];
 
@@ -51,6 +58,9 @@ export interface GoldNewsDeps {
   complete: (headlines: string[]) => Promise<unknown>;
   cacheGet: () => GoldNewsCacheEntry | null;
   cacheSet: (entry: GoldNewsCacheEntry) => void;
+  /** JOB 16b: letzter guter Wert (nur Läufe mit Meldungen und belastbarem Flag). */
+  lastGoodGet?: () => GoldNewsCacheEntry | null;
+  lastGoodSet?: (entry: GoldNewsCacheEntry) => void;
 }
 
 export function interpretGoldNewsLlm(
@@ -120,7 +130,7 @@ export async function fetchGoldNewsItems(): Promise<GoldNewsItem[]> {
   const batches = await Promise.all(FEEDS.map(async feed => {
     try {
       const xml = await fetchFeed(feed.url);
-      let items = parseGoldRssItems(xml, feed.source, 5);
+      let items = parseGoldRssItems(xml, feed.source, 5).map(item => ({ ...item, lang: feed.lang }));
       if (feed.goldOnly) items = items.filter(item => FED_GOLD_PATTERN.test(`${item.title} ${item.source}`));
       return items;
     } catch (err: any) {
@@ -213,7 +223,24 @@ export async function loadGoldNewsImpact(deps: GoldNewsDeps): Promise<GoldNewsIm
     return emptyImpact("OPENROUTER_API_KEY fehlt", false, items);
   }
 
-  if (items.length === 0) return emptyImpact("keine Gold-Meldungen", true, items);
+  // JOB 16b: leere oder gescheiterte Läufe werden nie gecacht; stattdessen letzter guter Wert.
+  const lastGoodOr = (reason: string, fallback: GoldNewsImpact): GoldNewsImpact => {
+    const good = deps.lastGoodGet?.() ?? null;
+    if (!good || good.flag == null) return fallback;
+    return {
+      flag: good.flag,
+      summary: good.summary,
+      updatedAt: good.updatedAt,
+      llmAvailable: true,
+      unavailableReason: null,
+      items: good.items,
+      cacheTtlHours: GOLD_NEWS_CACHE_HOURS,
+      lastGood: true,
+      lastGoodReason: reason,
+    };
+  };
+
+  if (items.length === 0) return lastGoodOr("keine Gold-Meldungen", emptyImpact("keine Gold-Meldungen", true, items));
 
   let flag: number | null = null;
   let summary: string | null = null;
@@ -229,14 +256,21 @@ export async function loadGoldNewsImpact(deps: GoldNewsDeps): Promise<GoldNewsIm
   }
 
   const updatedAt = flag != null ? new Date(deps.now).toISOString() : null;
-  deps.cacheSet({
+  if (flag == null) {
+    return lastGoodOr(reason ?? "OpenRouter ohne belastbares Flag", {
+      flag, summary, updatedAt, llmAvailable: true, unavailableReason: reason, items, cacheTtlHours: GOLD_NEWS_CACHE_HOURS,
+    });
+  }
+  const entry: GoldNewsCacheEntry = {
     storedAt: fresh?.storedAt ?? deps.now,
     items,
     attempted: true,
     flag,
     summary,
     updatedAt,
-  });
+  };
+  deps.cacheSet(entry);
+  deps.lastGoodSet?.({ ...entry, storedAt: deps.now });
   return {
     flag,
     summary,
@@ -248,10 +282,38 @@ export async function loadGoldNewsImpact(deps: GoldNewsDeps): Promise<GoldNewsIm
   };
 }
 
+/**
+ * Anzeige-Felder je Meldung: Keyword-Sentiment (gleiche Logik wie Aktien-News) und Sprache.
+ * Ändert weder das LLM-Flag noch die Schlagzeilen für den Prompt; das Flag bleibt der einzige
+ * News-Wert, der in die adaptive Schicht geht. Fehlende Sprache bleibt null (n/a), nicht geraten.
+ */
+export function enrichGoldNewsItems(items: GoldNewsItem[]): GoldNewsItem[] {
+  return items.map(item => {
+    const { sentiment, sentimentScore } = scoreHeadlineSentiment(item.title);
+    return { ...item, lang: item.lang ?? null, sentiment, sentimentScore, sentimentSource: "keyword" as const };
+  });
+}
+
+/** Stabschef 11.10.: ein letzter guter Wert älter als 24 h zählt nicht mehr für den Score. */
+export const GOLD_NEWS_LAST_GOOD_SCORE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Flag für die Score-Berechnung. Aktuelle Werte unverändert; ein letzter guter Wert nur bis
+ * einschließlich 24 h nach updatedAt, danach null (Anzeige bleibt „Letzter guter Stand vom …“).
+ */
+export function goldNewsScoreFlag(impact: GoldNewsImpact | null | undefined, now: number): number | null {
+  if (!impact || impact.flag == null) return null;
+  if (!impact.lastGood) return impact.flag;
+  const t = impact.updatedAt ? Date.parse(impact.updatedAt) : NaN;
+  if (!Number.isFinite(t)) return null;
+  return now - t <= GOLD_NEWS_LAST_GOOD_SCORE_MAX_AGE_MS ? impact.flag : null;
+}
+
 let memoryCache: GoldNewsCacheEntry | null = null;
+let memoryLastGood: GoldNewsCacheEntry | null = null;
 
 export async function getGoldNewsImpact(): Promise<GoldNewsImpact> {
-  return loadGoldNewsImpact({
+  const impact = await loadGoldNewsImpact({
     now: Date.now(),
     llmAvailable: isLLMAvailable(),
     fetchItems: fetchGoldNewsItems,
@@ -267,5 +329,17 @@ export async function getGoldNewsImpact(): Promise<GoldNewsImpact> {
       memoryCache = entry;
       try { diskResearcherSet(CACHE_KEY, entry); } catch { /* Disk ist der Backstop */ }
     },
+    lastGoodGet: () => {
+      if (memoryLastGood) return memoryLastGood;
+      const disk = diskResearcherGetWithTtl(LAST_GOOD_KEY, GOLD_NEWS_LAST_GOOD_TTL_MS);
+      if (!disk || !disk.data || !Array.isArray(disk.data.items)) return null;
+      memoryLastGood = { ...(disk.data as GoldNewsCacheEntry), storedAt: disk.storedAt };
+      return memoryLastGood;
+    },
+    lastGoodSet: entry => {
+      memoryLastGood = entry;
+      try { diskResearcherSet(LAST_GOOD_KEY, entry); } catch { /* Disk ist der Backstop */ }
+    },
   });
+  return { ...impact, items: enrichGoldNewsItems(impact.items) };
 }

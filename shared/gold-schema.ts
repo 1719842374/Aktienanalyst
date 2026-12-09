@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { GoldAiscSeries, GoldMinerZone } from "./schema";
 
 // === Gold Analysis Types ===
 
@@ -199,6 +200,12 @@ export interface GoldNewsItem {
   source: string;
   url: string;
   pubDate: string;
+  /** Sprache des Feeds (alle Gold-Feeds sind englische Ausgaben). Fehlt bei alten Cache-Einträgen. */
+  lang?: "de" | "en" | null;
+  /** Keyword-Sentiment je Schlagzeile (server/news-sentiment.ts), nur Anzeige, kein Score. */
+  sentiment?: "bullish" | "bearish" | "neutral";
+  sentimentScore?: number;
+  sentimentSource?: "keyword";
 }
 
 /** Future_10 §9. Flag nur aus OpenRouter. Ohne Key bleibt flag null. */
@@ -210,6 +217,9 @@ export interface GoldNewsImpact {
   unavailableReason: string | null;
   items: GoldNewsItem[];
   cacheTtlHours: number;
+  /** JOB 16b: gesetzt, wenn der aktuelle Lauf leer/gescheitert war und der letzte gute Wert gezeigt wird. */
+  lastGood?: true;
+  lastGoodReason?: string;
 }
 
 export interface GoldAnalysis {
@@ -286,6 +296,9 @@ export interface GoldAnalysis {
   adaptiveScore?: GoldAdaptiveScore | null;
   // Future_10 §9. null, wenn der News-Abruf nicht lief. flag darin bleibt null ohne Key.
   goldNews?: GoldNewsImpact | null;
+  /** JOB 16: nur gesetzt, wenn interne Ersatzwerte (Teilausfall FMP/FRED) genutzt wurden. Fehlt bei vollständigen Antworten. */
+  partial?: true;
+  partialReasons?: string[];
   // Dieselben Werte noch einmal an der Wurzel, damit der Chart sie ohne Layer-Lauf lesen kann.
   /** Adaptiver Score minus GIS. null, wenn die Schicht fehlt. */
   scoreDelta?: number | null;
@@ -293,4 +306,14 @@ export interface GoldAnalysis {
   gates?: GoldModelGate[];
   /** RSI, MA200, MA-Spread, MACD, Volumen. Gleich `adaptiveScore.technicalSignals`. */
   technicalSignals?: GoldAdaptiveSignal[];
+  /** Future_10 §5 (B1): Quartals-AISC NEM/B/AEM für die gestufte Chart-Linie. Nur Anzeige, kein Score.
+   * null, wenn server/data/gold-aisc.json fehlt oder ungültig ist; fehlt bei älteren Antworten. */
+  aiscLine?: GoldAiscSeries | null;
+  /** Spot vs. AISC, adaptive Perzentil-Zonen, nur Anzeige, kein Score. */
+  aiscZone?: GoldMinerZone | null;
+  /**
+   * Spot-Quelle der Miner-Zone, eine Reihe (pickLongerSource, nicht gemischt).
+   * Gilt für jeden Spot-Wert der Zone. Fehlt bei älteren Antworten.
+   */
+  aiscZoneSpotSource?: string | null;
 }

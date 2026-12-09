@@ -3,7 +3,7 @@ import { SectionCard } from "../SectionCard";
 import { RechenWeg } from "../RechenWeg";
 import type { StockAnalysis, Risk } from "../../../../shared/schema";
 import { calculateDCF, invertedDcf } from "../../lib/calculations";
-import { formatCurrency, formatNumber, formatPercentNoSign } from "../../lib/formatters";
+import { formatCurrency, formatNumber, formatPercentNoSign, formatTarget, statementCurrency } from "../../lib/formatters";
 import { useMemo, useState, useEffect, useRef } from "react";
 import {
   ChevronDown, ChevronUp,
@@ -11,13 +11,25 @@ import {
   Sparkles, Loader2,
 } from "lucide-react";
 import { apiRequest } from "../../lib/queryClient";
+import { usePublishChatSection } from "@/lib/chatSectionData";
+import { useMarketCreditSpread } from "../../lib/useMarketCreditSpread";
+import { useCreditFundamentals } from "../../lib/useCreditFundamentals";
+import {
+  creditLevelReading,
+  formatCreditMetric,
+  marketSpreadLabel,
+  type CreditLevelReading,
+  type CreditMetricReading,
+} from "../../../../shared/credit";
+import { CARD_REFRESH_WAIT_MS, cardMoneyLabel, cardPercentLine, parsePodcastCard, riskAdjustedTarget, type PodcastCardValuation } from "../../../../shared/risk-adjusted-target";
 
 interface Props {
   data: StockAnalysis;
   useLLM?: boolean; // Globaler KI-Toggle aus Dashboard
+  onCardValuation?: (ticker: string, card: PodcastCardValuation | null, refreshPending?: boolean) => void;
 }
 
-export function Section8({ data, useLLM = false }: Props) {
+export function Section8({ data, useLLM = false, onCardValuation }: Props) {
   const GENERIC_RISK_NAMES = new Set([
     "Macro Recession / Demand Shock", "Earnings Miss / Guidance Cut",
     "Multiple Compression (Rising Rates)", "Regulatory / Antitrust Action",
@@ -38,20 +50,54 @@ export function Section8({ data, useLLM = false }: Props) {
   const prevLLMRef = useRef(useLLM);
   const autoTriggeredRef = useRef(false);
   const riskRefreshTriggeredRef = useRef<string | null>(null);
+  const refreshPendingRef = useRef(false);
+  const gateSeq = useRef(0);
+  const gateHolds = useRef(0);
+  const refreshTimedOut = useRef(false);
+  const [gateTick, setGateTick] = useState(0);
 
   // Auto-refresh generic template risks with company-specific LLM risks
   useEffect(() => {
+    const seq = ++gateSeq.current;
+    gateHolds.current = 0;
+    refreshTimedOut.current = false;
+    const ticker = data.ticker;
     const allGeneric = data.risks.length > 0 && data.risks.every(r => GENERIC_RISK_NAMES.has(r.name));
-    const alreadyTriggered = riskRefreshTriggeredRef.current === data.ticker;
-    if (!allGeneric || alreadyTriggered || refreshingRisks) return;
-    if (!data.description || !data.catalysts?.length) return;
+    const alreadyTriggered = riskRefreshTriggeredRef.current === ticker;
+    if (!allGeneric || alreadyTriggered || refreshingRisks || !data.description || !data.catalysts?.length) {
+      if (!alreadyTriggered) {
+        riskRefreshTriggeredRef.current = ticker;
+        refreshPendingRef.current = false;
+        if (refreshingRisks) setRefreshingRisks(false);
+      }
+      setGateTick((n) => n + 1);
+      return;
+    }
 
-    riskRefreshTriggeredRef.current = data.ticker;
+    riskRefreshTriggeredRef.current = ticker;
+    refreshPendingRef.current = true;
+    gateHolds.current = 1;
     setRefreshingRisks(true);
+    setGateTick((n) => n + 1);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CARD_REFRESH_WAIT_MS);
+    let closed = false;
+    const release = (timedOut: boolean) => {
+      if (closed || gateSeq.current !== seq) return;
+      closed = true;
+      clearTimeout(timer);
+      if (timedOut) refreshTimedOut.current = true;
+      refreshPendingRef.current = gateHolds.current > 1;
+      gateHolds.current = Math.max(0, gateHolds.current - 1);
+      if (gateHolds.current === 0) refreshPendingRef.current = false;
+      setRefreshingRisks(false);
+      setGateTick((n) => n + 1);
+    };
 
     fetch("/api/refresh-risks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         ticker: data.ticker,
         companyName: data.companyName,
@@ -70,13 +116,26 @@ export function Section8({ data, useLLM = false }: Props) {
     })
       .then(r => r.json())
       .then(json => {
+        if (gateSeq.current !== seq) return;
         if (json.risks && Array.isArray(json.risks) && json.risks.length >= 3) {
           setRisks(json.risks);
-          console.log(`[Section8] Refreshed risks for ${data.ticker}:`, json.risks.map((r: Risk) => r.name));
+          console.log(`[Section8] Refreshed risks for ${ticker}:`, json.risks.map((r: Risk) => r.name));
         }
       })
-      .catch(() => {})
-      .finally(() => setRefreshingRisks(false));
+      .catch((err: unknown) => {
+        if (gateSeq.current !== seq) return;
+        const aborted = err instanceof Error && err.name === "AbortError";
+        if (aborted) refreshTimedOut.current = true;
+        const name = err instanceof Error ? err.name : "NonError";
+        const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+        console.error(`[Section8] refresh-risks ticker=${ticker} class=${name} message=${message}`);
+      })
+      .finally(() => release(refreshTimedOut.current));
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [data.ticker]);
 
   // Wenn KI beim ersten Mount aktiv ist und noch keine Erklärungen vorhanden
@@ -109,6 +168,10 @@ export function Section8({ data, useLLM = false }: Props) {
       triggerKI();
     }
   }, [data.ticker, useLLM]);
+
+  const creditPeers = (data.peerComparison?.peers ?? []).map(p => p.ticker).filter((t): t is string => typeof t === "string" && t.length > 0);
+  const spreadQuery = useMarketCreditSpread(true);
+  const fundamentalsQuery = useCreditFundamentals(data.ticker, creditPeers);
 
   const sp = data.sectorProfile;
 
@@ -151,13 +214,27 @@ export function Section8({ data, useLLM = false }: Props) {
   const hasPT = analystPT > 0;
 
   // === Primärer Risiko-adjustierter Zielkurs ===
-  // Logik: Analyst PT × (1 - TotalExpectedDamage%) ist realistischer als reiner DCF
-  const riskAdjTarget = hasPT
-    ? analystPT * (1 - totalExpectedDamage / 100)
-    : invertedDCF.perShare; // Fallback auf DCF wenn kein Analyst PT
-  const riskAdjVsPrice = (riskAdjTarget / data.currentPrice - 1) * 100;
-  const riskAdjVsPT = hasPT ? (riskAdjTarget / analystPT - 1) * 100 : 0;
+  // Dieselbe Funktion wie der Podcast. Die Anzeige rundet danach wie bisher.
+  const cardRa = hasPT ? riskAdjustedTarget(analystPT, totalExpectedDamage, data.currentPrice) : null;
+  const riskAdjTarget = cardRa ? cardRa.target : invertedDCF.perShare;
+  const riskAdjVsPrice = cardRa ? cardRa.vsPricePct : (invertedDCF.perShare / data.currentPrice - 1) * 100;
+  const riskAdjVsPT = cardRa ? cardRa.vsPtPct : 0;
+  useEffect(() => {
+    const card = refreshTimedOut.current || !hasPT
+      ? null
+      : parsePodcastCard({
+        analystPt: analystPT,
+        price: data.currentPrice,
+        totalDamagePct: totalExpectedDamage,
+        currency: data.currency,
+      });
+    onCardValuation?.(data.ticker, card, gateHolds.current > 0 || refreshPendingRef.current || refreshingRisks);
+    return () => onCardValuation?.(data.ticker, null, false);
+  }, [data.ticker, data.currency, data.currentPrice, analystPT, totalExpectedDamage, hasPT, onCardValuation, refreshingRisks, gateTick]);
   const belowReference = riskAdjTarget < data.currentPrice;
+  // JOB 23: Inverted DCF in Statement-Währung; das Risk-Adj. Target nur dann, wenn es auf den DCF zurückfällt (kein PT).
+  const dcfCcy = statementCurrency(data);
+  const targetCcy = hasPT ? data.currency : dcfCcy;
 
   // Legacy: DCF vs Reference (für Rechenweg-Anzeige)
   const dcfVsReference = hasPT
@@ -166,6 +243,10 @@ export function Section8({ data, useLLM = false }: Props) {
 
   // === KI Analyse Trigger (analog Katalysatoren – via Claude 3.5 Haiku) ===
   async function triggerKI() {
+    const seq = gateSeq.current;
+    gateHolds.current += 1;
+    refreshPendingRef.current = true;
+    setGateTick((n) => n + 1);
     setLlmLoading(true);
     setLlmError(null);
     try {
@@ -202,6 +283,9 @@ export function Section8({ data, useLLM = false }: Props) {
         setLlmError("Keine Erklärungen erhalten.");
       }
     } catch (err: any) {
+      const name = err instanceof Error ? err.name : "NonError";
+      const message = err instanceof Error ? err.message.replace(/[\r\n]/g, " ").slice(0, 200) : "";
+      console.error(`[Section8] risk-explanations ticker=${data.ticker} class=${name} message=${message}`);
       const msg = err?.message || "";
       if (/503|402/.test(msg)) {
         setLlmError("KI-Analyse nicht verfügbar (Token-Budget erschöpft). Basis-Risiken werden angezeigt.");
@@ -210,11 +294,35 @@ export function Section8({ data, useLLM = false }: Props) {
       }
     } finally {
       setLlmLoading(false);
+      if (gateSeq.current === seq) {
+        gateHolds.current = Math.max(0, gateHolds.current - 1);
+        refreshPendingRef.current = gateHolds.current > 0;
+        setGateTick((n) => n + 1);
+      }
     }
   }
 
+  const kiLines = risks.flatMap(r => {
+    const ex = r.explanation;
+    if (!ex) return [];
+    const bits = [ex.kontext, ex.gewichtungsBegrundung, ex.bewertungsAuswirkung, ex.mitigation, ex.gesamtEinschaetzung]
+      .map(part => (typeof part === "string" ? part.trim() : ""))
+      .filter(part => part.length > 0);
+    if (ex.unterschaetzt) bits.push("Unterschätzt");
+    return bits.length ? [`${r.name}: ${bits.join(" ")}`] : [];
+  });
+  usePublishChatSection("stock", "10", hasKIAnalysis && kiLines.length ? { kiAntwort: kiLines.join(" | ") } : null);
+
   return (
     <SectionCard number={10} title="INVERSION – RISIKOEINPREISUNG">
+
+      <CreditRiskCard
+        ticker={data.ticker}
+        level={spreadQuery.data ? creditLevelReading(spreadQuery.data.points) : null}
+        spreadPending={spreadQuery.isPending && spreadQuery.data == null}
+        fundamentals={fundamentalsQuery.data ?? null}
+        fundamentalsPending={fundamentalsQuery.isPending && fundamentalsQuery.data == null}
+      />
 
       {/* Warnung — Risiko-adjustierter Zielkurs vs. Kurs */}
       {belowReference && (
@@ -226,8 +334,8 @@ export function Section8({ data, useLLM = false }: Props) {
             </div>
             <div className="text-[11px] text-red-400 mt-0.5">
               {hasPT
-                ? `Analyst PT (${formatCurrency(analystPT)}) × (1−${totalExpectedDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
-                : `Risikoadjustierter Fair Value (${formatCurrency(riskAdjTarget)}) unter Kurs (${formatCurrency(data.currentPrice)}).`
+                ? `Analyst PT (${formatCurrency(analystPT, 2, data.currency)}) × (1−${totalExpectedDamage.toFixed(1)}% Risiko) = ${formatCurrency(riskAdjTarget, 2, targetCcy)} — ${Math.abs(riskAdjVsPrice).toFixed(1)}% unter Kurs.`
+                : `Risikoadjustierter Fair Value (${formatCurrency(riskAdjTarget, 2, targetCcy)}) unter Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}).`
               } Anti-Bias: Erhöhte Vorsicht geboten.
             </div>
           </div>
@@ -445,7 +553,7 @@ export function Section8({ data, useLLM = false }: Props) {
             {hasPT && (
               <>
                 <div className="text-[10px] text-muted-foreground/60 mt-1 font-mono">
-                  = {formatCurrency(analystPT)} × {(1 - totalExpectedDamage / 100).toFixed(4)} = {formatCurrency(riskAdjTarget)}
+                  = {formatCurrency(analystPT, 2, data.currency)} × {cardRa ? cardRa.factor.toFixed(4) : ""} = {cardMoneyLabel(riskAdjTarget, targetCcy)}
                 </div>
                 <div className="text-[9px] text-amber-500/60 mt-0.5">
                   Hinweis: Basis ist Analysten-Konsensus (potenziell optimistisch) — nicht der unabhängige DCF Fair Value.
@@ -454,15 +562,15 @@ export function Section8({ data, useLLM = false }: Props) {
             )}
           </div>
           <div className="text-right shrink-0">
-            <div className="text-xl font-bold font-mono tabular-nums">{formatCurrency(riskAdjTarget)}</div>
+            <div className="text-xl font-bold font-mono tabular-nums">{cardMoneyLabel(riskAdjTarget, targetCcy)}</div>
             <div className={`text-sm font-mono tabular-nums font-semibold ${
               riskAdjVsPrice >= 0 ? 'text-emerald-400' : 'text-red-400'
             }`}>
-              {riskAdjVsPrice >= 0 ? '+' : ''}{riskAdjVsPrice.toFixed(1)}% vs Kurs
+              {cardPercentLine(riskAdjVsPrice, true)} vs Kurs
             </div>
             {hasPT && (
               <div className="text-[10px] text-muted-foreground/50 font-mono">
-                {riskAdjVsPT.toFixed(1)}% vs Analyst PT
+                {cardPercentLine(riskAdjVsPT, false)} vs Analyst PT
               </div>
             )}
           </div>
@@ -473,16 +581,16 @@ export function Section8({ data, useLLM = false }: Props) {
           <div className="mt-3 pt-2 border-t border-border/20 grid grid-cols-2 gap-3 text-[10px]">
             <div className="space-y-0.5">
               <div className="text-muted-foreground">Analyst PT (Median)</div>
-              <div className="font-mono font-semibold text-sm">{formatCurrency(analystPT)}</div>
+              <div className="font-mono font-semibold text-sm">{formatTarget(analystPT, data.currency)}</div>
               <div className={`font-mono ${
                 analystPT > data.currentPrice ? 'text-emerald-400' : 'text-red-400'
               }`}>
-                {((analystPT / data.currentPrice - 1) * 100).toFixed(1)}% vs Kurs
+                {cardPercentLine((analystPT / data.currentPrice - 1) * 100, false)} vs Kurs
               </div>
             </div>
             <div className="space-y-0.5">
               <div className="text-muted-foreground">Konservativer Inverted DCF</div>
-              <div className="font-mono font-semibold text-sm text-foreground/50">{formatCurrency(invertedDCF.perShare)}</div>
+              <div className="font-mono font-semibold text-sm text-foreground/50">{formatCurrency(invertedDCF.perShare, 2, dcfCcy)}</div>
               <div className="text-muted-foreground/50 font-mono">
                 {dcfVsReference.toFixed(1)}% vs Analyst PT
               </div>
@@ -524,15 +632,100 @@ export function Section8({ data, useLLM = false }: Props) {
         invertedDCF.mode === 'growth'
           ? `Growth_adj = Base Growth × (1 − D−) = ${formatPercentNoSign(baseGrowth, 1)} × (1 − ${formatPercentNoSign(invertedDCF.Dminus * 100, 1)}) = ${formatPercentNoSign(invertedDCF.gAdj, 2)} (WACC bleibt Base — nur eine Adjustierung)`
           : `WACC_adj = Base WACC + λ × D− = ${formatPercentNoSign(baseWACC)} + 0.02 × ${formatPercentNoSign(invertedDCF.Dminus * 100, 1)} = ${formatPercentNoSign(invertedDCF.waccAdj, 2)} (Growth bleibt Base — nur eine Adjustierung)`,
-        `Inverted DCF (konservativ, ${invertedDCF.mode === 'growth' ? 'Growth_adj' : 'WACC_adj'} — einzige Adjustierung) → ${formatCurrency(invertedDCF.perShare)} per share`,
+        `Inverted DCF (konservativ, ${invertedDCF.mode === 'growth' ? 'Growth_adj' : 'WACC_adj'} — einzige Adjustierung) → ${formatCurrency(invertedDCF.perShare, 2, dcfCcy)} per share`,
         hasPT
-          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT)} × ${(1 - totalExpectedDamage / 100).toFixed(4)} = ${formatCurrency(riskAdjTarget)}`
-          : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget)}`,
+          ? `Risk-Adjusted Target = Analyst PT × (1 − Risiko%) = ${formatCurrency(analystPT, 2, data.currency)} × ${cardRa ? cardRa.factor.toFixed(4) : ""} = ${cardMoneyLabel(riskAdjTarget, targetCcy)}`
+          : `Risk-Adjusted Target = Inverted DCF = ${formatCurrency(riskAdjTarget, 2, targetCcy)}`,
         belowReference
-          ? `⚠ WARNUNG: Risk-Adjusted Target (${formatCurrency(riskAdjTarget)}) = ${riskAdjVsPrice.toFixed(1)}% vs Kurs (${formatCurrency(data.currentPrice)}) → Abschlag dominiert`
-          : `✓ Risk-Adjusted Target (${formatCurrency(riskAdjTarget)}) = +${riskAdjVsPrice.toFixed(1)}% vs Kurs → Risiko eingepreist`,
+          ? `⚠ WARNUNG: Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, false)} vs Kurs (${formatCurrency(data.currentPrice, 2, data.currency)}) → Abschlag dominiert`
+          : `✓ Risk-Adjusted Target (${cardMoneyLabel(riskAdjTarget, targetCcy)}) = ${cardPercentLine(riskAdjVsPrice, true)} vs Kurs → Risiko eingepreist`,
       ]} />
     </SectionCard>
+  );
+}
+
+function CreditMetricCell({
+  testId,
+  label,
+  reading,
+  pending,
+  digits,
+  suffix,
+}: {
+  testId: string;
+  label: string;
+  reading: CreditMetricReading | null;
+  pending: boolean;
+  digits: number;
+  suffix?: string;
+}) {
+  const shown = pending
+    ? "n/a — wird geladen"
+    : reading
+      ? `${formatCreditMetric(reading, digits)}${suffix && reading.value != null ? suffix : ""}`
+      : "n/a — nicht geladen";
+  const stance = !pending && reading?.value != null
+    ? (reading.stance ?? "n/a — zu wenig Vergleichswerte")
+    : null;
+  return (
+    <div className="rounded-md border border-border/50 bg-background/40 p-2.5 min-w-0">
+      <div className="text-[10px] text-muted-foreground uppercase tracking-wider">{label}</div>
+      <div className="text-sm font-semibold font-mono tabular-nums mt-0.5 break-words" data-testid={testId}>{shown}</div>
+      {stance && (
+        <div className="text-[10px] text-foreground/70 mt-1 leading-relaxed">
+          {reading?.basis ? `${reading.basis}: ` : ""}{stance}
+          {reading?.percentile != null ? ` · Perzentil ${Math.round(reading.percentile * 100)}` : ""}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CreditRiskCard({
+  ticker,
+  level,
+  spreadPending,
+  fundamentals,
+  fundamentalsPending,
+}: {
+  ticker: string;
+  level: CreditLevelReading | null;
+  spreadPending: boolean;
+  fundamentals: { debtToEquity: CreditMetricReading; interestCoverage: CreditMetricReading } | null;
+  fundamentalsPending: boolean;
+}) {
+  const spreadShown = spreadPending
+    ? "n/a — wird geladen"
+    : level
+      ? (level.value == null ? formatCreditMetric(level, 2) : `${level.value.toFixed(2)}%`)
+      : "n/a — nicht geladen";
+  const spreadStance = !spreadPending && level?.value != null
+    ? (level.stance ?? "n/a — zu wenig Historie")
+    : null;
+  return (
+    <div data-testid="credit-risk-card" className="rounded-lg border border-border/60 bg-muted/20 p-3 space-y-2">
+      <div className="text-xs font-semibold">Credit / Refinanzierung</div>
+      <p className="text-[10px] text-muted-foreground leading-relaxed">
+        {marketSpreadLabel(ticker)}. kein CDS, kein ICE-OAS, kein Score, kein CRV.
+      </p>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="rounded-md border border-border/50 bg-background/40 p-2.5 min-w-0">
+          <div className="text-[10px] text-muted-foreground uppercase tracking-wider">Markt-Spread BAA10Y</div>
+          <div className="text-sm font-semibold font-mono tabular-nums mt-0.5" data-testid="credit-spread-value">{spreadShown}</div>
+          <div className="text-[10px] text-foreground/70 mt-1 leading-relaxed" data-testid="credit-spread-percentile">
+            {spreadPending || !level
+              ? "historisches Perzentil n/a — wird geladen"
+              : level.percentile == null
+                ? `historisches Perzentil ${formatCreditMetric({ value: null, unavailable: level.unavailable }, 0)}`
+                : `historisches Perzentil ${Math.round(level.percentile * 100)}`}
+            {spreadStance ? ` — ${spreadStance}` : ""}
+            {level?.asOf && !spreadPending ? ` · Stand ${level.asOf}` : ""}
+          </div>
+        </div>
+        <CreditMetricCell testId="credit-debt-equity" label="Debt/Equity" reading={fundamentals?.debtToEquity ?? null} pending={fundamentalsPending} digits={2} />
+        <CreditMetricCell testId="credit-interest-coverage" label="Zinsdeckung" reading={fundamentals?.interestCoverage ?? null} pending={fundamentalsPending} digits={2} suffix="x" />
+      </div>
+    </div>
   );
 }
 

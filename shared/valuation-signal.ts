@@ -36,8 +36,19 @@
  * IMMER identisch auf diesen Randfall.
  */
 import type { StockAnalysis } from "./schema";
+import { FX_RATE_UNAVAILABLE_REASON } from "./data-source";
 import { LYNCH_DCF_DEFAULTS, resolveLynchDcfOverrides, type LynchDcfOverrides } from "./lynch-dcf-defaults";
 import type { LynchClass } from "../server/catalyst-engine";
+import {
+  DCF_CALIBRATION,
+  calibrateDcfTerms,
+  healthLevelOrNull,
+  impliedGStarPct,
+  resolveGrowthAnchor,
+  resolveGStarPrice,
+  waccAddPpForLevel,
+  type DcfCalibrationView,
+} from "./dcf-calibration";
 
 // === DCF Model (FCF-Growth based — legacy, still used by sensitivity matrix) ===
 export interface DCFParams {
@@ -265,7 +276,61 @@ export function dcfBetaDivergedFromMarket(currentBeta: number, marketBeta: numbe
 // Any change to beta or capex logic here propagates to all consumers automatically.
 // This eliminates the Zwei-Pfad-Bug (#1, #6).
 // β default = Markt-β (clamped). Sektor-Anker is an explicit Section-5 mode only.
-export function buildDefaultDCFParams(data: StockAnalysis): FCFFDCFParams {
+// === WACC — single implementation for client (Section 4/5/16) and server (impliedGStar) ===
+
+/** Simple WACC (decimal inputs), used by Section 4 sensitivity. Moved from client/src/lib/calculations.ts. */
+export function calculateWACC(beta: number, riskFreeRate: number, marketPremium: number, debtRatio: number, costOfDebt: number, taxRate: number): number {
+  const equityRatio = 1 - debtRatio;
+  const costOfEquity = riskFreeRate + beta * marketPremium;
+  return equityRatio * costOfEquity + debtRatio * costOfDebt * (1 - taxRate);
+}
+
+export interface CapmWaccInputs {
+  riskFreeRate: number; beta: number; erp: number; costOfDebt: number;
+  /** D/V in percent. */ debtRatio: number; /** percent */ taxRate: number;
+  waccOverride?: number | null; waccFloorAddon?: number;
+}
+
+/** FCFF-DCF WACC in percent: CAPM, D/V capped at 60 %, sanity bounds (floor + Lynch addon, ceil) unless overridden. */
+export function capmWaccPct(p: CapmWaccInputs): { wacc: number; rawRe: number; rawWacc: number; dv: number; ev: number; waccWasCapped: boolean; floor: number; useOverride: boolean } {
+  const rawRe = p.riskFreeRate + p.beta * p.erp;
+  const dv = Math.min(p.debtRatio, 60) / 100;
+  const ev = 1 - dv;
+  const rawWacc = ev * rawRe + dv * p.costOfDebt * (1 - p.taxRate / 100);
+  const useOverride = p.waccOverride != null && p.waccOverride > 0;
+  const floor = WACC_FLOOR + Math.max(0, p.waccFloorAddon ?? 0);
+  const wacc = useOverride ? p.waccOverride! : Math.max(floor, Math.min(WACC_CEIL, rawWacc));
+  return { wacc, rawRe, rawWacc, dv, ev, waccWasCapped: !useOverride && Math.abs(wacc - rawWacc) > 0.01, floor, useOverride };
+}
+
+/** Company WACC inputs exactly as buildDefaultDCFParams sets them (market beta clamped, D/V, Lynch floor addon). */
+export function dcfWaccInputs(data: { beta5Y: number; totalDebt: number; marketCap: number; lynchClass?: string | null }): CapmWaccInputs {
+  const lc = (data.lynchClass ?? null) as LynchClass | null;
+  return {
+    riskFreeRate: DCF_DEFAULT_RF, beta: marketBetaForDcf(data.beta5Y), erp: DCF_DEFAULT_ERP, costOfDebt: DCF_DEFAULT_RD,
+    debtRatio: dcfDebtRatioPct(data), taxRate: DCF_DEFAULT_TAX, waccOverride: null,
+    waccFloorAddon: lc && lc in LYNCH_DCF_DEFAULTS ? LYNCH_DCF_DEFAULTS[lc].waccFloorAddon : 0,
+  };
+}
+
+/** The company's own DCF WACC in percent (= calculateFCFFDCF(buildDefaultDCFParams(data)).wacc). */
+export function companyDcfWaccPct(data: { beta5Y: number; totalDebt: number; marketCap: number; lynchClass?: string | null }): number {
+  return capmWaccPct(dcfWaccInputs(data)).wacc;
+}
+
+const finiteNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+/** Company WACC, or null when beta5Y / marketCap (> 0) / totalDebt are missing — never NaN in the UI/PDF. */
+export function safeCompanyDcfWaccPct(data: { beta5Y?: unknown; totalDebt?: unknown; marketCap?: unknown; lynchClass?: string | null } | null | undefined): number | null {
+  if (!data || !finiteNum(data.beta5Y) || !finiteNum(data.marketCap) || data.marketCap <= 0 || !finiteNum(data.totalDebt)) return null;
+  const w = companyDcfWaccPct({ beta5Y: data.beta5Y, totalDebt: data.totalDebt, marketCap: data.marketCap, lynchClass: data.lynchClass });
+  return finiteNum(w) ? w : null;
+}
+/** " (WACC x.x%)" or "" when the WACC is unavailable. */
+export function waccSuffix(w: number | null | undefined, digits = 1): string {
+  return finiteNum(w) ? ` (WACC ${w.toFixed(digits)}%)` : "";
+}
+
+function buildRawDefaultDcfParams(data: StockAnalysis): FCFFDCFParams {
   const netDebt = data.totalDebt - data.cashEquivalents;
   const sp = data.sectorProfile;
   const rf = DCF_DEFAULT_RF;
@@ -273,13 +338,16 @@ export function buildDefaultDCFParams(data: StockAnalysis): FCFFDCFParams {
   const taxR = DCF_DEFAULT_TAX;
   const rd = DCF_DEFAULT_RD;
 
-  // EBIT margin — prefer actual operating income, fall back to EBITDA proxy
-  const ebitMarginDefault =
-    data.operatingIncome > 0 && data.revenue > 0
+  // EBIT margin — prefer actual operating income, fall back to EBITDA proxy.
+  // Fehlender FX-Kurs: kein 15-%-Platzhalter.
+  const fxNa = data.dcfNaReason === FX_RATE_UNAVAILABLE_REASON;
+  const ebitMarginDefault = fxNa
+    ? Number.NaN
+    : data.operatingIncome > 0 && data.revenue > 0
       ? +((data.operatingIncome / data.revenue) * 100).toFixed(1)
       : data.ebitda > 0 && data.revenue > 0
-      ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
-      : 15;
+        ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
+        : 15;
 
   // Capex — prefer real CapEx from cash flow statement (Section5 logic, authoritative)
   const fsCapex = data.financialStatements?.cashFlow?.capex;
@@ -298,12 +366,13 @@ export function buildDefaultDCFParams(data: StockAnalysis): FCFFDCFParams {
   // im lokalen State, siehe Section5.tsx `params`/`updateParam`; buildDefaultDCFParams() wird
   // NIE erneut aufgerufen, nachdem der Nutzer manuell etwas geändert hat).
   const lynchClass = (data.lynchClass ?? null) as LynchClass | null;
-  const ebitMarginPhase1ForLynch =
-    data.operatingIncome > 0 && data.revenue > 0
+  const ebitMarginPhase1ForLynch = fxNa
+    ? Number.NaN
+    : data.operatingIncome > 0 && data.revenue > 0
       ? +((data.operatingIncome / data.revenue) * 100).toFixed(1)
       : data.ebitda > 0 && data.revenue > 0
-      ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
-      : 15;
+        ? +((data.ebitda / data.revenue) * 100 * 0.6).toFixed(1)
+        : 15;
   const lynchOverrides = resolveLynchDcfOverrides({
     lynchClass,
     sectorG1: sp.growthAssumptions.g1 || 0,
@@ -365,6 +434,98 @@ export function buildDefaultDCFParams(data: StockAnalysis): FCFFDCFParams {
   };
 }
 
+function applyHealthCalibration(data: StockAnalysis, raw: FCFFDCFParams): { params: FCFFDCFParams; view: DcfCalibrationView } {
+  const waccRohPct = capmWaccPct(raw).wacc;
+  const health = data.financialStatements?.health ?? null;
+  const level = healthLevelOrNull(health);
+  const istRaw = data.financialStatements?.incomeStatement?.revenueGrowth;
+  const sectorRaw = data.sectorProfile?.growthAssumptions?.g1;
+  const istYoY = typeof istRaw === "number" && Number.isFinite(istRaw) ? istRaw : null;
+  const sectorG1 = typeof sectorRaw === "number" && Number.isFinite(sectorRaw) ? sectorRaw : null;
+  const anchor = resolveGrowthAnchor({
+    istYoY,
+    sectorG1,
+    annualRevenues: (data as { annualRevenues?: number[] | null }).annualRevenues ?? null,
+    lynchClass: data.lynchClass ?? null,
+    consensus: null,
+  });
+  if (isBankProxySector(data.sector, data.industry) || level === 0) {
+    const view = calibrateDcfTerms({
+      health,
+      level,
+      model: DCF_CALIBRATION.stageModel,
+      g1Model: raw.revenueGrowthP1,
+      terminalModel: raw.terminalG,
+      waccRohPct,
+      anchor,
+      istYoY,
+      gStarPct: null,
+      priceInfo: { price: data.currentPrice, source: "tageskurs", points: 0, from: null, to: null, reason: level === 0 ? "Stufe 0, unverändert." : "Bank oder Versicherung, Kalibrierung ausgenommen." },
+    });
+    return {
+      params: raw,
+      view: {
+        ...view,
+        applied: false,
+        waccAddPp: 0,
+        waccPct: waccRohPct,
+        g1After: raw.revenueGrowthP1,
+        terminalAfter: raw.terminalG,
+        skipReason: isBankProxySector(data.sector, data.industry)
+          ? "Bank, Versicherung oder Capital Markets: Kalibrierung ausgenommen (isBankProxySector)."
+          : "Stufe 0: Parameter unverändert.",
+      },
+    };
+  }
+  const priceInfo = resolveGStarPrice({ spot: data.currentPrice, historicalPrices: data.historicalPrices });
+  const waccForGStar = waccRohPct + (level == null ? 0 : waccAddPpForLevel(level, DCF_CALIBRATION.stageModel));
+  const gStarPct = impliedGStarPct({
+    price: priceInfo.price,
+    fcf: data.fcfTTM,
+    waccPct: waccForGStar,
+    shares: data.sharesOutstanding,
+    netDebt: data.totalDebt - data.cashEquivalents,
+    fcfHaircutPct: data.fcfHaircut ?? 0,
+  });
+  const view = calibrateDcfTerms({
+    health,
+    level,
+    model: DCF_CALIBRATION.stageModel,
+    g1Model: raw.revenueGrowthP1,
+    terminalModel: raw.terminalG,
+    waccRohPct,
+    anchor,
+    istYoY,
+    gStarPct,
+    priceInfo,
+  });
+  if (!view.applied) return { params: raw, view };
+  const params: FCFFDCFParams = {
+    ...raw,
+    revenueGrowthP1: view.g1After,
+    terminalG: view.terminalAfter,
+  };
+  if (view.waccAddPp !== 0) params.waccHealthAddPp = view.waccAddPp;
+  return { params, view };
+}
+
+/** Defaults wie bisher. Bei DCF_CALIBRATION.enabled die Health-Kalibrierung genau einmal. */
+export function buildDefaultDCFParams(data: StockAnalysis): FCFFDCFParams {
+  const raw = buildRawDefaultDcfParams(data);
+  if (!DCF_CALIBRATION.enabled) return raw;
+  return applyHealthCalibration(data, raw).params;
+}
+
+/**
+ * Ausweis für UI und PDF. null bei Flag aus.
+ * Rechnet aus der Analyse neu und liest kein gespeichertes calibration-Feld.
+ */
+export function dcfCalibrationPreview(data: StockAnalysis): DcfCalibrationView | null {
+  if (!DCF_CALIBRATION.enabled) return null;
+  if (!data?.sectorProfile?.growthAssumptions || !Array.isArray(data.historicalPrices)) return null;
+  return applyHealthCalibration(data, buildRawDefaultDcfParams(data)).view;
+}
+
 // === FCFF-based DCF Model (full fundamental) ===
 // FCFF = EBIT × (1 - Tax) + D&A - Capex - ΔWC
 // Simplified: FCFF = Revenue × EBIT-Margin × (1 - Tax) - Capex + Revenue × ΔWC-adj
@@ -412,6 +573,11 @@ export interface FCFFDCFParams {
   // Lynch-Klassen-WACC-Floor-Addon (%-Punkte), wird auf den bestehenden WACC_FLOOR
   // addiert (siehe calculateFCFFDCF). 0/undefined = bisheriges Verhalten.
   waccFloorAddon?: number;
+  /**
+   * Bilanz-Kalibrierung: Pp auf den CAPM-WACC, nur ohne manuellen Override.
+   * Fehlt das Feld, bleibt calculateFCFFDCF bitgleich.
+   */
+  waccHealthAddPp?: number;
 }
 
 // RSL < 105 → reduce DCF growth rates by this relative percentage (UI: "-5% to -10%").
@@ -449,28 +615,9 @@ export function calculateFCFFDCF(params: FCFFDCFParams): FCFFDCFResult {
   const steps: string[] = [];
 
   // 1. Compute WACC via CAPM, or use manual override
-  const rawRe = params.riskFreeRate + params.beta * params.erp;
+  // Sprint D1 §1.3: Lynch-Klassen-WACC-Floor-Addon wirkt nur ohne manuellen waccOverride (capmWaccPct).
   const Rd = params.costOfDebt;
-  const cappedDebtRatio = Math.min(params.debtRatio, 60);
-  const dv = cappedDebtRatio / 100;
-  const ev = 1 - dv;
-  const rawWacc = ev * rawRe + dv * Rd * (1 - params.taxRate / 100);
-
-  const useOverride = params.waccOverride != null && params.waccOverride > 0;
-  let wacc: number;
-  let waccWasCapped = false;
-
-  // Sprint D1 §1.3: Lynch-Klassen-WACC-Floor-Addon (cyclical +0.5, turnaround +1.0) wird auf
-  // den bestehenden Sanity-Floor addiert — wirkt NUR wenn kein manueller waccOverride aktiv ist
-  // (User-Override hat weiterhin absolute Prioritaet, siehe Ticket-Regel).
-  const effectiveWaccFloor = WACC_FLOOR + Math.max(0, params.waccFloorAddon ?? 0);
-
-  if (useOverride) {
-    wacc = params.waccOverride!;
-  } else {
-    wacc = Math.max(effectiveWaccFloor, Math.min(WACC_CEIL, rawWacc));
-    waccWasCapped = Math.abs(wacc - rawWacc) > 0.01;
-  }
+  let { wacc, rawRe, rawWacc, dv, ev, waccWasCapped, floor: effectiveWaccFloor, useOverride } = capmWaccPct(params);
 
   steps.push(`=== WACC-Berechnung ===`);
   if (useOverride) {
@@ -489,6 +636,12 @@ export function calculateFCFFDCF(params: FCFFDCFParams): FCFFDCFResult {
     }
   }
   steps.push(`WACC (final) = ${wacc.toFixed(2)}%`);
+  const healthAdd = params.waccHealthAddPp;
+  if (!useOverride && typeof healthAdd === "number" && healthAdd !== 0) {
+    const before = wacc;
+    wacc += healthAdd;
+    steps.push(`Bilanz-Kalibrierung: WACC ${before.toFixed(2)}% + ${healthAdd.toFixed(2)} Pp = ${wacc.toFixed(2)}% (ersetzt den Trigger-WACC-Sprung, bias-fixes.ts:372–407).`);
+  }
 
   // RSL-Momentum-Malus (Section 9): RSL < 105 → Wachstumsraten automatisch reduzieren.
   // Macht die in Section 9 behauptete "Automatische Anpassung" tatsächlich wirksam,
@@ -906,13 +1059,19 @@ export function worstCaseStructural(price: number, betaAdjDrawdownPct: number, s
 export interface DivergenceFlagResult {
   divergenceFlag: boolean;
   dcfUpsidePct: number;
+  /** NaN, wenn kein Analysten-Kursziel vorliegt (analystPTAvailable=false). */
   analystUpsidePct: number;
+  /** JOB D: false bei Kursziel 0/null/NaN (FMP ohne Targets → Server setzt 0). */
+  analystPTAvailable: boolean;
 }
 export function computeDcfVsMarketDivergence(conservativeDCFPerShare: number, analystPTMedian: number, currentPrice: number): DivergenceFlagResult {
   const dcfUpsidePct = currentPrice > 0 ? ((conservativeDCFPerShare - currentPrice) / currentPrice) * 100 : 0;
-  const analystUpsidePct = currentPrice > 0 ? ((analystPTMedian - currentPrice) / currentPrice) * 100 : 0;
-  const divergenceFlag = dcfUpsidePct > 80 && analystUpsidePct < 15;
-  return { divergenceFlag, dcfUpsidePct, analystUpsidePct };
+  // JOB D: ohne Kursziel (PT ≤ 0, null, NaN — gleiche Regel wie targetUpsidePct) gibt es keinen Analysten-Upside.
+  // Vorher ergab PT 0 einen künstlichen Analysten-Upside von -100 % und damit bei DCF-Upside > 80 % immer das Flag.
+  const analystPTAvailable = typeof analystPTMedian === "number" && Number.isFinite(analystPTMedian) && analystPTMedian > 0;
+  const analystUpsidePct = !analystPTAvailable ? NaN : currentPrice > 0 ? ((analystPTMedian - currentPrice) / currentPrice) * 100 : 0;
+  const divergenceFlag = analystPTAvailable && dcfUpsidePct > 80 && analystUpsidePct < 15;
+  return { divergenceFlag, dcfUpsidePct, analystUpsidePct, analystPTAvailable };
 }
 
 // --- Teil F: gehärtete CRV-Kette (ein Aufruf, alle Bausteine kombiniert) ---
@@ -1052,7 +1211,7 @@ export interface DcfApplicableParams {
   industry: string | undefined | null;
 }
 
-function isBankProxySector(sector: string | undefined | null, industry: string | undefined | null): boolean {
+export function isBankProxySector(sector: string | undefined | null, industry: string | undefined | null): boolean {
   const hay = `${sector ?? ""} ${industry ?? ""}`.toLowerCase();
   return (
     hay.includes("bank") ||

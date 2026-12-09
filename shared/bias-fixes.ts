@@ -14,7 +14,8 @@
  *   PESTEL linear innerhalb der Spec-Bänder
  */
 import type { Catalyst, StockAnalysis } from "./schema";
-import { buildDefaultDCFParams, calculateFCFFDCF, calculateReverseDCF } from "./valuation-signal";
+import { DCF_CALIBRATION, withBiasOverlay, type DcfCalibrationView } from "./dcf-calibration";
+import { buildDefaultDCFParams, calculateFCFFDCF, calculateReverseDCF, dcfCalibrationPreview } from "./valuation-signal";
 
 export const WACC_UPLIFT_PP_2 = 0.625;
 export const WACC_UPLIFT_PP_3 = 1.05;
@@ -95,6 +96,9 @@ export interface RuleMoat {
   score: number;
   rating: "Wide" | "Narrow" | "None";
   notes: string[];
+  /** Nur bei DCF_CALIBRATION.enabled: Roh-Delta vor moatFaktor. */
+  kiDeltaRoh?: number;
+  moatFaktor?: number;
 }
 
 export interface BiasFixPayload {
@@ -128,10 +132,59 @@ export interface BiasFixPayload {
   catalystAdjustment: number;
   overallScore: number;
   overallRating: string;
+  /** Gesamtscore vor dem TECH_MOAT_OVERRIDE-Deckel (= overallScore, wenn der Override nicht greift). */
+  overallScoreUncapped: number;
+  /** A2/A3: Death Cross + RSL < 105 + schwacher Moat gleichzeitig → Gesamtscore höchstens NEUTRAL. */
+  techMoatOverride: TechMoatOverride;
   redFlags: string[];
   narrative: string[];
   politicalGovMention: boolean;
+  /** Nur bei DCF_CALIBRATION.enabled. Anzeige rechnet neu, liest kein Cache-Feld. */
+  calibration?: DcfCalibrationView;
 }
+
+/**
+ * TECH_MOAT_OVERRIDE (A2/A3, WORK_NVO_TECHNICAL_OVERRIDE.md / WORK_SECTION_WEIGHTING_ADAPTIVE.md,
+ * Entscheidungen Stabschef + Philip 18.10.2026). Generisch, kein Ticker-Hardcode.
+ * Greift nur, wenn ALLE drei Bedingungen gleichzeitig gelten:
+ *   1. Death Cross: currentStatus.ma50AboveMA200 === false
+ *   2. RSL < 105 (dieselbe Schwelle und derselbe 130-Tage-Slice wie RSL-Malus und Fazit)
+ *   3. schwacher Moat: der schwächere aus Regel-Moat und KI-/LLM-Moat ist None oder Narrow
+ * Dann wird der Gesamtscore auf das NEUTRAL-Band [4.5, 6.49] gedeckelt. Die Höhe des
+ * Deckels ist adaptiv: Perzentil der aktuellen RSL in der eigenen RSL-Historie
+ * (historicalPrices). Fehlt die Historie, gilt der obere Rand 6.49.
+ */
+export interface TechMoatOverride {
+  active: boolean;
+  /** true = MA50 < MA200; null = keine technische Lage im Payload. */
+  deathCross: boolean | null;
+  rsl: number | null;
+  rslThreshold: number;
+  /** 0–1: Anteil der eigenen historischen RSL-Werte ≤ aktueller RSL. */
+  rslPercentile: number | null;
+  rslZScore: number | null;
+  rslHistoryPoints: number;
+  ruleMoatRating: string;
+  ruleMoatScore: number;
+  llmMoatRating: string | null;
+  /** min(Regel-Moat, KI-Moat), nur für den Override; die Quellen bleiben getrennt. */
+  effectiveMoatRating: string;
+  moatWeak: boolean;
+  /** Deckel für den Gesamtscore, nur gesetzt wenn active. */
+  capScore: number | null;
+  detail: string;
+}
+
+/** Schwelle identisch mit RSL_MOMENTUM_MALUS (valuation-signal.ts) und dem Fazit-RSL-Faktor. */
+export const TECH_MOAT_RSL_THRESHOLD = 105;
+/** RSL-Fenster: 130 Handelstage (26 Wochen), wie buildDefaultDCFParams / Section 9. */
+export const TECH_MOAT_RSL_WINDOW = 130;
+/** Mindestens 252 historische RSL-Werte (≈ 1 Jahr), sonst kein Perzentil. */
+export const TECH_MOAT_RSL_HISTORY_MIN = 252;
+/** Untergrenze NEUTRAL in overallRatingFromScore. */
+export const TECH_MOAT_CAP_FLOOR = 4.5;
+/** Knapp unter der LEICHT-ATTRAKTIV-Grenze 6.5 in overallRatingFromScore. */
+export const TECH_MOAT_CAP_CEIL = 6.49;
 
 function finite(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
@@ -322,7 +375,7 @@ export function waccFloorPct(facts: Pick<BiasFacts, "sector" | "industry" | "gov
   return Math.max(...floors);
 }
 
-export function applyBiasAdjustment(facts: BiasFacts): BiasAdjustment {
+export function applyBiasAdjustment(facts: BiasFacts, opts?: { replaceTriggerWaccJump?: boolean }): BiasAdjustment {
   const triggers = evaluateBiasTriggers(facts);
   const triggerCount = triggers.filter(t => t.active).length;
   const switched = triggerCount >= 2;
@@ -341,7 +394,9 @@ export function applyBiasAdjustment(facts: BiasFacts): BiasAdjustment {
       terminalCapPct: null,
     };
   }
-  const uplift = waccUpliftPp(triggerCount);
+  // ERSETZT bias-fixes.ts:372–407 für die Finanzlage: der Trigger-Zähl-Sprung wird nicht addiert.
+  // Schaden/Moat/Pricing bleiben im growthFactor darunter (ergänzt, genau einmal).
+  const uplift = opts?.replaceTriggerWaccJump ? 0 : waccUpliftPp(triggerCount);
   const floor = waccFloorPct(facts);
   const decisionWaccPct = Math.max(facts.baseWaccPct + uplift, floor ?? 0);
   const growthFactor = growthHaircutFactor(facts);
@@ -456,9 +511,110 @@ export function computeRuleBasedMoat(input: {
     kiDelta = clamp((rank[existing] - rank[ruleRating]) * 0.5, -KI_MOAT_DELTA_CAP, KI_MOAT_DELTA_CAP);
     if (kiDelta !== 0) notes.push(`KI-Beitrag ${kiDelta > 0 ? "+" : ""}${kiDelta.toFixed(1)} (Deckel ±${KI_MOAT_DELTA_CAP})`);
   }
+  let kiDeltaRoh: number | undefined;
+  let moatFaktor: number | undefined;
+  if (DCF_CALIBRATION.enabled) {
+    // ERGÄNZT bias-fixes.ts:499–505: moatFaktor=1 lässt den Nachlauf voll wirksam und weist ihn aus.
+    kiDeltaRoh = kiDelta;
+    moatFaktor = DCF_CALIBRATION.moatFaktor;
+    kiDelta = kiDeltaRoh * moatFaktor;
+  }
   const score = base + kiDelta;
   const rating: RuleMoat["rating"] = score >= 3 ? "Wide" : score >= 1 ? "Narrow" : "None";
-  return { baseScore: base, kiDelta, score, rating, notes };
+  const result: RuleMoat = { baseScore: base, kiDelta, score, rating, notes };
+  if (DCF_CALIBRATION.enabled) {
+    result.kiDeltaRoh = kiDeltaRoh;
+    result.moatFaktor = moatFaktor;
+  }
+  return result;
+}
+
+const MOAT_RANK: Record<Exclude<MoatBucket, "unknown">, number> = { none: 0, narrow: 1, moderate: 2, wide: 3 };
+
+/** Schwächere der beiden Moat-Angaben (unbekannte Werte zählen nicht). "n/v", wenn keine bekannt ist. */
+export function weakerMoatRating(a: string | null | undefined, b: string | null | undefined): string {
+  const known = [a, b]
+    .map(r => ({ r: String(r ?? ""), bucket: moatBucket(r) }))
+    .filter((x): x is { r: string; bucket: Exclude<MoatBucket, "unknown"> } => x.bucket !== "unknown");
+  if (known.length === 0) return "n/v";
+  return known.reduce((lo, x) => (MOAT_RANK[x.bucket] < MOAT_RANK[lo.bucket] ? x : lo)).r;
+}
+
+/**
+ * RSL-Historie aus der eigenen Kurshistorie: RSL_t = Close_t / Ø(Close der letzten 130 Tage) × 100.
+ * Liefert Perzentil (Anteil ≤ aktueller RSL) und z-Score der aktuellen RSL.
+ */
+export function rslHistoryStats(
+  prices: Array<{ date: string; close: number }> | null | undefined,
+  currentRsl: number | null,
+): { points: number; percentile: number | null; zScore: number | null } {
+  const asc = (Array.isArray(prices) ? prices : [])
+    .filter(p => p && typeof p.date === "string" && finite(p.close) && p.close > 0)
+    .sort((x, y) => x.date.localeCompare(y.date))
+    .map(p => p.close);
+  const w = TECH_MOAT_RSL_WINDOW;
+  const series: number[] = [];
+  let sum = 0;
+  for (let i = 0; i < asc.length; i++) {
+    sum += asc[i];
+    if (i >= w) sum -= asc[i - w];
+    if (i >= w - 1) series.push((asc[i] / (sum / w)) * 100);
+  }
+  if (!finite(currentRsl) || series.length < TECH_MOAT_RSL_HISTORY_MIN) {
+    return { points: series.length, percentile: null, zScore: null };
+  }
+  const below = series.filter(v => v <= currentRsl).length;
+  const mean = series.reduce((s, v) => s + v, 0) / series.length;
+  const sd = Math.sqrt(series.reduce((s, v) => s + (v - mean) ** 2, 0) / series.length);
+  return {
+    points: series.length,
+    percentile: below / series.length,
+    zScore: sd > 0 ? (currentRsl - mean) / sd : null,
+  };
+}
+
+export function evaluateTechMoatOverride(input: {
+  ma50AboveMA200: boolean | null | undefined;
+  rsl: number | null;
+  historicalPrices: Array<{ date: string; close: number }> | null | undefined;
+  ruleMoat: Pick<RuleMoat, "rating" | "score">;
+  llmMoatRating: string | null | undefined;
+}): TechMoatOverride {
+  const deathCross = typeof input.ma50AboveMA200 === "boolean" ? !input.ma50AboveMA200 : null;
+  const rsl = finite(input.rsl) && input.rsl > 0 ? input.rsl : null;
+  const rslWeak = rsl != null && rsl < TECH_MOAT_RSL_THRESHOLD;
+  const llm = input.llmMoatRating ? String(input.llmMoatRating) : null;
+  const effective = weakerMoatRating(input.ruleMoat.rating, llm);
+  const effBucket = moatBucket(effective);
+  const moatWeak = effBucket === "none" || effBucket === "narrow";
+  const active = deathCross === true && rslWeak && moatWeak;
+  const hist = rslHistoryStats(input.historicalPrices, rsl);
+  const capScore = active
+    ? (hist.percentile == null
+        ? TECH_MOAT_CAP_CEIL
+        : TECH_MOAT_CAP_FLOOR + hist.percentile * (TECH_MOAT_CAP_CEIL - TECH_MOAT_CAP_FLOOR))
+    : null;
+  const moatText = `Moat wirksam ${effective} (Regel ${input.ruleMoat.rating} ${input.ruleMoat.score.toFixed(1)}, KI ${llm ?? "n/v"})`;
+  const rslText = rsl == null ? "RSL n/a" : `RSL ${rsl.toFixed(1)}${hist.percentile != null ? ` (Perzentil ${(hist.percentile * 100).toFixed(0)} %)` : ""}`;
+  const dcText = deathCross == null ? "Technik n/a" : deathCross ? "Death Cross" : "kein Death Cross";
+  return {
+    active,
+    deathCross,
+    rsl,
+    rslThreshold: TECH_MOAT_RSL_THRESHOLD,
+    rslPercentile: hist.percentile,
+    rslZScore: hist.zScore,
+    rslHistoryPoints: hist.points,
+    ruleMoatRating: input.ruleMoat.rating,
+    ruleMoatScore: input.ruleMoat.score,
+    llmMoatRating: llm,
+    effectiveMoatRating: effective,
+    moatWeak,
+    capScore,
+    detail: active
+      ? `${dcText} + ${rslText} < ${TECH_MOAT_RSL_THRESHOLD} + ${moatText} → Gesamtscore höchstens ${capScore!.toFixed(2)} (NEUTRAL)`
+      : `nicht aktiv: ${dcText}, ${rslText}, ${moatText}`,
+  };
 }
 
 function median(values: number[]): number | null {
@@ -542,6 +698,23 @@ function emptyPayload(data: Partial<StockAnalysis>, reason: string): BiasFixPayl
     catalystAdjustment: 0,
     overallScore: 5,
     overallRating: "NEUTRAL",
+    overallScoreUncapped: 5,
+    techMoatOverride: {
+      active: false,
+      deathCross: null,
+      rsl: null,
+      rslThreshold: TECH_MOAT_RSL_THRESHOLD,
+      rslPercentile: null,
+      rslZScore: null,
+      rslHistoryPoints: 0,
+      ruleMoatRating: "n/v",
+      ruleMoatScore: 0,
+      llmMoatRating: data.moatAssessment?.overallRating ?? data.moatRating ?? null,
+      effectiveMoatRating: "n/v",
+      moatWeak: false,
+      capScore: null,
+      detail: `nicht aktiv: ${reason}`,
+    },
     redFlags: [reason],
     narrative: [
       `${data.companyName || data.ticker || "Titel"}: Bias-Basis nicht berechenbar (${reason}).`,
@@ -554,6 +727,9 @@ function emptyPayload(data: Partial<StockAnalysis>, reason: string): BiasFixPayl
 }
 
 export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
+  if (data?.dcfNaReason === "FX-Kurs nicht verfügbar") {
+    return emptyPayload(data, data.dcfNaReason);
+  }
   if (!data?.sectorProfile?.growthAssumptions || !Array.isArray(data.historicalPrices)) {
     return emptyPayload(data, "Sektorprofil oder Kurshistorie fehlt");
   }
@@ -561,7 +737,10 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
   const unadjusted = calculateFCFFDCF(baseParams);
   const price = finite(data.currentPrice) && data.currentPrice > 0 ? data.currentPrice : 0;
   const dcfUpside = price > 0 ? (unadjusted.perShare / price - 1) * 100 : 0;
-  const analyst = finite(data.analystPT?.median) ? data.analystPT.median : price;
+  // JOB D2: Kursziel 0 (FMP ohne Targets, analyze-route `?? 0`) ist kein echtes Ziel — gleiche Regel wie
+  // targetUpsidePct/computeDcfVsMarketDivergence (PT > 0 und endlich). Ohne Ziel greift der bestehende
+  // Fallback auf den Kurs (Analyst-Upside 0 %) statt -100 % und damit eines fast immer aktiven dcf_divergence-Triggers.
+  const analyst = finite(data.analystPT?.median) && data.analystPT.median > 0 ? data.analystPT.median : price;
   const analystUpside = price > 0 ? (analyst / price - 1) * 100 : 0;
   const totalEd = (data.risks ?? []).reduce((s, r) => s + (finite(r.expectedDamage) ? r.expectedDamage : 0), 0);
   const moat = ruleMoatFromAnalysis(data);
@@ -594,6 +773,7 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
     }
   }
 
+  const calibrationPreview = dcfCalibrationPreview(data);
   const facts: BiasFacts = {
     totalExpectedDamagePct: totalEd,
     moatRating: moat.rating,
@@ -629,6 +809,18 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
       })
     : unadjusted;
   const decisionUpside = price > 0 ? (decision.perShare / price - 1) * 100 : 0;
+  const calibration = calibrationPreview
+    ? withBiasOverlay(calibrationPreview, {
+        biasUpliftAppliedPp: adj.waccUpliftPp,
+        biasUpliftReplacedPp: 0,
+        growthFactor: adj.growthFactor,
+        g1AfterBias: adj.switched ? adj.revenueGrowthP1 : calibrationPreview.g1After,
+        tvSharePct: decision.enterpriseValue > 0 ? (decision.pvTerminal / decision.enterpriseValue) * 100 : null,
+        moatKiDeltaRoh: moat.kiDeltaRoh ?? null,
+        moatFaktor: moat.moatFaktor ?? null,
+        moatKiApplied: DCF_CALIBRATION.enabled ? moat.kiDelta : null,
+      })
+    : undefined;
   const pestelFactor = pestelDampeningFactor(pestelScore);
   const mult = moatMultiplier(moat.rating);
   const quant = clamp(5 + decisionUpside / 20, 0, 10);
@@ -641,6 +833,15 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
     technicalComponent: facts.technicalComponent,
     positiveGbPct: positiveGbSum,
   });
+  const techMoat = evaluateTechMoatOverride({
+    ma50AboveMA200: data.technicalIndicators?.currentStatus?.ma50AboveMA200,
+    rsl: baseParams.rsl ?? null,
+    historicalPrices: data.historicalPrices,
+    ruleMoat: moat,
+    llmMoatRating: data.moatAssessment?.overallRating ?? data.moatRating ?? null,
+  });
+  const overallScore = techMoat.capScore != null ? Math.min(score.overallScore, techMoat.capScore) : score.overallScore;
+  const overallRating = overallScore === score.overallScore ? score.overallRating : overallRatingFromScore(overallScore);
   const politicalGovMention = facts.politicalExposureHigh && facts.governmentExposurePct >= 25;
   const redFlags: string[] = [];
   if (moat.rating === "None") redFlags.push("Kein Moat");
@@ -649,6 +850,7 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
   if (finite(facts.managementScore) && facts.managementScore < 4) redFlags.push(`Management-Score ${facts.managementScore.toFixed(1)}`);
   if (facts.governmentExposurePct >= 25) redFlags.push(`Government Exposure ${facts.governmentExposurePct.toFixed(0)}%`);
   if (adj.triggers.find(t => t.id === "dcf_divergence")?.active) redFlags.push("DCF-Upside weicht stark vom Analysten-Upside ab");
+  if (techMoat.active) redFlags.push(`Tech-Moat-Override: ${techMoat.detail}`);
 
   const tech = data.technicalIndicators?.currentStatus;
   const techSentence = !tech
@@ -697,11 +899,14 @@ export function buildBiasDecision(data: StockAnalysis): BiasFixPayload {
     thesisAdjustment: score.thesisAdjustment,
     technicalComponent: score.technicalComponent,
     catalystAdjustment: score.catalystAdjustment,
-    overallScore: score.overallScore,
-    overallRating: score.overallRating,
+    overallScore,
+    overallRating,
+    overallScoreUncapped: score.overallScore,
+    techMoatOverride: techMoat,
     redFlags,
     narrative: narrative.slice(0, 5),
     politicalGovMention,
+    ...(calibration ? { calibration } : {}),
   };
 }
 
