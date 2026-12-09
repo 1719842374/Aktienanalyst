@@ -19,9 +19,11 @@ export const FRAGILITY_REFERENCE_VERSION = "v1";
 /** Sichtbarer Soll-Satz, solange kein eingefrorenes Set vorliegt. Nicht abkürzen. */
 export const FRAGILITY_REFERENCE_MISSING = "n/a – Referenzset v1 fehlt";
 export const FRAGILITY_PORTER_MISSING = "Porter-Score fehlt";
-/** Spec §12 Punkt 1. sec-llm ist für die Formel nicht freigegeben. */
+/** Der Fragilitäts-Parser ruft kein LLM. sec-llm bleibt aus, solange dieses Flag false ist. */
 export const FRAGILITY_SEC_LLM_APPROVED = false;
 export const FRAGILITY_SEC_LLM_REASON = "nur KI-extrahiert vorhanden, nicht freigegeben";
+/** Cache-Treffer warten nicht auf das Filing. Der nächste Analyse-Lauf liest K3. */
+export const FRAGILITY_K3_DEFERRED = "Kundenkonzentration wird beim nächsten Analyse-Lauf aus dem 10-K/20-F (XBRL) gelesen.";
 
 export const FRAGILITY_COMPONENT_KEYS = ["k1", "k2", "k3", "k4"] as const;
 export type FragilityKey = (typeof FRAGILITY_COMPONENT_KEYS)[number];

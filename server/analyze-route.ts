@@ -156,7 +156,7 @@ import {
 // module, see server/sec-segments.ts for the full fallback-chain rationale.
 import { fetchSecBusinessSegments } from "./sec-segments";
 import { diskResearcherGet, diskResearcherSet, diskCacheGet, diskCacheSet, diskCacheDelete } from "./disk-cache";
-import { attachFragility, responseWithFragility } from "./fragility-attach";
+import { buildFragilityForAnalysis, responseWithFragility } from "./fragility-attach";
 import {
   findFiscalResearchMatches,
   allocateProgramToFcf,
@@ -1965,7 +1965,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const geoSegmentsNote = geographicDedupNote(geoCrossRemoved);
       // Fragilität nach der Geo-Bereinigung. Nur Anzeige. Cache-Treffer
       // laufen oben zurück und bekommen das Feld nicht nachgerechnet.
-      const fragility = attachFragility({
+      const fragility = await buildFragilityForAnalysis({
         revenueSegments,
         geoSegments: geoWithoutOverlap,
         revenueSegmentsSource,

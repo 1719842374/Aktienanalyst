@@ -14,6 +14,7 @@ import { attachFragility, buildFragilityShell } from "../server/fragility-attach
 import {
   FRAGILITY_PORTER_MISSING,
   FRAGILITY_REFERENCE_MISSING,
+  FRAGILITY_SEC_LLM_APPROVED,
   FRAGILITY_SEC_LLM_REASON,
   fragilityIndexValue,
   mapRevenueSegmentSource,
@@ -64,6 +65,7 @@ const shell = buildFragilityShell({
   porterForces: forces([2, 2, 3, 2, 3]),
   revenueSegmentsSource: "fmp",
   revenueSegments: [{ name: "iPhone", revenue: 1, percentage: 50, source: "fmp" }],
+  reference: null,
 });
 check("Index bleibt n/a", shell.status === "na" && shell.value === null && shell.level === null);
 check("Grund ist das fehlende Set", shell.naReason === FRAGILITY_REFERENCE_MISSING);
@@ -72,17 +74,27 @@ check("K4 trägt die Abbildung und zählt im Gewicht", shell.components.k4.statu
 check("K4 ohne Diagnose-Felder", !("diagnosticOnly" in shell.components.k4) && !("raw" in shell.components.k4));
 check("K1 ohne Perzentil", shell.components.k1.status === "na" && shell.components.k1.percentile === null);
 
-const missingPorter = buildFragilityShell({ porterForces: [] });
+const missingPorter = buildFragilityShell({ porterForces: [], reference: null });
 check("Ohne Porter-Score ist K4 n/a mit Grund", missingPorter.components.k4.status === "na" && missingPorter.components.k4.reason === FRAGILITY_PORTER_MISSING);
 
 const llm = buildFragilityShell({
   revenueSegmentsSource: "sec",
   revenueSegments: [{ name: "A", revenue: 1, percentage: 100, source: "sec" }],
   porterForces: forces([3, 3, 3, 3, 3]),
+  reference: null,
 });
 check("sec wird zu sec-llm", mapRevenueSegmentSource("sec") === "sec-llm" && llm.components.k1.source === "sec-llm");
-check("sec-llm ist nicht freigegeben", llm.components.k1.reason === FRAGILITY_SEC_LLM_REASON && llm.components.k1.percentile === null);
+check("sec-llm ist nicht freigegeben", FRAGILITY_SEC_LLM_APPROVED === false && llm.components.k1.reason === FRAGILITY_SEC_LLM_REASON && llm.components.k1.percentile === null);
 check("Auch dann bleibt der Index beim fehlenden Set", llm.naReason === FRAGILITY_REFERENCE_MISSING && llm.value === null);
+const llmLive = buildFragilityShell({
+  revenueSegmentsSource: "sec",
+  revenueSegments: [{ name: "A", revenue: 1, percentage: 100, source: "sec" }],
+  porterForces: forces([3, 3, 3, 3, 3]),
+});
+check(
+  "Auch mit Set bleibt sec-llm ohne Perzentil",
+  llmLive.components.k1.source === "sec-llm" && llmLive.components.k1.percentile === null && llmLive.components.k1.reason === FRAGILITY_SEC_LLM_REASON,
+);
 check("Soll-Satz exakt", FRAGILITY_REFERENCE_MISSING === "n/a – Referenzset v1 fehlt");
 
 const withoutK1 = fragilityIndexValue({
@@ -120,7 +132,7 @@ console.log("\n=== MSFT-Fixture, falls Porter-Kräfte drin sind ===");
   } else {
     const shown = fromFixture.averageThreat.toFixed(1);
     console.log(`  · MSFT Porter-Avg. ${shown} / 5 → K4 ${fromFixture.fragility.toFixed(1)} (Kräfte ${fromFixture.forceCount})`);
-    const via = buildFragilityShell({ porterForces: porter });
+    const via = buildFragilityShell({ porterForces: porter, reference: null });
     check("MSFT-K4 folgt der Abbildung", via.components.k4.percentile === fromFixture.fragility);
   }
 }
@@ -136,7 +148,7 @@ for (const ticker of ["AAPL", "NVO", "ASML", "TM"]) {
       continue;
     }
     console.log(`  · ${ticker} Porter-Avg. ${fromFixture.averageThreat.toFixed(1)} / 5 → K4 ${fromFixture.fragility.toFixed(1)}`);
-    check(`${ticker} K4 aus der Fixture`, buildFragilityShell({ porterForces: raw.moatAssessment?.porterForces }).components.k4.percentile === fromFixture.fragility);
+    check(`${ticker} K4 aus der Fixture`, buildFragilityShell({ porterForces: raw.moatAssessment?.porterForces, reference: null }).components.k4.percentile === fromFixture.fragility);
   } catch {
     console.log(`  · ${ticker}: keine Analyse-Fixture im Repo, kein Live-Lauf`);
   }

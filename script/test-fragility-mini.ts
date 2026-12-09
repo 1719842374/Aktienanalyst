@@ -63,7 +63,7 @@ console.log("\n=== Mini ===");
   check("38,8 gerundet grün", low.includes(">39<") && low.includes("text-emerald-500"));
   check("Grenze P50 gelb, knapp darunter grün", markup(ready(50, "mid")).includes("text-amber-500") && markup(ready(49.9, "low")).includes("text-emerald-500"));
 
-  const shell = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }] });
+  const shell = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }], reference: null });
   const na = markup(shell, false, "below");
   check("n/a mit Kurzgrund", na.includes("n/a – Referenzset v1 fehlt") && na.includes('data-layout="below"') && na.includes("w-full"));
   check("n/a bleibt klickbar", na.includes("Zur Sektion Fragilitätsindex springen"));
@@ -102,7 +102,7 @@ console.log("\n=== Executive Summary rendert das Element ===");
   const withHeadline = {
     ...raw,
     execSummary: { headline: "MSFT hält die Marge im Kerngeschäft." },
-    fragility: buildFragilityShell({ porterForces: raw.moatAssessment?.porterForces }),
+    fragility: buildFragilityShell({ porterForces: raw.moatAssessment?.porterForces, reference: null }),
   };
   let jumped = 0;
   const client = new QueryClient();

@@ -50,6 +50,7 @@ console.log("\n=== Cache-Treffer hängt nur die Hülle an ===");
   const route = readFileSync("server/analyze-route.ts", "utf8");
   check("L1-Treffer", route.includes("return res.json(responseWithFragility(cached!.result))"));
   check("Disk-Treffer", route.includes("return res.json(responseWithFragility(served))"));
+  check("Cache-Treffer wartet nicht auf responseWithFragility", !route.includes("await responseWithFragility"));
   const disk = readFileSync("server/disk-cache.ts", "utf8");
   check("CACHE_SCHEMA_VERSION unangetastet", disk.includes('CACHE_SCHEMA_VERSION = "2026-08-29-v2"'));
   const moatFn = route.slice(route.indexOf("function scoreMoat"), route.indexOf("function scoreMoat") + 2500);
@@ -89,7 +90,16 @@ console.log("\n=== MSFT mit und ohne Feld ===");
   check("PDF-Entry gleich", JSON.stringify(fazitEntryForExport(raw as never)) === JSON.stringify(fazitEntryForExport(withField as never)));
   check("scoring.finalScore unberührt", raw.scoring?.finalScore === withField.scoring?.finalScore);
   console.log(`  · MSFT Score ${biasA.overallScore} · Rating ${biasA.overallRating} · Ampel ${fazitA.rating}`);
-  const wrapped = responseWithFragility(raw);
+  let customerLoads = 0;
+  const cacheStarted = Date.now();
+  const wrapped = responseWithFragility(raw, {
+    loadCustomers: async () => {
+      customerLoads += 1;
+      await new Promise((resolve) => setTimeout(resolve, 55_000));
+      return { customers: [], sourceLabel: null, reason: "Test ohne Filing" };
+    },
+  });
+  check("Cache-Hülle blockiert nicht auf dem Filing", Date.now() - cacheStarted < 50 && customerLoads === 0, `${Date.now() - cacheStarted} ms, Aufrufe ${customerLoads}`);
   const { fragility: _added, ...rest } = wrapped;
   check("Cache-Hülle lässt alle übrigen Felder byte-gleich", JSON.stringify(rest) === before);
 }

@@ -1,0 +1,321 @@
+{
+  "version": "v1",
+  "createdAt": "2026-12-09",
+  "mainSha": "b29c122cdbc985f8ce383dfc0175a1eb7ff8463d",
+  "origin": "script/build-fragility-reference-set.ts. K1 n=33: kuratiertes Filing vor FMP-Produktzeilen, sonst feinste XBRL-Aufteilung (eine Summenzeile fällt weg). K2 n=40: FMP-Regionen, sonst XBRL-Geografie. K3 n=14: HHI-Untergrenze Σ s² der im 10-K/20-F belegten Großkundenanteile. Großhändler zählen. Forderungen und Sammelzeilen ohne Einzelanteil zählen nicht. Perzentil = empirische Verteilungsfunktion, der eigene Ticker ist bei der Einordnung aus der Vergleichsreihe. Schwellen = P50 und P75 des Index aus K1–K3. K4 Porter ist live und nicht in dieser Verteilung. FMP-Abruf war nicht erreichbar (HTTP nicht 200). K1/K2 ohne Kuratierung kommen aus dem Filing. Basis-Commit origin/main b29c122cdbc985f8ce383dfc0175a1eb7ff8463d.",
+  "percentile": "empiricalCdf",
+  "measures": {
+    "k1": "normalizedHhi",
+    "k2": "normalizedHhi",
+    "k3": "hhiFloor"
+  },
+  "yellowPctl": 50,
+  "redPctl": 75,
+  "thresholds": {
+    "yellow": 52.32371794871795,
+    "red": 64.90384615384615
+  },
+  "nIndex": 9,
+  "rows": [
+    {
+      "ticker": "AAPL",
+      "k1": 0.20388043641246542,
+      "k2": 0.07069320532526667,
+      "k3": null
+    },
+    {
+      "ticker": "MSFT",
+      "k1": 0.16919479084230254,
+      "k2": 0.0008631082918073574,
+      "k3": null
+    },
+    {
+      "ticker": "GOOGL",
+      "k1": null,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "AMZN",
+      "k1": 0.12034085615871729,
+      "k2": 0.3731491574823999,
+      "k3": null
+    },
+    {
+      "ticker": "NVDA",
+      "k1": 0.5107726098716756,
+      "k2": 0.3696310747137191,
+      "k3": 0.068
+    },
+    {
+      "ticker": "META",
+      "k1": 0.9565545849431918,
+      "k2": 0.05478456018508596,
+      "k3": null
+    },
+    {
+      "ticker": "AVGO",
+      "k1": 0.16317365948396456,
+      "k2": 0.03018839093457501,
+      "k3": 0.1024
+    },
+    {
+      "ticker": "JPM",
+      "k1": null,
+      "k2": 0.48091190573145176,
+      "k3": null
+    },
+    {
+      "ticker": "JNJ",
+      "k1": 0.07980311590721567,
+      "k2": 0.01997027790444017,
+      "k3": 0.08387
+    },
+    {
+      "ticker": "XOM",
+      "k1": null,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "CAT",
+      "k1": 0.7978195926617668,
+      "k2": 0.1564591999413368,
+      "k3": null
+    },
+    {
+      "ticker": "WMT",
+      "k1": null,
+      "k2": 0.3967132912996689,
+      "k3": null
+    },
+    {
+      "ticker": "KO",
+      "k1": 0.035109821532931296,
+      "k2": 0.04082859376334236,
+      "k3": 0.010000000000000002
+    },
+    {
+      "ticker": "NVO",
+      "k1": 0.1839069240849575,
+      "k2": 0.22186156493060286,
+      "k3": 0.10490000000000001
+    },
+    {
+      "ticker": "ASML",
+      "k1": 0.16328488996270366,
+      "k2": 0.10251452629133662,
+      "k3": null
+    },
+    {
+      "ticker": "SAP",
+      "k1": 0.1565229183896502,
+      "k2": 0.08126578686200377,
+      "k3": null
+    },
+    {
+      "ticker": "SHEL",
+      "k1": 0.12104721822762697,
+      "k2": 0.05444711616634194,
+      "k3": null
+    },
+    {
+      "ticker": "AZN",
+      "k1": null,
+      "k2": 0.14282422330688269,
+      "k3": null
+    },
+    {
+      "ticker": "NSRGY",
+      "k1": 0.04563975239134925,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "TM",
+      "k1": 0.7068350995707648,
+      "k2": 0.03273118142356215,
+      "k3": null
+    },
+    {
+      "ticker": "SONY",
+      "k1": null,
+      "k2": 0.05027895297287502,
+      "k3": null
+    },
+    {
+      "ticker": "TSM",
+      "k1": 0.3064073304020484,
+      "k2": 0.48449158997501907,
+      "k3": 0.065
+    },
+    {
+      "ticker": "BHP",
+      "k1": null,
+      "k2": 0.28594540141133235,
+      "k3": null
+    },
+    {
+      "ticker": "UL",
+      "k1": 0.0008118703379331738,
+      "k2": 0.11111444862938358,
+      "k3": null
+    },
+    {
+      "ticker": "PG",
+      "k1": null,
+      "k2": null,
+      "k3": 0.0256
+    },
+    {
+      "ticker": "PEP",
+      "k1": null,
+      "k2": 0.276992120792496,
+      "k3": null
+    },
+    {
+      "ticker": "HD",
+      "k1": 0.8673844093837917,
+      "k2": 0.7191638977514363,
+      "k3": null
+    },
+    {
+      "ticker": "ORCL",
+      "k1": 0.06385375351406619,
+      "k2": 0.2504280479478697,
+      "k3": null
+    },
+    {
+      "ticker": "MCD",
+      "k1": 0.14110735601656996,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "NKE",
+      "k1": 0.36015150181368777,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "UNH",
+      "k1": null,
+      "k2": null,
+      "k3": 0.1936
+    },
+    {
+      "ticker": "LIN",
+      "k1": 0.13476447479772521,
+      "k2": 0.14949212140309434,
+      "k3": null
+    },
+    {
+      "ticker": "AMD",
+      "k1": null,
+      "k2": 0.03243500749117615,
+      "k3": null
+    },
+    {
+      "ticker": "QCOM",
+      "k1": null,
+      "k2": null,
+      "k3": 0.0884
+    },
+    {
+      "ticker": "MU",
+      "k1": 0.442587874596717,
+      "k2": 0.42263540892976625,
+      "k3": null
+    },
+    {
+      "ticker": "INTC",
+      "k1": null,
+      "k2": 0.023392575335964595,
+      "k3": 0.0649
+    },
+    {
+      "ticker": "AMAT",
+      "k1": null,
+      "k2": 0.07666258771855883,
+      "k3": 0.0586
+    },
+    {
+      "ticker": "LRCX",
+      "k1": 0.07920066577001861,
+      "k2": 0.08934818047753114,
+      "k3": 0.0769
+    },
+    {
+      "ticker": "TXN",
+      "k1": 0.48064086191571215,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "LLY",
+      "k1": 0.7577350051697982,
+      "k2": 0.3588384780054766,
+      "k3": 0.16000000000000003
+    },
+    {
+      "ticker": "PFE",
+      "k1": null,
+      "k2": 0.16017759273047805,
+      "k3": null
+    },
+    {
+      "ticker": "MRK",
+      "k1": null,
+      "k2": 0.2709889428848944,
+      "k3": null
+    },
+    {
+      "ticker": "ABBV",
+      "k1": null,
+      "k2": null,
+      "k3": null
+    },
+    {
+      "ticker": "AMGN",
+      "k1": 0.028417053426373167,
+      "k2": 0.19160719010036242,
+      "k3": 0.21410000000000004
+    },
+    {
+      "ticker": "BA",
+      "k1": 0.4687174151576352,
+      "k2": 0.25315449488481867,
+      "k3": null
+    },
+    {
+      "ticker": "LMT",
+      "k1": 0.448504415085726,
+      "k2": 0.42346827408989307,
+      "k3": null
+    },
+    {
+      "ticker": "RTX",
+      "k1": 0.11205755012736811,
+      "k2": 0.1988585695334382,
+      "k3": null
+    },
+    {
+      "ticker": "DE",
+      "k1": 0.6130259350980125,
+      "k2": 0.19301489265795407,
+      "k3": null
+    },
+    {
+      "ticker": "HON",
+      "k1": 0.09578530692505005,
+      "k2": 0.13908397469256667,
+      "k3": null
+    },
+    {
+      "ticker": "CRM",
+      "k1": 0.029415329137731726,
+      "k2": 0.24674303149673377,
+      "k3": null
+    }
+  ]
+}

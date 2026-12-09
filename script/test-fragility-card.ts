@@ -118,6 +118,7 @@ console.log("\n=== Karte, Zustände ===");
       { name: "Rivalität", rating: "Medium", score: 3, reasoning: "" },
       { name: "Lieferanten", rating: "Low", score: 2, reasoning: "" },
     ],
+    reference: null,
   });
   const shellHtml = html(shell);
   check("Hülle: n/a Referenzset und K4 sichtbar", stateOf(shellHtml) === "na" && shellHtml.includes("n/a – Referenzset v1 fehlt") && shellHtml.includes("Porter-Avg.") && shellHtml.includes('data-testid="fragility-coverage"'));
