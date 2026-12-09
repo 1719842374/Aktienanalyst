@@ -66,16 +66,13 @@ export function missingAddedPeers(activeAdd: readonly string[], peers: ReadonlyA
 // Auftrag 09.08.2026 ("Peer-Liste nachziehbar"): onOverridesChange ist optional
 // -- Aufrufer ohne den Callback (falls je vorhanden) sehen weiterhin nur die
 // reine Tabelle, keine Verhaltensaenderung. Additiv, kein Ersatz bestehender Props.
-export default function PeerComparison({ data, onOverridesChange, kiPeers = [], peerBusy = false, peerAddNotice = null, peerAddError = null, peerLoadingHint = "Peer wird geladen…" }: {
+export default function PeerComparison({ data, onOverridesChange, kiPeers = [], peerBusy = false }: {
   data: StockAnalysis;
   onOverridesChange?: (overrides: { add: string[]; remove: string[] }) => void;
   /** Session-only KI names. FMP metrics stay on the side list, not in the scored table. */
   kiPeers?: PeerNaFill[];
-  /** True while a peer add or a full re-analyze with overrides is in flight. */
+  /** True while the parent re-runs /api/analyze with the new peer overrides. */
   peerBusy?: boolean;
-  peerAddNotice?: string | null;
-  peerAddError?: string | null;
-  peerLoadingHint?: string;
 }) {
   const pc = data.peerComparison;
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
@@ -168,9 +165,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
       visibleCapReached={visibleCapReached}
       addCapReached={addCapReached}
       peerBusy={peerBusy}
-      peerLoadingHint={peerLoadingHint}
-      notice={localNotice || peerAddNotice}
-      error={peerAddError}
+      notice={localNotice}
       notAdopted={peerBusy ? [] : notAdopted}
       onDropAdd={handleDropAdd}
     />
@@ -517,7 +512,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   );
 }
 
-export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, hasOverrides, capReached, visibleCapReached = capReached, addCapReached = false, peerBusy, peerLoadingHint = "Peer wird geladen…", notice = null, error = null, notAdopted, onDropAdd }: {
+export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, hasOverrides, capReached, visibleCapReached = capReached, addCapReached = false, peerBusy, notice = null, notAdopted, onDropAdd }: {
   addInput: string;
   setAddInput: (v: string) => void;
   onAdd: () => void;
@@ -527,9 +522,7 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
   visibleCapReached?: boolean;
   addCapReached?: boolean;
   peerBusy: boolean;
-  peerLoadingHint?: string;
   notice?: string | null;
-  error?: string | null;
   notAdopted: string[];
   onDropAdd?: (ticker: string) => void;
 }) {
@@ -558,7 +551,7 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
         {peerBusy && (
           <span className="text-[10px] text-primary flex items-center gap-1" data-testid="peer-add-loading" role="status">
             <Loader2 className="w-3 h-3 animate-spin" />
-            {peerLoadingHint}
+            Peer wird geladen…
           </span>
         )}
         <button
@@ -579,9 +572,6 @@ export function PeerOverrideControls({ addInput, setAddInput, onAdd, onReset, ha
       </div>
       {notice && (
         <div className="text-[10px] text-amber-500" role="status" data-testid="peer-add-notice">{notice}</div>
-      )}
-      {error && (
-        <div className="text-[10px] text-red-500" role="alert" data-testid="peer-add-error">{error}</div>
       )}
       {notAdopted.length > 0 && (
         <div

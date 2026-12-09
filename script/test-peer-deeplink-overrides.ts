@@ -5,8 +5,8 @@
  *
  * Regressionstest mit dem ECHTEN Dashboard (react-dom createRoot + React.act auf script/lib/fake-dom),
  * gemocktem fetch und echter Handler-Kette: Eingabe/Buttons in PeerComparison → Section7 →
- * Dashboard.onPeerOverridesChange. Ein neuer Peer geht an POST /api/analyze/:ticker/peer-append
- * (ein Request, kein force-Analyze). Entfernen und Reset bleiben POST /api/analyze.
+ * Dashboard.onPeerOverridesChange. Ein Duplikat löst keinen weiteren Request aus.
+ * Ein neuer Peer, Entfernen und Reset gehen an POST /api/analyze (startAnalyze).
  * Gegenprobe: mit dem alten Dashboard (ohne Ticker-Sync in startAnalyze) 0 Requests nach dem Klick.
  *
  * Ausfuehren: npx tsx --tsconfig script/tsconfig.jsx.json script/test-peer-deeplink-overrides.ts
@@ -29,19 +29,6 @@ const posts: any[] = [];
 const urls: string[] = [];
 (globalThis as any).fetch = async (input: any, init: any = {}) => {
   const url = String(input);
-  if ((init.method ?? "GET") === "POST" && url.includes("/peer-append")) {
-    const body = JSON.parse(init.body);
-    urls.push(url);
-    posts.push(body);
-    const resp = {
-      ok: true,
-      adopted: true,
-      notice: null,
-      reason: null,
-      analysis: { ...fixture, ticker: "MSFT", activePeerOverrides: body.peerOverrides ?? { add: [], remove: [] } },
-    };
-    return new Response(JSON.stringify(resp), { status: 200, headers: { "content-type": "application/json" } });
-  }
   if (url.includes("/api/analyze") && (init.method ?? "GET") === "POST") {
     const body = JSON.parse(init.body);
     urls.push(url);
@@ -100,7 +87,7 @@ async function main() {
   // Peer-Add über die echte Eingabe + Button
   await ui(() => hostProps(findByTestId(c, "input-peer-add"))?.onChange({ target: { value: "LLY" } }));
   await ui(() => hostProps(findByTestId(c, "button-peer-add"))?.onClick());
-  check("Peer-Add nach Deep-Link → ein peer-append für LLY, kein force-Analyze", posts.length === 2 && urls[1].includes("/peer-append") && posts[1]?.add === "LLY" && JSON.stringify(posts[1]?.peerOverrides) === JSON.stringify({ add: ["LLY"], remove: [] }) && posts[1]?.force == null, JSON.stringify(posts.slice(1)));
+  check("Peer-Add nach Deep-Link → genau 1 POST /api/analyze mit add:[LLY]", posts.length === 2 && urls[1].includes("/api/analyze") && !urls[1].includes("peer-append") && JSON.stringify(posts[1]?.peerOverrides) === JSON.stringify({ add: ["LLY"], remove: [] }) && posts[1]?.force === true, JSON.stringify(posts.slice(1)));
   check("Overrides in localStorage gespeichert", localStorage.getItem("aktienanalyst.peerOverrides.v1:MSFT") === JSON.stringify({ add: ["LLY"], remove: [] }), String(localStorage.getItem("aktienanalyst.peerOverrides.v1:MSFT")));
   // Peer-Remove über das „×“ der Zeile
   await ui(() => hostProps(findBy(c, e => e.attributes.title === "ORCL aus Peer-Liste entfernen"))?.onClick());
@@ -118,7 +105,7 @@ async function main() {
   check("Reload: 1 Request mit gespeicherten Overrides", posts.length === 1 && posts[0].ticker === "MSFT" && JSON.stringify(posts[0].peerOverrides) === JSON.stringify({ add: ["LLY"], remove: [] }), JSON.stringify(posts));
   await ui(() => hostProps(findByTestId(c, "input-peer-add"))?.onChange({ target: { value: "JNJ" } }));
   await ui(() => hostProps(findByTestId(c, "button-peer-add"))?.onClick());
-  check("Peer-Add nach Reload → ein peer-append für JNJ, LLY bleibt", posts.length === 2 && urls[1].includes("/peer-append") && posts[1]?.add === "JNJ" && JSON.stringify(posts[1]?.peerOverrides) === JSON.stringify({ add: ["LLY", "JNJ"], remove: [] }) && posts[1]?.force == null, JSON.stringify(posts.slice(1)));
+  check("Peer-Add nach Reload → genau 1 POST /api/analyze mit add:[JNJ,LLY]", posts.length === 2 && urls[1].includes("/api/analyze") && !urls[1].includes("peer-append") && JSON.stringify(posts[1]?.peerOverrides) === JSON.stringify({ add: ["JNJ", "LLY"], remove: [] }) && posts[1]?.force === true, JSON.stringify(posts.slice(1)));
   await ui(() => hostProps(findByTestId(c, "button-peer-reset"))?.onClick());
   check("Reset nach Reload → Request ohne peerOverrides, localStorage geleert", posts.length === 3 && !("peerOverrides" in posts[2]) && localStorage.getItem("aktienanalyst.peerOverrides.v1:MSFT") === JSON.stringify({ add: [], remove: [] }), JSON.stringify(posts.slice(2)));
   quiet(); await act(async () => { root.unmount(); }); loud();

@@ -6,7 +6,6 @@ import { TAM_NA_SHARE_WARN, applicableTamNaFills, countKiFilledCells, countScope
 import { useSegmentGrowth } from "../../hooks/useSegmentGrowth";
 import { calculatedGrowth, growthTitle } from "./SegmentGrowthReadout";
 import { PEER_NA_INCOMPLETE_ERROR, PEER_NA_NOTE, peerFillClosesGap, peersNeeded, type PeerNaFill } from "../../../../shared/peer-na-fill";
-import { peerLoadingLabel, peerTimeoutMs, recordPeerCallMs } from "../../../../shared/peer-latency";
 import { formatNumber } from "../../lib/formatters";
 import { isYahooOnly } from "../../../../shared/data-source";
 import { apiRequest } from "../../lib/queryClient";
@@ -22,12 +21,9 @@ interface Props {
   /** #258: Ticker, dessen Peer-Overrides nach einem 400 verworfen wurden (Hinweis), sonst null. */
   peerResetNotice?: string | null;
   onDismissPeerResetNotice?: () => void;
-  peerAddNotice?: string | null;
-  peerAddError?: string | null;
-  peerLoadingHint?: string;
 }
 
-export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerResetNotice = null, onDismissPeerResetNotice, peerAddNotice = null, peerAddError = null, peerLoadingHint }: Props) {
+export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerResetNotice = null, onDismissPeerResetNotice }: Props) {
   // Use TTM sector avg for TTM stock P/E, and forward sector avg for forward stock P/E
   // Fallback: if backend didn't ship sectorAvgForwardPE (older cached payloads), fall back to TTM to avoid NaN
   const sectorFwdPE = data.sectorAvgForwardPE > 0 ? data.sectorAvgForwardPE : data.sectorAvgPE;
@@ -184,7 +180,6 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
     setPeerKiLoading(true);
     setPeerKiError(null);
     const existingPeers = (data.peerComparison?.peers ?? []).map((p) => p.ticker);
-    const started = Date.now();
     try {
       const res = await apiRequest("POST", `/api/analyze/${encodeURIComponent(data.ticker)}/peer-na-fill`, {
         companyName: data.companyName,
@@ -193,10 +188,9 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
         description: data.description,
         existingPeers,
         relativeApplies: data.peerSet?.relativeApplies ?? null,
-      }, peerTimeoutMs("peer-na-fill"));
+      });
       let json: { fills?: PeerNaFill[]; error?: string; note?: string } | null = null;
       try { json = await res.json(); } catch { json = null; }
-      recordPeerCallMs("peer-na-fill", Date.now() - started);
       if (requestId !== peerKiRequest.current) return;
       const fills = Array.isArray(json?.fills) ? json.fills : [];
       if (!res.ok || fills.length === 0 || !peerFillClosesGap(fills, existingPeers.length)) {
@@ -211,7 +205,6 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
       }
       setPeerKiFills(next.slice(0, peerGap));
     } catch (err: unknown) {
-      recordPeerCallMs("peer-na-fill", Date.now() - started);
       if (requestId !== peerKiRequest.current) return;
       const msg = err instanceof Error ? err.message : "";
       setPeerKiError(msg || "KI-Schätzung fehlgeschlagen. Tabelle unverändert.");
@@ -749,7 +742,7 @@ export function Section7({ data, onPeerOverridesChange, peerBusy = false, peerRe
           {/* #258 FAIL 3: mit Override-Callback immer rendern, auch bei peerComparison null / 0 Peers,
               damit Eingabefeld und „Standard wiederherstellen“ (Empty-State in PeerComparison) erreichbar sind. */}
           {(!!onPeerOverridesChange || (data.peerComparison && data.peerComparison.peers.length > 0) || (peerKiFills && peerKiFills.length > 0)) && (
-            <PeerComparison data={data} onOverridesChange={onPeerOverridesChange} kiPeers={peerKiFills ?? []} peerBusy={peerBusy} peerAddNotice={peerAddNotice} peerAddError={peerAddError} peerLoadingHint={peerLoadingHint ?? peerLoadingLabel("peer-append")} />
+            <PeerComparison data={data} onOverridesChange={onPeerOverridesChange} kiPeers={peerKiFills ?? []} peerBusy={peerBusy} />
           )}
         </div>
       )}

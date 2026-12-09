@@ -1,7 +1,7 @@
 /**
  * Peer-Durchschnitt aus news-peers.ts fetchPeerComparisonFromTickers.
- * Grenzen sind die dort bisher inline stehenden Filter, jetzt benannt, damit der
- * Nachlade-Pfad und der volle Analyse-Pfad dieselbe Formel nutzen.
+ * Grenzen sind die dort bisher inline stehenden Filter, jetzt benannt.
+ * Dieselbe Rechnung wie die Inline-Fassung auf main (ROIC-Deckel 100).
  */
 export const PEER_AVG_ROIC_ABS_CAP = 100;
 
