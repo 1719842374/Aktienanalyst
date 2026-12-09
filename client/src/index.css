@@ -272,3 +272,30 @@
     display: none;             /* Chrome, Safari, Opera */
   }
 }
+
+/* #/recession, nur unter 768px: Trefferfläche mindestens 44×44.
+   Unlayered, damit es die Utility-Höhen (h-7, min-h-9, p-1.5) in diesem Breakpoint schlägt.
+   Ab 768px greift die Regel nicht; die Desktop-Optik bleibt. Geteilte Bausteine
+   (SectionCard, Chat, Sprachumschalter, TechnicalChart) ändern sich auf anderen Seiten nicht,
+   weil die Klasse nur hängt, solange das Rezessions-Dashboard montiert ist.
+   Textlinks ohne flex/inline-flex werden inline-flex, damit die Mindesthöhe greift. Der Linktext bleibt. */
+@media (max-width: 767px) {
+  html.recession-tap-scope :is(button, select, a) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  html.recession-tap-scope a:not(.flex):not(.inline-flex) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  html.recession-tap-scope [data-testid="chat-titlebar"] {
+    height: auto;
+    min-height: 44px;
+  }
+
+  html.recession-tap-scope [data-testid="chat-window"] {
+    min-height: 44px;
+  }
+}
