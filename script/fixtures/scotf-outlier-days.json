@@ -2,5 +2,5 @@
   {"date": "2025-08-08", "primary": 141.53, "reference": 137.43, "traded": false},
   {"date": "2026-02-12", "primary": 82.44, "open": 117.72, "high": 117.72, "low": 82.44, "close": 82.44, "reference": 80.22, "traded": false},
   {"date": "2026-04-28", "primary": 83.09, "reference": 79.1, "traded": false},
-  {"date": "2025-11-05", "primary": 115.36, "reference": 115.5, "traded": true}
+  {"date": "2025-11-05", "primary": 115.36, "open": 117.72, "high": 117.72, "low": 115.36, "close": 115.36, "reference": 114.34, "traded": false}
 ]

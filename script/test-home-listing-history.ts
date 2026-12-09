@@ -152,16 +152,22 @@ function namedBar(row: (typeof named)[number]): DailyBar {
 const flatPrimary = named.filter((row) => !row.traded).map(namedBar);
 const half = flatPrimary.find((b) => b.date === "2026-02-12")!;
 check("12.02.2026 ist ein Zweipreis-Druck, keine flache Kerze", !isFlatOhlc(half) && isCarriedPrint(half) && ohlcValueCount(half) === 2);
+const nov = flatPrimary.find((b) => b.date === "2025-11-05")!;
+check("05.11.2025 ist der echte Zweipreis-Druck", !isFlatOhlc(nov) && isCarriedPrint(nov) && ohlcValueCount(nov) === 2 && nov.open === 117.72 && nov.close === 115.36);
+const novDropped = fillCarriedAndGaps([nov], []);
+check("05.11.2025 ohne Referenz fällt weg", novDropped.bars.every((b) => b.date !== nov.date) && novDropped.dropped === 1);
 const flatHome = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.reference));
-const keptRow = named.find((row) => row.traded)!;
-const keptBar = bar(keptRow.date, keptRow.primary, 800);
+const feb: DailyBar = {
+  date: "2022-02-02", open: 62.38903045654297, high: 62.65517044067383, low: 62.38903045654297,
+  close: 62.641510009765625, volume: 1000, source: "fmp",
+};
 const orphan = flatAt("2023-03-15", 70);
 const signatures: string[] = [];
 for (const n of [0, 1, 2, 5]) {
   const extra = weekdays("2024-06-03", n, (i) => 100 + i);
   const filledN = fillCarriedAndGaps(
-    [...extra, ...flatPrimary, keptBar, orphan],
-    [...extra.map((b) => bar(b.date, b.close * 0.99, 1000)), ...flatHome, bar(keptRow.date, keptRow.reference, 800)],
+    [...extra, ...flatPrimary, feb, orphan],
+    [...extra.map((b) => bar(b.date, b.close * 0.99, 1000)), ...flatHome, flatAt(feb.date, 60.901912442350294)],
   );
   const closes = flatPrimary.map((b) => filledN.bars.find((x) => x.date === b.date)?.close);
   signatures.push(closes.join(","));
@@ -169,8 +175,8 @@ for (const n of [0, 1, 2, 5]) {
     const got = filledN.bars.find((b) => b.date === row.date);
     check(`n=${n} ${row.date} ${row.primary} wird Referenz ${row.reference}`, got != null && got.close === row.reference, String(got?.close));
   }
-  const keptGot = filledN.bars.find((b) => b.date === keptRow.date);
-  check(`n=${n} echter Handelstag bleibt 115.36`, keptGot != null && keptGot.close === keptRow.primary, String(keptGot?.close));
+  const keptGot = filledN.bars.find((b) => b.date === feb.date);
+  check(`n=${n} 2022-02-02 mit drei Preisen bleibt ${feb.close}`, ohlcValueCount(feb) >= 3 && keptGot != null && keptGot.close === feb.close, String(keptGot?.close));
   check(`n=${n} weitere echte Tage bleiben`, extra.every((b) => filledN.bars.some((x) => x.date === b.date && x.close === b.close)));
   check(`n=${n} flacher Tag ohne Referenz fällt weg`, filledN.bars.every((b) => b.date !== orphan.date));
 }
