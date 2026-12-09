@@ -570,3 +570,257 @@ export async function altFetchYahooThenStooq(symbol: string, from: string, to: s
     return [];
   }
 }
+
+/**
+ * Longest step inside a normal exchange week: Friday's close to Monday's open
+ * is 3 calendar days. A daily listing's median gap is 1. A median above that
+ * weekend means the typical step is not a session (carried last sales or a
+ * thin OTC book). Not a tuned percentage: the weekend is the calendar.
+ */
+export const EXCHANGE_WEEK_GAP_DAYS = 3;
+
+/** Weekdays in [from, to], inclusive. Holidays stay in the count; they are not sessions. */
+export function weekdayCount(from: string, to: string): number {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+  let n = 0;
+  for (let t = start; t <= end; t += 86400000) {
+    const day = new Date(t).getUTCDay();
+    if (day !== 0 && day !== 6) n++;
+  }
+  return n;
+}
+
+function calendarGapDays(earlier: string, later: string): number {
+  const ms = Date.parse(`${later}T00:00:00Z`) - Date.parse(`${earlier}T00:00:00Z`);
+  if (!Number.isFinite(ms) || ms < 0) return 0;
+  return Math.round(ms / 86400000);
+}
+
+/**
+ * True when the vendor span is longer than a week and the median step between
+ * real sessions (tradedSessions: no carried flat) is longer than a weekend.
+ * A young but daily listing stays false. A full book of repeated last sales
+ * becomes a handful of sessions and is true.
+ */
+export function listingHistoryIsThin(bars: DailyBar[]): boolean {
+  const sorted = bars.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
+  if (sorted.length < 2) return false;
+  if (weekdayCount(sorted[0].date, sorted[sorted.length - 1].date) <= 5) return false;
+  const traded = tradedSessions(sorted);
+  if (traded.length < 2) return true;
+  const gaps: number[] = [];
+  for (let i = 1; i < traded.length; i++) gaps.push(calendarGapDays(traded[i - 1].date, traded[i].date));
+  gaps.sort((a, b) => a - b);
+  return gaps[Math.floor((gaps.length - 1) / 2)] > EXCHANGE_WEEK_GAP_DAYS;
+}
+
+/** Legal suffixes stripped so "Scout24 SE" and "Scout24 AG" name the same firm. */
+export function companyKey(name: string): string {
+  return name.toLowerCase()
+    .replace(/\b(incorporated|corporation|company|limited|holdings|holding|group|inc|corp|ltd|plc|nv|sa|se|ag|co|kg|n\.v)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+export function sameCompanyName(a: string, b: string): boolean {
+  const left = companyKey(a);
+  const right = companyKey(b);
+  return left.length > 3 && left === right;
+}
+
+export function isLondonSymbol(symbol: string): boolean {
+  return /\.L$/i.test(symbol.trim());
+}
+
+const OTC_EXCHANGE = /^(PNK|OTC|OBB|OQX|OEM|OQB|PINX)$/i;
+
+export function isOtcExchange(exchange: string, exchDisp: string): boolean {
+  return OTC_EXCHANGE.test(exchange.trim()) || /otc|pink/i.test(exchDisp);
+}
+
+export interface YahooSearchHit {
+  symbol: string;
+  longname: string;
+  quoteType: string;
+  exchange: string;
+  exchDisp: string;
+}
+
+/**
+ * Equity listings of the same firm, excluding the symbol we already have,
+ * London (.L: no second source) and OTC/pink books (those are the thin series).
+ * Search order is kept; the caller still ranks by traded sessions.
+ */
+export function homeListingCandidates(primary: string, companyName: string, hits: YahooSearchHit[]): YahooSearchHit[] {
+  const want = primary.trim().toUpperCase();
+  const out: YahooSearchHit[] = [];
+  for (const hit of hits) {
+    const symbol = hit.symbol.trim().toUpperCase();
+    if (!symbol || symbol === want) continue;
+    if (hit.quoteType.trim().toUpperCase() !== "EQUITY") continue;
+    if (isLondonSymbol(symbol)) continue;
+    if (isOtcExchange(hit.exchange, hit.exchDisp)) continue;
+    if (!sameCompanyName(companyName, hit.longname)) continue;
+    out.push({ ...hit, symbol });
+  }
+  return out;
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) / 2)];
+}
+
+/**
+ * Same share, not the same last print. The existing seam band (2× / 0.5×)
+ * rejects a pence book or a 10:1 ADR. A stale OTC print within that band
+ * still matches the home share.
+ */
+export function shareScaleAgrees(primary: DailyBar[], home: DailyBar[]): boolean {
+  const traded = tradedSessions(primary.filter((b) => b.close > 0));
+  const byDate = new Map(home.filter((b) => b.close > 0).map((b) => [b.date, b.close]));
+  const ratios: number[] = [];
+  for (const bar of traded) {
+    const other = byDate.get(bar.date);
+    if (other != null && other > 0) ratios.push(bar.close / other);
+  }
+  const sample = ratios.length >= VENUE_MIN_OVERLAP_DAYS
+    ? ratios
+    : (() => {
+        const left = median(traded.slice(-VENUE_MIN_OVERLAP_DAYS).map((b) => b.close));
+        const right = median(home.slice(-VENUE_MIN_OVERLAP_DAYS).map((b) => b.close));
+        return left != null && right != null && left > 0 && right > 0 ? [left / right] : [];
+      })();
+  const mid = median(sample);
+  return mid != null && mid >= 0.5 && mid <= 2;
+}
+
+function chartCompanyName(meta: unknown): string {
+  if (!meta || typeof meta !== "object") return "";
+  const row = meta as { longName?: unknown; shortName?: unknown };
+  const longName = typeof row.longName === "string" ? row.longName.trim() : "";
+  const shortName = typeof row.shortName === "string" ? row.shortName.trim() : "";
+  return longName || shortName;
+}
+
+async function yahooEquitySearch(query: string): Promise<YahooSearchHit[]> {
+  const url = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=8&newsCount=0`;
+  const resp = await fetch(url, {
+    signal: AbortSignal.timeout(15000),
+    headers: { "User-Agent": BROWSER_UA, Accept: "application/json" },
+  });
+  if (!resp.ok) throw new Error(`Yahoo search HTTP ${resp.status}`);
+  const json: any = await resp.json();
+  const quotes: any[] = Array.isArray(json?.quotes) ? json.quotes : [];
+  const hits: YahooSearchHit[] = [];
+  for (const quote of quotes) {
+    const symbol = String(quote?.symbol ?? "").trim();
+    if (!symbol) continue;
+    hits.push({
+      symbol,
+      longname: String(quote?.longname ?? quote?.shortname ?? "").trim(),
+      quoteType: String(quote?.quoteType ?? ""),
+      exchange: String(quote?.exchange ?? ""),
+      exchDisp: String(quote?.exchDisp ?? ""),
+    });
+  }
+  return hits;
+}
+
+/** Search already ranks the home book first. Four venues cover it plus the regional books. */
+const MAX_HOME_VENUE_LOOKUPS = 4;
+
+export interface HomeChartHistory {
+  bars: DailyBar[];
+  note: string;
+  truncated: boolean;
+  homeSymbol: string;
+}
+
+/**
+ * When the primary book is thinner than an exchange week, load the same firm's
+ * home-listing daily bars and convert them to USD with that day's FX close.
+ * Returns null when the primary book is already daily, the symbol is .L, the
+ * instrument is an ETF or fund, no same-company listing clears the weekend
+ * test, FX is missing, or the share scale does not match. Nothing is invented.
+ */
+export async function homeExchangeChartHistory(opts: {
+  symbol: string;
+  companyName?: string | null;
+  bars: Array<Pick<DailyBar, "date" | "open" | "high" | "low" | "close" | "volume">>;
+  isEtf?: boolean;
+  isFund?: boolean;
+}): Promise<HomeChartHistory | null> {
+  const symbol = opts.symbol.trim().toUpperCase();
+  if (!symbol || isLondonSymbol(symbol) || opts.isEtf === true || opts.isFund === true) return null;
+  const primary: DailyBar[] = opts.bars
+    .filter((b) => b.close > 0 && typeof b.date === "string" && b.date.length >= 10)
+    .map((b) => ({
+      date: b.date.slice(0, 10),
+      open: b.open > 0 ? b.open : b.close,
+      high: b.high > 0 ? b.high : b.close,
+      low: b.low > 0 ? b.low : b.close,
+      close: b.close,
+      volume: b.volume > 0 ? b.volume : 0,
+      source: "fmp" as const,
+    }));
+  if (!listingHistoryIsThin(primary)) return null;
+
+  let name = (opts.companyName ?? "").trim();
+  if (!name || name.toUpperCase() === symbol) {
+    const to = new Date().toISOString().slice(0, 10);
+    const fromDate = new Date(`${to}T00:00:00Z`);
+    fromDate.setUTCDate(fromDate.getUTCDate() - 7);
+    try {
+      const chart = await yahooChart(symbol, fromDate.toISOString().slice(0, 10), to);
+      name = chartCompanyName(chart.meta);
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] ${symbol}: Name aus der Chart-Meta fehlt (${(err as Error)?.message ?? err})`);
+    }
+  }
+  if (!name) return null;
+
+  const hits = await yahooEquitySearch(name);
+  const candidates = homeListingCandidates(symbol, name, hits).slice(0, MAX_HOME_VENUE_LOOKUPS);
+  if (candidates.length === 0) return null;
+
+  const from = indicatorWarmupFromDate();
+  const to = new Date().toISOString().slice(0, 10);
+  let best: { bars: DailyBar[]; sessions: number; volume: number; symbol: string; note: string } | null = null;
+  for (const candidate of candidates) {
+    try {
+      const chart = await yahooChart(candidate.symbol, from, to);
+      const currency = chart.currency?.trim().toUpperCase() ?? "";
+      if (!currency) continue;
+      let bars = tradedSessions(chart.bars);
+      if (currency !== "USD") {
+        const fx = await yahooFxCloses(currency, "USD", from, to);
+        const converted = convertVenueBars({ venue: candidate.symbol, currency, bars }, "USD", fx);
+        if (!converted || converted.length === 0) continue;
+        bars = tradedSessions(converted);
+      }
+      if (listingHistoryIsThin(bars)) continue;
+      if (!shareScaleAgrees(primary, bars)) {
+        console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} Skala passt nicht — verworfen`);
+        continue;
+      }
+      const sessions = bars.length;
+      const volume = bars.reduce((sum, bar) => sum + (bar.volume > 0 ? bar.volume : 0), 0);
+      if (!best || sessions > best.sessions || (sessions === best.sessions && volume > best.volume)) {
+        const note = currency === "USD"
+          ? `Yahoo ${candidate.symbol} (USD)`
+          : `Yahoo ${candidate.symbol} (${currency}→USD täglich)`;
+        best = { bars, sessions, volume, symbol: candidate.symbol, note };
+      }
+    } catch (err) {
+      console.warn(`[HISTORY-HOME] ${symbol}: ${candidate.symbol} ${(err as Error)?.message ?? err}`);
+    }
+  }
+  if (!best) return null;
+  const visibleFrom = fromDateForTimeframe("10Y");
+  const truncated = !best.bars[0] || best.bars[0].date > visibleFrom;
+  console.log(`[HISTORY-HOME] ${symbol}: dünne Primärhistorie → ${best.symbol}, ${best.sessions} Handelstage, truncated=${truncated}`);
+  return { bars: best.bars, note: best.note, truncated, homeSymbol: best.symbol };
+}

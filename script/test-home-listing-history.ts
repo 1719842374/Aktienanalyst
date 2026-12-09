@@ -1,0 +1,141 @@
+/**
+ * Dünne OTC-Historie: die Chart-Reihe wechselt auf die Heimatbörse.
+ * Offline. Live-Messung nur mit HOME_HISTORY_LIVE=1 (SCOTF, AAPL, NVO, ASML, TM).
+ *
+ * Run: npx tsx --tsconfig script/tsconfig.jsx.json script/test-home-listing-history.ts
+ */
+import type { DailyBar } from "../server/history-fallback";
+import {
+  companyKey,
+  homeExchangeChartHistory,
+  homeListingCandidates,
+  isLondonSymbol,
+  listingHistoryIsThin,
+  shareScaleAgrees,
+  yahooChart,
+  type YahooSearchHit,
+} from "../server/history-fallback";
+
+let failed = 0;
+function check(name: string, cond: boolean, detail?: string) {
+  if (cond) console.log(`  ok ${name}`);
+  else {
+    failed++;
+    console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+function bar(date: string, close: number, volume = 1): DailyBar {
+  return { date, open: close - 0.2, high: close + 0.4, low: close - 0.4, close, volume, source: "fmp" };
+}
+
+function weekdays(from: string, count: number, closeAt: (i: number) => number): DailyBar[] {
+  const out: DailyBar[] = [];
+  const d = new Date(`${from}T00:00:00Z`);
+  while (out.length < count) {
+    const day = d.getUTCDay();
+    if (day !== 0 && day !== 6) out.push(bar(d.toISOString().slice(0, 10), closeAt(out.length)));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+function carried(from: string, days: number, close: number): DailyBar[] {
+  const out: DailyBar[] = [];
+  const d = new Date(`${from}T00:00:00Z`);
+  while (out.length < days) {
+    const day = d.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      out.push({ date: d.toISOString().slice(0, 10), open: close, high: close, low: close, close, volume: 0, source: "fmp" });
+    }
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+console.log("\n=== dünn vs täglich ===");
+const daily = weekdays("2021-01-04", 400, (i) => 100 + Math.sin(i / 12) * 8 + i * 0.02);
+check("tägliche Reihe ist nicht dünn", listingHistoryIsThin(daily) === false);
+const flats = carried("2020-03-02", 500, 60);
+flats[0] = { ...flats[0], open: 59, high: 61, low: 58, volume: 100 };
+for (let i = 400; i < flats.length; i++) {
+  flats[i] = { ...flats[i], close: 90, open: 90, high: 90, low: 90, volume: 0 };
+}
+flats[400] = { ...flats[400], open: 88, high: 92, low: 87, volume: 50 };
+check("mitgeschleppte Letztkurse sind dünn", listingHistoryIsThin(flats) === true);
+const young = weekdays("2026-11-02", 4, () => 10);
+check("kürzer als eine Woche wird nicht beurteilt", listingHistoryIsThin(young) === false);
+
+console.log("\n=== Kandidaten, ohne London und ohne OTC ===");
+check("Firmenkern ohne Rechtsform", companyKey("Scout24 SE") === companyKey("Scout24 AG") && companyKey("Apple Inc.") === "apple");
+const hits: YahooSearchHit[] = [
+  { symbol: "PRIM", longname: "Example SE", quoteType: "EQUITY", exchange: "PNK", exchDisp: "OTC Markets" },
+  { symbol: "EX.L", longname: "Example SE", quoteType: "EQUITY", exchange: "LSE", exchDisp: "London" },
+  { symbol: "EX.SW", longname: "Example SE", quoteType: "EQUITY", exchange: "SWX", exchDisp: "Swiss" },
+  { symbol: "EXETF", longname: "Example SE", quoteType: "ETF", exchange: "GER", exchDisp: "XETRA" },
+  { symbol: "OTHER", longname: "Other Firm", quoteType: "EQUITY", exchange: "NMS", exchDisp: "NasdaqGS" },
+];
+const picked = homeListingCandidates("PRIM", "Example SE", hits);
+check("nur die gleiche Firma, keine .L-, OTC- oder ETF-Zeile", picked.length === 1 && picked[0].symbol === "EX.SW", picked.map((h) => h.symbol).join(","));
+check(".L erkannt", isLondonSymbol("SHEL.L") && !isLondonSymbol("EX.SW"));
+
+console.log("\n=== Skala: 2×-Band, nicht der letzte Druck ===");
+const home = weekdays("2021-01-04", 40, (i) => 100 + i * 0.1);
+const near = home.map((b) => ({ ...b, close: b.close * 0.8, open: b.close * 0.8, high: b.close * 0.8, low: b.close * 0.8 }));
+const scaled = home.map((b) => ({ ...b, close: b.close * 10, open: b.close * 10, high: b.close * 10, low: b.close * 10 }));
+check("0,8× bleibt dieselbe Aktie", shareScaleAgrees(near, home));
+check("10× wird verworfen", shareScaleAgrees(scaled, home) === false);
+
+console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
+const noLondon = await homeExchangeChartHistory({ symbol: "SHEL.L", companyName: "Shell", bars: flats });
+const noEtf = await homeExchangeChartHistory({ symbol: "SPY", companyName: "Example", bars: flats, isEtf: true });
+const noDense = await homeExchangeChartHistory({ symbol: "AAPL", companyName: "Apple", bars: daily });
+check("keine zweite .L-Quelle", noLondon === null);
+check("ETF bleibt gesperrt", noEtf === null);
+check("dichte Reihe bleibt", noDense === null);
+
+if (process.env.HOME_HISTORY_LIVE === "1") {
+  console.log("\n=== live SCOTF / AAPL / NVO / ASML / TM ===");
+  const from = "2014-01-01";
+  const to = new Date().toISOString().slice(0, 10);
+  for (const symbol of ["SCOTF", "AAPL", "NVO", "ASML", "TM"]) {
+    const chart = await yahooChart(symbol, from, to);
+    const thin = listingHistoryIsThin(chart.bars);
+    const repaired = thin
+      ? await homeExchangeChartHistory({ symbol, companyName: chartCompany(chart.meta), bars: chart.bars })
+      : null;
+    const series = repaired?.bars ?? chart.bars;
+    const closes = series.map((b) => b.close);
+    const ma = (n: number) => closes.length >= n ? closes.slice(-n).reduce((s, v) => s + v, 0) / n : null;
+    console.log([
+      symbol,
+      `thin=${thin}`,
+      `primary=${chart.bars.length}`,
+      `chart=${series.length}`,
+      `last=${closes[closes.length - 1]?.toFixed(2) ?? "n/a"}`,
+      `ma50=${ma(50)?.toFixed(2) ?? "n/a"}`,
+      `ma200=${ma(200)?.toFixed(2) ?? "n/a"}`,
+      repaired ? repaired.note : "primary",
+      `truncated=${repaired ? repaired.truncated : "n/a"}`,
+    ].join(" | "));
+    if (symbol === "SCOTF") {
+      check("SCOTF ist dünn", thin);
+      check("SCOTF-Chart wird ersetzt", repaired != null && repaired.bars.length > chart.bars.length);
+      check("SCOTF-Chart deckt 10Y", repaired != null && repaired.truncated === false);
+    } else {
+      check(`${symbol} bleibt auf der Primärreihe`, thin === false && repaired === null);
+    }
+  }
+}
+
+function chartCompany(meta: unknown): string {
+  if (!meta || typeof meta !== "object") return "";
+  const row = meta as { longName?: unknown; shortName?: unknown };
+  return (typeof row.longName === "string" && row.longName) || (typeof row.shortName === "string" && row.shortName) || "";
+}
+
+if (failed > 0) {
+  console.error(`\n${failed} checks failed`);
+  process.exit(1);
+}
+console.log("\nall checks passed");

@@ -666,8 +666,13 @@ export interface StockAnalysis {
    *  gefuellt/nach links verlaengert (z.B. weil der FMP-Plan nur 5 Jahre
    *  liefert, der UI-Timeframe aber 10Y anfordert). Optional: fehlt bei
    *  alten Cache-Eintraegen vor diesem Ticket.
-   *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback. */
-  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo';
+   *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback.
+   *  'yahoo-home' = die Primärhistorie war dünner als eine Börsenwoche; der Chart
+   *  zeigt die Heimatbörse, täglich nach USD. historySourceNote nennt das Symbol. */
+  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo' | 'yahoo-home';
+
+  /** Sichtbares Quellen-Label der Kursreihe, z. B. "Yahoo G24.DE (EUR→USD täglich)". */
+  historySourceNote?: string;
 
   /** true, wenn selbst nach Alt-Provider-Fallback nicht genug Historie fuer
    *  den urspruenglich gewuenschten Zeitraum vorhanden war (ehrliche
