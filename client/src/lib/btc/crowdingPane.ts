@@ -16,6 +16,7 @@ import {
   type PositioningLoadStatus,
   type PositioningSeries,
 } from "@shared/btc-positioning";
+import { isBtcPositioningPollCap } from "./positioningPoll";
 
 export const CROWD_FOOTER = "Nur Anzeige. Kein Einfluss auf GIS, GWS und die 4/4-Ampel.";
 
@@ -33,9 +34,12 @@ export interface PositioningQueryView {
   data?: BtcPositioningResponse;
   isLoading: boolean;
   isError: boolean;
+  error?: unknown;
 }
 
 export function panePhase(input: PositioningQueryView): PanePhase {
+  if (input.data?.status === "ready") return "ready";
+  if (isBtcPositioningPollCap(input.error)) return "error";
   if (input.data) return phaseOf(input.data.status);
   if (input.isError) return "error";
   return "loading";
@@ -55,6 +59,7 @@ function phaseOf(status: PositioningLoadStatus): PanePhase {
 }
 
 export function crowdErrorReason(error: unknown, body: BtcPositioningResponse | undefined): string {
+  if (isBtcPositioningPollCap(error) && error instanceof Error) return error.message;
   if (body?.status === "error") return body.index.naReason ?? "Positionsdaten nicht geladen";
   if (error instanceof Error && /Timeout/i.test(error.message)) return "Zeitüberschreitung nach 20 s";
   if (error instanceof Error && error.message.trim().length > 0) return error.message;
