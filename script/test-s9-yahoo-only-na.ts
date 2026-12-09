@@ -119,7 +119,19 @@ try {
   for (const [name, d] of fmpData) {
     const h = render(Section7, d);
     check(`${name}: isYahooOnly false, keine Yahoo-n/a-Zeile`, !isYahooOnly(d) && !h.includes("s9-growth-vs-sector-na"));
-    if (legacy) { const old = render(legacy, d); check(`${name}: Markup byte-gleich zu ${LEGACY_REF.slice(0, 8)}`, h === old, `${h.length} / ${old.length} Bytes`); }
+    if (legacy) {
+      const old = render(legacy, d);
+      const factCagr = typeof d?.tamAnalysis?.tamCAGR === "number" && Number.isFinite(d.tamAnalysis.tamCAGR);
+      if (factCagr) {
+        check(`${name}: Markup byte-gleich zu ${LEGACY_REF.slice(0, 8)}`, h === old, `${h.length} / ${old.length} Bytes`);
+      } else {
+        const row = growthRow(h);
+        const cells = [...row.matchAll(/<td[^>]*>((?:(?!<\/td>).)*)<\/td>/g)].map((m) => m[1].replace(/<[^>]+>/g, "").replace(/<!-- -->/g, ""));
+        check(`${name}: ohne tamCAGR ist die Branchenzelle n/a, nicht +5.0%`, cells[2] === "n/a" && cells[3] === "—" && !row.includes("+5.0%"), JSON.stringify(cells));
+        const bar = (h.match(/Revenue Growth vs\. Branche<\/h3>(.*?)<\/div><\/div><\/div><\/div>/) ?? [])[1] ?? "";
+        check(`${name}: Balken Branche n/a`, /Branche<\/span><div[^>]*><div[^>]*style="width:0%"><\/div><\/div><span[^>]*>n\/a<\/span>/.test(bar), bar.slice(0, 220));
+      }
+    }
   }
 } finally { if (existsSync(LEGACY_PATH)) unlinkSync(LEGACY_PATH); }
 

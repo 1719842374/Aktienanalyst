@@ -2,7 +2,8 @@
  * Follow-up #271 (Tester DoD-271 Soft 1): /api/analyze lieferte bei Yahoo-only (kein Konzernumsatz) tamAnalysis
  * companyGrowth 0, companyRevenue 0, marketShare 0, outperforming false, tamTotal 5000 („Global Market“-Default).
  * Fix in server/sector-data.ts generateTAMAnalysis: ohne Umsatz → null (n/a) + companyDataMissing 'no-revenue'.
- * Branchenseite (tamCAGR, tamLabel, tamSource) und quality 'weak' bleiben → dcfGrowthCapFromTam unverändert.
+ * Belegte Branchenseite (tamCAGR, tamLabel, tamSource) und quality 'weak' bleiben → dcfGrowthCapFromTam unverändert.
+ * Sektor ohne Treffer (leer, „Unknown Sector“): tamCAGR null, Grund „keine belegte Branchenquelle“, kein Global Market 5 %.
  *
  * 1. Unit: ohne Umsatz (0 / NaN / negativ, bekannte + unbekannte Sektoren, mit Segmenten) → n/a.
  * 2. Mit Umsatz: Ergebnis byte-gleich zur Version auf LEGACY_REF (Standard 995036fa = main) über ein Raster.
@@ -19,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Router } from "wouter";
-import { generateTAMAnalysis, dcfGrowthCapFromTam } from "../server/sector-data";
+import { generateTAMAnalysis, dcfGrowthCapFromTam, TAM_UNSOURCED_REASON } from "../server/sector-data";
 
 (globalThis as any).React = React;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -40,9 +41,13 @@ const SEGS = [{ name: "Cloud", revenue: 60e9, percentage: 60, growth: 20 }, { na
 console.log("=== 1. Ohne Umsatz → n/a ===");
 for (const [sec, ind, desc] of SECTORS) for (const rev of [0, NaN, -1]) for (const segs of [undefined, SEGS]) {
   const r: any = generateTAMAnalysis(sec, ind, desc, rev, 0, segs);
+  const placeholder = sec === "" || sec === "Unknown Sector";
+  const cagrOk = placeholder
+    ? r.tamCAGR === null && r.tamSource === TAM_UNSOURCED_REASON && r.tamLabel === "n/a"
+    : typeof r.tamCAGR === "number" && Number.isFinite(r.tamCAGR);
   const ok = r.tamTotal === null && r.companyGrowth === null && r.companyRevenue === null && r.marketShare === null && r.outperforming === null
-    && r.companyDataMissing === "no-revenue" && typeof r.tamCAGR === "number" && r.quality === "weak" && typeof r.tamLabel === "string";
-  if (!ok || (rev === 0 && !segs)) check(`'${sec || "(leer)"}' rev=${rev} segs=${segs ? 2 : 0}: n/a, tamCAGR ${r.tamCAGR}, quality ${r.quality}`, ok, JSON.stringify({ t: r.tamTotal, g: r.companyGrowth, rv: r.companyRevenue, m: r.marketShare }));
+    && r.companyDataMissing === "no-revenue" && cagrOk && r.quality === "weak" && typeof r.tamLabel === "string";
+  if (!ok || (rev === 0 && !segs)) check(`'${sec || "(leer)"}' rev=${rev} segs=${segs ? 2 : 0}: n/a, tamCAGR ${r.tamCAGR}, quality ${r.quality}`, ok, JSON.stringify({ t: r.tamTotal, g: r.companyGrowth, rv: r.companyRevenue, m: r.marketShare, src: r.tamSource }));
 }
 
 let legacy: any = null;
@@ -53,13 +58,17 @@ try {
 try {
   if (legacy) {
     console.log(`\n=== 2. Mit Umsatz: byte-gleich zu ${LEGACY_REF} ===`);
-    let cases = 0, diffs: string[] = [];
+    let cases = 0, diffs: string[] = [], placeholderDiffs = 0;
     for (const [sec, ind, desc] of SECTORS) for (const rev of [1e6, 5e9, 245e9]) for (const g of [-12, 0, 7.5, 40]) for (const segs of [undefined, [], SEGS]) {
       cases++;
+      const placeholderPathA = (sec === "" || sec === "Unknown Sector") && !(segs && segs.length >= 2);
       const a = JSON.stringify(legacy.generateTAMAnalysis(sec, ind, desc, rev, g, segs)), b = JSON.stringify(generateTAMAnalysis(sec, ind, desc, rev, g, segs));
-      if (a !== b) diffs.push(`${sec}/${rev}/${g}/${segs ? segs.length : "-"}`);
+      if (placeholderPathA) {
+        if (a !== b) placeholderDiffs++;
+        else diffs.push(`Platzhalter unverändert ${sec}/${rev}/${g}`);
+      } else if (a !== b) diffs.push(`${sec}/${rev}/${g}/${segs ? segs.length : "-"}`);
     }
-    check(`${cases} Fälle mit Umsatz > 0 identisch (FMP-Pfad, z.B. MSFT)`, diffs.length === 0, diffs.slice(0, 5).join(", "));
+    check(`${cases} Fälle mit Umsatz > 0: belegte Pfade identisch, Platzhalter-Pfad A weicht ab (${placeholderDiffs})`, diffs.length === 0 && placeholderDiffs > 0, diffs.slice(0, 5).join(", "));
     console.log("\n=== 3. DCF-Gate (dcfGrowthCapFromTam) für Yahoo-Fälle unverändert ===");
     let same = 0, tot = 0;
     for (const [sec, ind, desc] of SECTORS) for (const g of [-5, 0, 3, 25]) {
@@ -67,7 +76,9 @@ try {
       const o: any = legacy.generateTAMAnalysis(sec, ind, desc, 0, g, undefined), nn: any = generateTAMAnalysis(sec, ind, desc, 0, g, undefined);
       const capO = JSON.stringify(legacy.dcfGrowthCapFromTam({ quality: o.quality ?? "weak", tamCAGR: o.tamCAGR, companyGrowth: g }));
       const capN = JSON.stringify(dcfGrowthCapFromTam({ quality: nn.quality ?? "weak", tamCAGR: nn.tamCAGR, companyGrowth: g }));
-      if (capO === capN && o.tamCAGR === nn.tamCAGR && o.quality === nn.quality) same++;
+      const placeholder = sec === "" || sec === "Unknown Sector";
+      const cagrOk = placeholder ? nn.tamCAGR === null && o.tamCAGR !== nn.tamCAGR : o.tamCAGR === nn.tamCAGR;
+      if (capO === capN && cagrOk && o.quality === nn.quality) same++;
     }
     check(`dcfGrowthCapFromTam/tamCAGR/quality identisch (${same}/${tot})`, same === tot);
   }

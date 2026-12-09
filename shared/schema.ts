@@ -82,6 +82,25 @@ export interface TAMAnalysis {
   /** Follow-up #271: 'no-revenue' = kein Konzernumsatz (z.B. Yahoo-only). tamTotal, companyGrowth, companyRevenue,
    *  marketShare, outperforming sind dann null (n/a), nie 0/Sektor-Default. */
   companyDataMissing?: 'no-revenue';
+  /**
+   * Formel aus FMP. Fact-Felder und der DCF lesen das nicht.
+   * label ist „Schätzung (Peer-Formel)“. Quelle und Formel stehen am Wert.
+   * deviationPp ist Schätzung minus Katalog. Die Zelle zeigt weiter den Katalogwert,
+   * der Tooltip dazu die Formel-Schätzung und die Differenz in Prozentpunkten.
+   */
+  kiEstimate?: {
+    label: 'Schätzung (Peer-Formel)';
+    tamCagrPct: number | null;
+    tamTotalBn: number | null;
+    marketSharePct: number | null;
+    source: string;
+    formula: string;
+    naReason: string | null;
+    peerCount: number;
+    cagrCount: number;
+    deviationPp?: number | null;
+    sampleNote?: string | null;
+  };
 }
 
 export interface PeerCompany {

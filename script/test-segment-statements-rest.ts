@@ -651,8 +651,12 @@ const missingHtml = htmlOf(React.createElement(AnnualFinancialsView, {
 }));
 assert.match(missingHtml, /Währung n\/a/);
 const analyzeSrc = readFileSync("server/analyze-route.ts", "utf8");
-assert.match(analyzeSrc, /from "\.\/curated-product-segments"/);
+const liveSrc = readFileSync("server/section9-live-path.ts", "utf8");
+assert.match(analyzeSrc, /section9LivePath\(/);
 assert.doesNotMatch(analyzeSrc, /const productFallback/);
+assert.match(liveSrc, /from "\.\/curated-product-segments"/);
+assert.match(liveSrc, /chooseProductSegments\(/);
+assert.doesNotMatch(liveSrc, /const productFallback/);
 const nvoFiling = curatedFilingForTicker("NVO");
 assert.ok(nvoFiling);
 assert.equal(nvoFiling.currency, "DKK");
