@@ -1,0 +1,49 @@
+name: BTC hysteresis comparison
+
+# Pflicht auf Push und Pull Request: nur --fixtures-only, offline.
+# Der Archiv-Lauf (Binance, USD-M, blockchain.info, Funding) ist nightly
+# oder per workflow_dispatch. Ein Netzausfall färbt die Fixtures nicht rot.
+# Keine Keys.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "script/btc-hysteresis-k-comparison.py"
+      - "docs/proposals/Offen_BTC_LEVERAGE_CROWDING_CROSS.md"
+      - ".github/workflows/btc-hysteresis-k-comparison.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "script/btc-hysteresis-k-comparison.py"
+      - "docs/proposals/Offen_BTC_LEVERAGE_CROWDING_CROSS.md"
+      - ".github/workflows/btc-hysteresis-k-comparison.yml"
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  fixtures:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fixtures und PINNED offline
+        run: |
+          python3 script/btc-hysteresis-k-comparison.py --fixtures-only > /tmp/btc-fixtures.txt
+          grep -q "FIXTURES ok" /tmp/btc-fixtures.txt
+          grep -q "PINNED ok" /tmp/btc-fixtures.txt
+
+  archive:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Voller Archiv-Lauf
+        run: python3 script/btc-hysteresis-k-comparison.py
