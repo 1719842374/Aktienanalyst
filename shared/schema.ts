@@ -115,6 +115,9 @@ export interface PeerCompany {
   /** Peer-Variante A: Forward-KGV (Kurs / EPS-Konsens nächstes GJ, shared/peer-forward-pe.ts). null = nicht verfügbar
    *  oder Währung nicht sicher → Ansicht fällt auf pe (trailing) zurück. Nur Ansicht/Filter, nicht score-wirksam. */
   forwardPe?: number | null;
+  /** F1-17: Dividendenrendite in % aus der bereits geladenen FMP-Ratios-Zeile (normalizeDividendYieldPct).
+   *  null = Feld fehlt (nicht 0). 0 = keine Dividende. Nur Anzeige in Sektion 6, nicht score-wirksam. */
+  dividendYield?: number | null;
 }
 
 export type WarningSeverity = 'critical' | 'warning' | 'info';
@@ -166,6 +169,8 @@ export interface PeerComparison {
     pb: number | null;
     epsGrowth: number | null;
     sectorName: string;
+    /** F1-17: Median-Dividendenrendite des Sektors in %. Damodaran-Profil liefert das heute nicht → UI „n/a — Grund“. Nicht score-wirksam. */
+    dividendYield?: number | null;
   };
   // EPS history for chart
   epsHistory?: EpsDataPoint[]; // Subject's historical + estimated EPS
@@ -428,6 +433,15 @@ export interface RevenueSegment {
   // Optional + additive — never renames/removes the fields above.
   source?: "fmp" | "sec" | "curated"; // where this row's numbers came from
   fiscalYear?: string;     // e.g. "FY2025" or "2025-06-30" — reporting period label
+  /** Berichtswährung einer kuratierten Zeile. */
+  reportedCurrency?: string;
+  /** Accession und URL. Kuratiert heißt: belegt, aber kein Live-Messwert. */
+  filingSource?: string;
+  /** Betrag aus dem Bericht, in filingAmountUnit. Nicht der auf den Konzernumsatz skalierte Wert. */
+  filingRevenue?: number;
+  filingAmountUnit?: string;
+  /** Dimension aus dem Bericht, z. B. Geschäftssegment. */
+  segmentDimension?: string;
   // Management-Score-Fix (05.08.2026): Umsatzanteil (%) dieses Segments in der
   // VORPERIODE — noetig fuer ΔSegment-Anteil (S_Segment.S_Share). undefined,
   // wenn keine Vorperiode gefunden wurde (kein Fake-0).
@@ -450,6 +464,69 @@ export interface MacroCorrelations {
   correlations: MacroCorrelation[];
   overallMacroSensitivity: "Hoch" | "Mittel" | "Niedrig";
   keyInsight: string;     // One-sentence summary of most important macro relationship
+}
+
+/**
+ * Fragilitätsindex, nur Anzeige.
+ * K4 übernimmt den Porter-Avg.-Score aus S13 (`moatAssessment.porterForces[].score`,
+ * Bedrohung 1–5). Die 0–100-Abbildung liegt nicht im Schema, sondern in
+ * `shared/fragility-k4.ts`. `diagnosticOnly` und `raw` gibt es nicht:
+ * K4 zählt in der Indexzahl mit, sobald das Referenzset den Index freigibt.
+ */
+export type FragilitySource = "fmp" | "curated" | "sec-llm" | "sec-xbrl";
+
+/** Ampel. Setzt der Server aus den Schwellen des Referenzsets. Die UI rechnet sie nicht. */
+export type FragilityLevel = "low" | "mid" | "high";
+
+export interface FragilityComponent {
+  status: "ok" | "na";
+  /** Pflicht bei status "na". Deutsch, ohne Ersatzwert. */
+  reason?: string;
+  source: FragilitySource | null;
+  /** z. B. "20-F 2025" oder "S13 Porter". */
+  sourceLabel?: string;
+  /** Nur K1. */
+  basis?: "Produktaufschlüsselung" | "Segmente";
+  /**
+   * 0–100, höher = fragiler. null bei na.
+   * K1–K3: Perzentil gegen das eingefrorene Referenzset (Rechenkern, noch nicht da).
+   * K4: lineare Abbildung des Porter-Avg.-Scores, kein Perzentil.
+   */
+  percentile: number | null;
+  flags?: string[];
+}
+
+export interface FragilityReference {
+  version: string;
+  /** ISO-Datum des Einfrierens. null, solange das Set fehlt. */
+  asOf: string | null;
+  /** Anzahl Firmen im Set. 0, solange es fehlt. Keine erfundene Stichprobe. */
+  n: number;
+  /**
+   * Indexwert an P50 (`yellow`) und P75 (`red`) der Verteilung im Set.
+   * null, solange kein eingefrorenes Set vorliegt.
+   */
+  thresholds: { yellow: number; red: number } | null;
+}
+
+export interface FragilityIndex {
+  status: "ok" | "na" | "error";
+  /** 0–100, höher = fragiler. null bei na oder error. */
+  value: number | null;
+  level: FragilityLevel | null;
+  naReason?: string;
+  /** 0–1, Summe der Gewichte belegter Komponenten. */
+  coverage: number;
+  weights: { k1: number; k2: number; k3: number; k4: number };
+  reference: FragilityReference;
+  components: {
+    k1: FragilityComponent;
+    k2: FragilityComponent;
+    k3: FragilityComponent;
+    k4: FragilityComponent;
+  };
+  /** Kurz, ohne Stacktrace. Nur bei status "error". */
+  error?: string;
 }
 
 export interface StockAnalysis {
@@ -487,6 +564,8 @@ export interface StockAnalysis {
   lynchPEGBasis?: string;   // Erklärung welche Methode verwendet wurde
   evEbitda: number;
   beta5Y: number;
+  /** Aktuelles Beta: letzte 252 Handelstage täglich gegen SPY. Nicht das Mehrjahres-Beta des Profils und nicht der DCF-Input. */
+  betaLive?: number | null;
   fcfTTM: number;
   fcfMargin: number;
   /** A3 (WORK_SECTION4_DATA_BUGS.md §4): false wenn weder freeCashFlow noch
@@ -549,6 +628,21 @@ export interface StockAnalysis {
     };
     health: 'Excellent' | 'Good' | 'Moderate' | 'Weak' | 'Critical';
     healthReasons: string[];
+  };
+
+  /**
+   * Optionaler Ausweis der Bilanz-Kalibrierung. Alte Cache-Einträge ohne das Feld
+   * bleiben gültig. Die Anzeige rechnet Stufe, WACC, g1 und Terminal aus
+   * financialStatements.health neu und liest hier keinen gespeicherten Zielwert.
+   */
+  calibration?: {
+    lage: number;
+    waccAddPp: number;
+    g1Before: number;
+    g1After: number;
+    terminalBefore: number;
+    terminalAfter: number;
+    tvSharePct: number | null;
   };
 
   // TAM Analysis
@@ -636,7 +730,7 @@ export interface StockAnalysis {
    *  liefert, der UI-Timeframe aber 10Y anfordert). Optional: fehlt bei
    *  alten Cache-Eintraegen vor diesem Ticket.
    *  'yahoo' = C1 (#252): FMP 402, Historie komplett aus dem Yahoo-Fallback. */
-  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'yahoo';
+  historyDataSource?: 'fmp' | 'fmp+yahoo' | 'fmp+stooq' | 'fmp+alt' | 'fmp+nasdaq' | 'fmp+onvista' | 'yahoo';
 
   /** true, wenn selbst nach Alt-Provider-Fallback nicht genug Historie fuer
    *  den urspruenglich gewuenschten Zeitraum vorhanden war (ehrliche
@@ -655,6 +749,14 @@ export interface StockAnalysis {
 
   // NEW: Currency conversion info (for non-USD reporting companies)
   currencyInfo?: CurrencyInfo;
+
+  /** FMP-ADR (#265 v2): gesetzt, wenn ein Nicht-US-Listing (FMP 402) seine Fundamentaldaten von FMP über das
+   *  US-/ADR-Symbol bekommt (SAP.DE→SAP, VOW3.DE→VWAPY, Rückfall VWAGY = Proxy Stammaktie). Kurs und Chart vom
+   *  lokalen Listing. Fehlt bei allen anderen Analysen. Shape: server/fmp-adr-map.ts AdrSourceInfo. */
+  adrSource?: {
+    fmpSymbol: string; sharesPerAdr: number; proxy: boolean; impliedSharesPerAdr: number;
+    ratioDeviationPct: number; mcapDeviationPct: number; perShareUnit: "adr" | "ordinary"; note: string;
+  };
 
   // NEW: PESTEL analysis
   pestelAnalysis?: PESTELAnalysis;
@@ -687,6 +789,12 @@ export interface StockAnalysis {
   thesisStrengthScore?: number | null;
   /** Reverse-DCF g* in Prozent, serverseitig an der Analyse. */
   impliedGStar?: number | null; // null bei Yahoo-Daten (C1, #252): keine Bewertung
+  /** Server-FCF-DCF je Aktie; null = n/a (Yahoo-Daten oder nicht berechenbar, nie 0 als Ersatz). */
+  dcfFairValue?: number | null;
+  /** Grund für dcfFairValue = null. „negativer FCF“ (#326) oder fehlender FX-Kurs. */
+  dcfNaReason?: "negativer FCF" | "FX-Kurs nicht verfügbar";
+  /** Kursquelle der Statement-Umrechnung. null bei USD oder wenn FMP und Yahoo keinen Kurs liefern. */
+  fxSource?: "fmp" | "yahoo" | null;
   consistencyWarnings?: ConsistencyWarning[];
   dataTimestamp?: string; // ISO date when data was fetched
   /** Datenquelle der Analyse. 'yahoo' = C1 (#252): FMP 402, Yahoo-Fallback ohne Statements →
@@ -714,6 +822,11 @@ export interface StockAnalysis {
   revenueSegmentsMessage?: string;
   isEtf?: boolean;
   isFund?: boolean;
+  /**
+   * Fragilitätsindex. Nur Anzeige. Fließt in keinen Score, kein Rating, keinen Entry und keine Peers.
+   * Optional, weil Cache-Einträge vor dem Feld das Feld nicht tragen.
+   */
+  fragility?: FragilityIndex;
 }
 
 // ─── NEW (WORK_PORTFOLIO.md — Virtuelles Portfolio, additive-only) ─────────────
@@ -939,6 +1052,36 @@ export interface CreditSpreadResponse {
   note: string | null;
 }
 
+/**
+ * F1-20/F1-21: Debt/Equity und Zinsdeckung aus vorhandenen FMP-Ratios.
+ * GET /api/credit-fundamentals/:ticker. Nur Anzeige in Sektion 10 — kein Score, kein CRV.
+ * value null = nicht geliefert; die UI zeigt dann unavailable, nie 0 als Ersatz.
+ */
+export type CreditStance = "angespannt" | "im Mittelfeld" | "entspannt";
+export type CreditBasis = "eigene Historie" | "Peers";
+
+export interface CreditMetricReading {
+  value: number | null;
+  asOf: string | null;
+  /** Grund, wenn value null ist. */
+  unavailable: string | null;
+  /** Mid-Rank 0..1 gegen die gewählte Referenz. null = Stichprobe zu klein. */
+  percentile: number | null;
+  zScore: number | null;
+  sampleSize: number;
+  basis: CreditBasis | null;
+  stance: CreditStance | null;
+}
+
+export interface CreditFundamentalsResponse {
+  ticker: string;
+  /** z. B. "FMP ratios" */
+  source: string;
+  debtToEquity: CreditMetricReading;
+  interestCoverage: CreditMetricReading;
+  note: string | null;
+}
+
 /** Spread je Kurstag (as-of-Join). null = kein FRED-Wert innerhalb der Lückentoleranz. */
 export interface CreditOverlayPoint {
   date: string;
@@ -1029,6 +1172,55 @@ export interface GoldAiscSeries {
   inScore: false;
 }
 
+// ─── Gold Miner-Breakeven (Spot vs. AISC), nur Anzeige ───────────────────────
+// Adaptive Perzentil-Zonen aus der eigenen Multiple-Historie. Kein GIS, kein
+// adaptiver Score. Euphorie (P90) ist ein Typ-Slot; ob sie klassifiziert wird,
+// entscheidet Philip — die Rechnung setzt euph nicht.
+
+/** capitulation · transition · profitable sind aktiv. euphoria ist reserviert, nicht vergeben. */
+export type GoldMinerZoneName = "capitulation" | "transition" | "profitable" | "euphoria";
+
+export interface GoldMinerZonePoint {
+  date: string;
+  spot: number;
+  aisc: number | null;
+  multiple: number | null;
+  marginPct: number | null;
+  zone: GoldMinerZoneName | null;
+}
+
+export interface GoldMinerZone {
+  /** ausgedünnt ≤ 800 */
+  points: GoldMinerZonePoint[];
+  segments: { x1: string; x2: string; zone: GoldMinerZoneName }[];
+  thresholds: {
+    pLowRank: 20;
+    pHighRank: 50;
+    pEuphRank: 90;
+    low: number | null;
+    high: number | null;
+    /** null, solange die Euphorie-Zone (P90) nicht freigegeben ist. */
+    euph: number | null;
+    obs: number;
+    since: string | null;
+  };
+  latest: {
+    date: string;
+    spot: number;
+    aisc: number;
+    quarter: string;
+    multiple: number;
+    marginUsd: number;
+    marginPct: number;
+    score: number;
+    zone: GoldMinerZoneName;
+    perCompany: { company: GoldAiscCompanyCode; aisc: number }[];
+  } | null;
+  /** z. B. "Historie < 120 Handelstage" */
+  naReason: string | null;
+  inScore: false;
+}
+
 // ─── BTC-Liquiditätsblock (C1/C2, Philip-Freigabe 18.10.2026) ─────────────────
 // GET /api/analyze-btc/liquidity. Drei freie FRED-Reihen: Fed-Bilanz (WALCL),
 // T-Bill-Anteil an den marktfähigen Treasuries (Z.1, BOGZ1FL313161110Q /
@@ -1090,3 +1282,34 @@ export interface BtcLiquidityResponse {
   fetchedAt: string;
   sources: { walcl: string; bills: string; otherMarketable: string; dgs10: string };
 }
+
+// ─── Earnings Yield / ROIC 5Y (Anzeige, Sektion 12) ─────────────────────────
+// GET /api/chart/earnings-yield/:symbol und GET /api/chart/roic/:symbol.
+// Kein Score, kein Rating. Fehlende Punkte: value null + note, nie 0.
+export type {
+  FundamentalPoint,
+  EarningsYieldResponse,
+  RoicSeriesResponse,
+  FundJoinPoint,
+} from "./earnings-yield-roic";
+
+// ─── Sektor-KGV (Anzeige, Researcher) ────────────────────────────────────────
+// GET /api/researcher/sector-pe. Getrennt von pe/pe10y der Sektorrotation.
+export type { SectorPeDisplay, SectorPeResponse } from "./sector-pe-display";
+
+// ─── BTC Crowding / Positionierung (Anzeige) ────────────────────────────────
+// GET /api/analyze-btc/positioning. z und Q10/Q90 liegen in shared/btc-positioning.ts.
+// COT.adjustment ist "unbereinigt": für die CME-Basis gibt es keine Formel.
+// Funding ist das Tagesmittel × 1095. Der Basis-Spot ist Yahoo BTC-USD.
+// Kein GIS, kein GWS, keine 4/4-Ampel, kein Score.
+export type {
+  BtcPositioningResponse,
+  PositioningSeries,
+  PositioningPoint,
+  CrowdingIndexPoint,
+  CrowdingIndexSeries,
+  CotWeek,
+  CotField,
+  CotStatus,
+  PositioningLoadStatus,
+} from "./btc-positioning";

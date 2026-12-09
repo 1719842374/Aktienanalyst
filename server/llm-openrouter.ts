@@ -58,7 +58,7 @@ const MODEL_FALLBACK_CHAIN = [
 async function callWithFallback(
   client: OpenAI,
   params: Omit<Parameters<OpenAI['chat']['completions']['create']>[0], 'model'>,
-  opts?: { online?: boolean },
+  opts?: { online?: boolean; signal?: AbortSignal },
 ): Promise<{ text: string; modelUsed: string; usage?: any }> {
   const override = process.env.OPENROUTER_MODEL;
   const chain = override ? [override] : MODEL_FALLBACK_CHAIN;
@@ -70,7 +70,7 @@ async function callWithFallback(
         const completion = await (client.chat.completions.create as any)({
           ...params,
           model: modelId,
-        });
+        }, opts?.signal ? { signal: opts.signal } : undefined);
         const text = completion.choices?.[0]?.message?.content?.trim() || '';
         if (!text) { lastErr = new Error('Empty response'); continue; }
         return { text, modelUsed: modelId, usage: completion.usage };
@@ -134,6 +134,7 @@ export interface CombinedLLMInput {
     url: string;
     sentiment?: string;
     sentimentScore?: number;
+    sentimentSource?: string;
     matchedCatalyst?: string;
     matchedCatalystIdx?: number;
   }[];
@@ -800,16 +801,33 @@ function salvageByClosingBrackets(s: string): string {
   return out;
 }
 
-export async function callLLMJson(opts: {
+export type LlmFailureReason = "no_key" | "rate_limit" | "http" | "network" | "empty" | "abort";
+
+export type LlmJsonOutcome =
+  | { ok: true; data: any; modelUsed: string; promptTokens?: number; completionTokens?: number }
+  | { ok: false; reason: LlmFailureReason };
+
+function llmFailureReason(err: any): LlmFailureReason {
+  if (err?.name === "AbortError" || err?.code === "ABORT_ERR") return "abort";
+  const status = err?.status || err?.response?.status;
+  if (status === 429 || status === 402) return "rate_limit";
+  if (typeof status === "number" && status >= 500) return "http";
+  if (typeof status !== "number") return "network";
+  return "empty";
+}
+
+export async function callLLMJsonOutcome(opts: {
   prompt: string;
   maxTokens?: number;
   temperature?: number;
   systemPrompt?: string;
   /** OpenRouter-Websuche nur fuer diesen Abruf. Andere Aufrufer bleiben offline. */
   online?: boolean;
-}): Promise<{ data: any; modelUsed: string; promptTokens?: number; completionTokens?: number } | null> {
+  /** Bricht den HTTP-Call ab. Andere Aufrufer lassen das weg. */
+  signal?: AbortSignal;
+}): Promise<LlmJsonOutcome> {
   const client = getClient();
-  if (!client) return null;
+  if (!client) return { ok: false, reason: "no_key" };
   try {
     const messages: any[] = [];
     if (opts.systemPrompt) messages.push({ role: "system", content: opts.systemPrompt });
@@ -819,8 +837,8 @@ export async function callLLMJson(opts: {
       temperature: opts.temperature ?? 0.4,
       messages,
       response_format: { type: "json_object" } as any,
-    }, { online: opts.online });
-    if (!text) return null;
+    }, { online: opts.online, signal: opts.signal });
+    if (!text) return { ok: false, reason: "empty" };
     let jsonStr = text.trim();
     if (jsonStr.startsWith("```")) {
       jsonStr = jsonStr.replace(/^```(?:json)?\n?/, "").replace(/\n?```$/, "").trim();
@@ -836,6 +854,7 @@ export async function callLLMJson(opts: {
       console.warn(`[LLM-JSON] salvaged truncated response (orig=${jsonStr.length}b, salvaged=${salvaged.length}b)`);
     }
     return {
+      ok: true,
       data: JSON.parse(salvaged),
       modelUsed,
       promptTokens: usage?.prompt_tokens,
@@ -843,8 +862,21 @@ export async function callLLMJson(opts: {
     };
   } catch (err: any) {
     console.error(`[LLM-JSON] failed: ${(err?.message || String(err)).substring(0, 300)}`);
-    return null;
+    if (err instanceof SyntaxError) return { ok: false, reason: "empty" };
+    return { ok: false, reason: llmFailureReason(err) };
   }
+}
+
+export async function callLLMJson(opts: {
+  prompt: string;
+  maxTokens?: number;
+  temperature?: number;
+  systemPrompt?: string;
+  online?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ data: any; modelUsed: string; promptTokens?: number; completionTokens?: number } | null> {
+  const outcome = await callLLMJsonOutcome(opts);
+  return outcome.ok ? outcome : null;
 }
 
 export interface GrowthThesisInput {
@@ -1022,7 +1054,7 @@ export async function generateCompanySpecificRisks(input: {
   topCatalysts: Array<{ name: string; context: string }>;
   capexContext?: { sector: string; programmes: string[]; rationale: string } | null;
   recentNewsHeadlines?: string[];
-}): Promise<Array<{ name: string; category: string; ew: number; impact: number }> | null> {
+}): Promise<Array<{ name: string; category: "Binary" | "Gradual" | "Correlated"; ew: number; impact: number }> | null> {
   const client = getClient();
   if (!client) return null;
 
@@ -1096,11 +1128,12 @@ SCHLECHTE Beispiele (VERBOTEN — kein Firmenbezug):
 Antworte NUR mit diesem JSON (GENAU 5 risks-Objekte, kein Markdown):
 {"risks":[{"name":"Konkreter Name max 6 Wörter","category":"Binary|Gradual|Correlated","ew":25,"impact":20},{"name":"...","category":"...","ew":20,"impact":30},{"name":"...","category":"...","ew":15,"impact":25},{"name":"...","category":"...","ew":30,"impact":15},{"name":"...","category":"...","ew":20,"impact":20}]}`;
 
-  const validate = (risks: any[]): Array<{ name: string; category: string; ew: number; impact: number }> | null => {
+  const validate = (risks: any[]): Array<{ name: string; category: "Binary" | "Gradual" | "Correlated"; ew: number; impact: number }> | null => {
     if (!Array.isArray(risks) || risks.length < 3) return null;
     return risks.slice(0, 5).map((r: any) => ({
       name: String(r.name || "Unbekanntes Risiko").slice(0, 80),
-      category: ["Binary", "Gradual", "Correlated"].includes(r.category) ? r.category : "Gradual",
+      // Beleg: includes lässt nur Binary, Gradual oder Correlated durch, sonst steht hier "Gradual".
+      category: (["Binary", "Gradual", "Correlated"].includes(r.category) ? r.category : "Gradual") as "Binary" | "Gradual" | "Correlated",
       ew: Math.min(Math.max(Number(r.ew) || 20, 5), 50),
       impact: Math.min(Math.max(Number(r.impact) || 15, 5), 50),
     }));

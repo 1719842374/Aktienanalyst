@@ -1,0 +1,92 @@
+name: TAM Section 9 Regression Test
+
+# Offline-Tests für TAM, Section 7 (Sektion 9) und sector-data.
+# Keine Secrets, keine API-Keys, keine Netzwerk-Abrufe.
+#
+# Auf main d1a17dd6f5c4aa931aa81f0a4bebca5237a8d065 fehlen
+# script/test-tam-fmp-estimate.ts und script/test-sector-data-null.ts.
+# Die liegen auf #540 (cursor/sector-placeholder-null-850e) und werden
+# hier nicht ausgeführt. Ihre Pfade stehen im Filter, damit ein späterer
+# Stand, der sie anfasst, diesen Workflow auslöst.
+# test-segment-mapping ist auf main script/test-tam-segment-mapping.ts.
+# test-s9-* ist auf main nur script/test-s9-yahoo-only-na.ts.
+#
+# Die beiden JSX-Tests brauchen --tsconfig script/tsconfig.jsx.json.
+# Ohne das Flag bleibt jsx preserve und Section7 wirft "React is not defined".
+# Der Aufruf steht so im Kopf der Testdateien.
+#
+# Checkout mit voller Historie: test-tam-analysis-server.ts zeigt
+# 995036fa (Vorfahre von main), test-s9-yahoo-only-na.ts zeigt
+# e2593bed (auf origin/fix/s9-yahoo-only-na, nicht in der main-Historie).
+# Ein flacher Checkout überspringt diesen Byte-Vergleich.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/sector-data.ts"
+      - "server/tam-*.ts"
+      - "shared/tam-*.ts"
+      - "client/src/components/**/Section7*.tsx"
+      - "client/src/components/sections/Section7.tsx"
+      - "server/analyze-route.ts"
+      - "script/test-tam-*.ts"
+      - "script/test-tam-analysis-server.ts"
+      - "script/test-tam-na-fill.ts"
+      - "script/test-tam-segment-mapping.ts"
+      - "script/test-tam-fmp-estimate.ts"
+      - "script/test-s9-*.ts"
+      - "script/test-sector-data-null.ts"
+      - ".github/workflows/tam-section9-test.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "server/sector-data.ts"
+      - "server/tam-*.ts"
+      - "shared/tam-*.ts"
+      - "client/src/components/**/Section7*.tsx"
+      - "client/src/components/sections/Section7.tsx"
+      - "server/analyze-route.ts"
+      - "script/test-tam-*.ts"
+      - "script/test-tam-analysis-server.ts"
+      - "script/test-tam-na-fill.ts"
+      - "script/test-tam-segment-mapping.ts"
+      - "script/test-tam-fmp-estimate.ts"
+      - "script/test-s9-*.ts"
+      - "script/test-sector-data-null.ts"
+      - ".github/workflows/tam-section9-test.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  tam-section9:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npm ci
+
+      - name: Run TAM n/a fill test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx script/test-tam-na-fill.ts
+
+      - name: Run TAM segment mapping test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx script/test-tam-segment-mapping.ts
+
+      - name: Run TAM analysis server test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx --tsconfig script/tsconfig.jsx.json script/test-tam-analysis-server.ts
+
+      - name: Run S9 Yahoo-only n/a test
+        run: env -u FMP_API_KEY -u FRED_API_KEY -u RENDER_API_KEY -u OPENROUTER_API_KEY -u XAI_API_KEY npx tsx --tsconfig script/tsconfig.jsx.json script/test-s9-yahoo-only-na.ts

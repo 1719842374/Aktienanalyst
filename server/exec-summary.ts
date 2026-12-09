@@ -226,7 +226,8 @@ export function pickContra(input: ExecSummaryInput): ExecLine[] {
 
 export function buildFazit(input: ExecSummaryInput): ExecSummary["fazit"] {
   const name = input.companyName || input.ticker;
-  const verdict = (input.s17Verdict || "NEUTRAL").toLowerCase();
+  // Fehlendes Urteil ist n/a. NEUTRAL nur, wenn das Rating selbst NEUTRAL ist.
+  const verdict = (input.s17Verdict || "n/a").toLowerCase();
   const gStar = finite(input.gStarPct) ? input.gStarPct.toFixed(1) : null;
   const g1 = finite(input.g1Pct) ? input.g1Pct.toFixed(0) : null;
   const dcf = finite(input.dcfConservative) ? fmtPx(input.dcfConservative) : null;
@@ -283,7 +284,9 @@ export function buildCrvLine(input: ExecSummaryInput): string {
   }
   const baseBit = crvBase != null ? crvBase.toFixed(1) : "n/v";
   const raBit = crvRA != null ? crvRA.toFixed(1) : "n/v";
-  const entryBit = entry != null ? fmtPx(entry) : "n/v";
+  // Währungswort wie im Fazit-Satz "Nachkaufen erst unter … <Währung>" (Max-Entry = Statement-Währung, JOB D).
+  const entryCcy = currencyWord(input.statementCurrency ?? input.currency);
+  const entryBit = entry != null ? `${fmtPx(entry)} ${entryCcy}` : "n/v";
   return `3 zu 1 ist am Kurs nicht erfüllt (jetzt ${baseBit}:1, risikoadjustiert ${raBit}:1). Dafür erst unter ${entryBit}.`;
 }
 
