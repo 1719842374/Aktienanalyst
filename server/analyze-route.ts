@@ -142,6 +142,7 @@ import { buildScoringForAnalysis } from "./scoring-integration";
 import { applyFactPackFromFmpContext } from "./factpack-apply";
 import { attachExecSummary } from "./exec-summary-attach";
 import { applyBiasFix } from "../shared/bias-fixes";
+import { computeRevenueFragility } from "../shared/revenue-fragility";
 import { isYahooOnly, YAHOO_NO_VALUATION_NOTICE } from "../shared/data-source";
 import { currencyFromTickerSuffix, currencyInfoFromListingFx, scaleBarsToUsd } from "../shared/listing-units";
 import { getCachedRegulatoryAssessment } from "./regulatory";
@@ -210,6 +211,27 @@ export const PODCAST_ANALYZE_ISOLATE = Symbol.for("aktienanalyst.podcastAnalyzeI
 
 export function requestSkipsAnalyzeUiCache(req: object): boolean {
   return Boolean((req as Record<symbol, unknown>)[PODCAST_ANALYZE_ISOLATE]);
+}
+
+/** Hängt die Anzeige an eine schon gebaute Analyse. Bestehende Scores bleiben. */
+function attachRevenueFragility(analysis: StockAnalysis): StockAnalysis {
+  if (analysis.revenueFragility) return analysis;
+  const geo = Array.isArray(analysis.geoSegments) ? analysis.geoSegments : [];
+  analysis.revenueFragility = computeRevenueFragility({
+    ticker: analysis.ticker,
+    product: {
+      segments: Array.isArray(analysis.revenueSegments) ? analysis.revenueSegments : [],
+      companyRevenue: analysis.revenue,
+      source: analysis.revenueSegmentsSource ?? "none",
+    },
+    region: {
+      segments: geo,
+      companyRevenue: analysis.revenue,
+      source: geo.length > 0 ? "fmp" : "none",
+      emptyReason: "Keine Regionalsegmente",
+    },
+  });
+  return analysis;
 }
 
 let analyzeHttpHandler: ((req: Request, res: Response) => Promise<unknown>) | null = null;
@@ -594,7 +616,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         }
         if (cacheHit) {
           console.log(`[ANALYZE] Cache hit for ${upperTicker}`);
-          return res.json(cached!.result);
+          return res.json(attachRevenueFragility(cached!.result));
         }
         // RAM-Miss: 7-Tage-Disk (gleicher Key). KI-Blöcke bleiben, kurze HP wird einmal nachgeladen.
         const diskHit = diskCacheGet(cacheKey);
@@ -665,6 +687,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
             }
           }
           served = { ...served, betaLive: await liveBetaForCloses(served.historicalPrices) };
+          attachRevenueFragility(served);
           analysisCache.set(cacheKey, {
             result: served,
             timestamp: Date.now(),
@@ -1964,6 +1987,21 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
       const geoSegmentsNote = geographicDedupNote(geoCrossRemoved);
       const fcfCapexHint = highCapexFcfHint(sector, industry) ?? highCapexFcfHint(effectiveSector, effectiveIndustry);
       const alternativesNote = alternativesMetricsNote(description, effectiveSector, effectiveIndustry);
+      // Fragilitäts-Ampel Release 1: nur Anzeige. Kein Eingang in Score, Rating oder DCF.
+      const revenueFragility = computeRevenueFragility({
+        ticker: upperTicker,
+        product: {
+          segments: revenueSegments,
+          companyRevenue: revenue,
+          source: revenueSegmentsSource,
+        },
+        region: {
+          segments: geoWithoutOverlap,
+          companyRevenue: revenue,
+          source: geoWithoutOverlap.length > 0 ? "fmp" : "none",
+          emptyReason: "Keine Regionalsegmente",
+        },
+      });
 
       // NOTE: Cast to any at the end because we intentionally include a few
       // legacy-compatible extras (analystPTMedian etc.) alongside the canonical
@@ -2157,6 +2195,7 @@ export function registerAnalyzeRoute(server: Server, app: Express): void {
         // of a silent/empty block. See step 7b above for the fallback chain.
         revenueSegmentsSource,
         revenueSegmentsMessage,
+        revenueFragility,
         peerComparison: peerComparisonOut,
         peerSet,
         activePeerOverrides: hasPeerOverrides ? { add: peerAddList, remove: peerRemoveList } : { add: [], remove: [] },
