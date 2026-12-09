@@ -5,7 +5,7 @@ import type { StockAnalysis, RevenueSegment } from "../../../../shared/schema";
 import { calculateFCFFDCF, buildDefaultDCFParams, calculateCatalystUpside, selectCatalystBase } from "../../lib/calculations";
 import { buildBiasDecision } from "../../../../shared/bias-fixes";
 import { formatPercentNoSign, formatNumber, formatCurrency, formatLargeNumber, statementCurrency } from "../../lib/formatters";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { catalystDisplayName, formatSignedPct } from "../../../../shared/catalyst-event";
 import { annotationByName } from "../../../../shared/segment-growth-calc";
 import { outlineStillCurrent } from "../../../../shared/segment-children";
@@ -13,7 +13,7 @@ import { useSegmentGrowth } from "../../hooks/useSegmentGrowth";
 import { NewsHeader, SentimentNewsList, newsBoxClass, newsSentimentCounts } from "../news/SentimentNewsList";
 import { SegmentGrowthReadout } from "./SegmentGrowthReadout";
 import { SegmentSupplementView } from "./SegmentSupplementView";
-import { SegmentChildrenPanel, SegmentLine } from "./SegmentChildren";
+import { SegmentChildrenPanel, SegmentLine, kiEstimateChipText, type ChildGrowthGap } from "./SegmentChildren";
 import { apiRequest } from "../../lib/queryClient";
 
 interface OutlineItem {
@@ -116,6 +116,35 @@ export function OutlineRows({
 
 export function segmentEstimateButtonVisible(segments: readonly unknown[] | null | undefined): boolean {
   return !segments || segments.length === 0;
+}
+
+export function regionEstimateHasGap(
+  geos: readonly { growth?: number | null }[],
+  childGapCount: number,
+): boolean {
+  return childGapCount > 0 || geos.some((seg) => typeof seg.growth !== "number");
+}
+
+/** Top-Level-Zeilen plus Unterregionen ohne YoY. Eine Zeile mit Zahl bleibt, ihr Name wird nicht doppelt geschickt. */
+export function regionRowsForEstimate(
+  geos: readonly { name: string; revenue: number; percentage: number; growth?: number | null }[],
+  childGaps: readonly ChildGrowthGap[],
+): { name: string; revenue: number | null; share: number | null; growth: number | null }[] {
+  const top = geos.map((seg) => ({
+    name: seg.name,
+    revenue: seg.revenue,
+    share: seg.percentage,
+    growth: typeof seg.growth === "number" ? seg.growth : null,
+  }));
+  const seen = new Set(top.map((row) => row.name.toLowerCase()));
+  const extra: { name: string; revenue: number | null; share: number | null; growth: number | null }[] = [];
+  for (const gap of childGaps) {
+    const key = gap.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    extra.push({ name: gap.name, revenue: gap.revenue, share: null, growth: null });
+  }
+  return [...top, ...extra];
 }
 
 /**
@@ -558,6 +587,8 @@ export function SegmentEstimateBlock({ data }: Props) {
   const [businessOutlineNote, setBusinessOutlineNote] = useState<string | null>(null);
   const [geoOutlineNote, setGeoOutlineNote] = useState<string | null>(null);
   const [outlineLoading, setOutlineLoading] = useState<"product" | "geographic" | null>(null);
+  const [geoFills, setGeoFills] = useState<Record<string, OutlineItem>>({});
+  const [geoChildGaps, setGeoChildGaps] = useState<Record<string, ChildGrowthGap[]>>({});
   const tickerRef = useRef(data.ticker);
   const outlineTicket = useRef(0);
   tickerRef.current = data.ticker;
@@ -570,10 +601,20 @@ export function SegmentEstimateBlock({ data }: Props) {
     setBusinessOutlineNote(null);
     setGeoOutlineNote(null);
     setOutlineLoading(null);
+    setGeoFills({});
+    setGeoChildGaps({});
     setOpenBusiness({});
     setOpenGeo({});
     outlineTicket.current += 1;
   }, [data.ticker]);
+
+  const reportChildGaps = useCallback((parent: string, gaps: ChildGrowthGap[]) => {
+    setGeoChildGaps((current) => {
+      const prev = current[parent] ?? [];
+      if (prev.length === gaps.length && prev.every((row, index) => row.name === gaps[index]?.name && row.revenue === gaps[index]?.revenue)) return current;
+      return { ...current, [parent]: gaps };
+    });
+  }, []);
 
   async function estimateOutline(kind: "product" | "geographic") {
     if (outlineLoading) return;
@@ -589,11 +630,40 @@ export function SegmentEstimateBlock({ data }: Props) {
       else setGeoOutlineError(message);
     };
     try {
-      const res = await apiRequest("POST", "/api/segment-outline", { ticker: started, kind });
+      const regionsKnown = kind === "geographic" && (data.geoSegments?.length ?? 0) > 0;
+      const res = await apiRequest("POST", "/api/segment-outline", regionsKnown ? {
+        ticker: started,
+        kind,
+        rows: regionRowsForEstimate(data.geoSegments ?? [], Object.values(geoChildGaps).flat()),
+        context: {
+          currency: data.currency || null,
+          fiscalYear: data.revenueSegments?.find((seg) => seg.fiscalYear)?.fiscalYear
+            ?? data.geoSegments?.find((seg) => seg.fiscalYear)?.fiscalYear
+            ?? null,
+          totalRevenue: typeof data.revenue === "number" ? data.revenue : null,
+          segments: (data.revenueSegments ?? []).map((seg) => ({
+            name: seg.name,
+            revenue: seg.revenue,
+            growth: typeof (seg.growth ?? seg.yoyChangePercent) === "number" ? (seg.growth ?? seg.yoyChangePercent) : null,
+          })),
+        },
+      } : { ticker: started, kind });
       if (!current()) return;
       const json = await res.json().catch(() => null) as { items?: OutlineItem[]; reason?: string; error?: string } | null;
-      if (!res.ok || !json || !Array.isArray(json.items) || json.items.length === 0) {
+      if (!res.ok || !json || !Array.isArray(json.items)) {
         setError(json?.reason || json?.error || "KI-Schätzung unvollständig — nichts übernommen");
+        return;
+      }
+      if (regionsKnown) {
+        const next: Record<string, OutlineItem> = {};
+        for (const item of json.items) next[item.name] = item;
+        setGeoFills(next);
+        setGeoOutlineNote(json.reason ?? null);
+        if (json.items.length === 0) setError(json.reason || "KI-Schätzung unvollständig — nichts übernommen");
+        return;
+      }
+      if (json.items.length === 0) {
+        setError(json.reason || json.error || "KI-Schätzung unvollständig — nichts übernommen");
         return;
       }
       if (kind === "product") {
@@ -609,6 +679,8 @@ export function SegmentEstimateBlock({ data }: Props) {
       if (current()) setOutlineLoading(null);
     }
   }
+  const childGapCount = Object.values(geoChildGaps).reduce((sum, rows) => sum + rows.length, 0);
+  const regionGap = regionEstimateHasGap(data.geoSegments ?? [], childGapCount);
   const reportedCurrency = segmentGrowth.data?.currency || null;
   return (
     <>
@@ -692,7 +764,22 @@ export function SegmentEstimateBlock({ data }: Props) {
                       />
                     </div>
                     {openBusiness[seg.name] === true && (
-                      <SegmentChildrenPanel ticker={data.ticker} parent={seg.name} kind="product" />
+                      <SegmentChildrenPanel
+                        ticker={data.ticker}
+                        parent={seg.name}
+                        kind="product"
+                        context={{
+                          parentRevenue: seg.revenue > 0 ? seg.revenue : null,
+                          parentYoy: typeof (seg.growth ?? seg.yoyChangePercent) === "number" ? (seg.growth ?? seg.yoyChangePercent) as number : null,
+                          fiscalYear: seg.fiscalYear ?? data.revenueSegments?.find((row) => row.fiscalYear)?.fiscalYear ?? null,
+                          currency: data.currency || null,
+                          regions: (data.geoSegments ?? []).map((row) => ({
+                            name: row.name,
+                            revenue: row.revenue > 0 ? row.revenue : null,
+                            growth: typeof row.growth === "number" ? row.growth : null,
+                          })),
+                        }}
+                      />
                     )}
                   </SegmentLine>
                 ))}
@@ -740,7 +827,27 @@ export function SegmentEstimateBlock({ data }: Props) {
             non-geo duplicates. geoSegmentsNote is the spelled footnote when
             that removal happened. */}
         <div>
-          <h3 className="text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Umsatz nach Regionen (Geographic Segments)</h3>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Umsatz nach Regionen (Geographic Segments)</h3>
+            {(data.geoSegments?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                data-testid="button-segment-outline-geo"
+                disabled={outlineLoading !== null || !regionGap}
+                title={regionGap ? "N/A mit KI schätzen" : "Keine N/A-Zellen"}
+                onClick={() => { void estimateOutline("geographic"); }}
+                className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 disabled:opacity-50 dark:text-violet-300"
+              >
+                {outlineLoading === "geographic" ? "…" : "N/A mit KI schätzen"}
+              </button>
+            )}
+          </div>
+          {geoOutlineNote && (data.geoSegments?.length ?? 0) > 0 && (
+            <p className="mb-1 text-[10px] text-muted-foreground" data-testid="segment-outline-note-geo">{geoOutlineNote}</p>
+          )}
+          {geoOutlineError && (data.geoSegments?.length ?? 0) > 0 && (
+            <p className="mb-1 text-[10px] text-red-500" data-testid="segment-outline-error-geo">{geoOutlineError}</p>
+          )}
           {!(data.geoSegments && data.geoSegments.length > 0) && (
             <>
               <button
@@ -770,6 +877,15 @@ export function SegmentEstimateBlock({ data }: Props) {
                         fact={seg.growth}
                         annotation={annotationByName(segmentGrowth.data?.geographic, seg.name)}
                       />
+                      {(() => {
+                        const fill = geoFills[seg.name];
+                        if (!fill) return null;
+                        return (
+                          <span className="rounded border border-violet-500/40 bg-violet-500/10 px-1 text-[10px] text-violet-700 dark:text-violet-200" data-testid={`region-ki-${seg.name}`}>
+                            {kiEstimateChipText(fill.growthPct, fill.basis)}
+                          </span>
+                        );
+                      })()}
                       <span className="font-mono tabular-nums text-muted-foreground w-12 text-right">{formatNumber(seg.percentage, 1)}%</span>
                     </div>
                   </div>
@@ -780,7 +896,24 @@ export function SegmentEstimateBlock({ data }: Props) {
                     />
                   </div>
                   {openGeo[seg.name] === true && (
-                    <SegmentChildrenPanel ticker={data.ticker} parent={seg.name} kind="geographic" />
+                    <SegmentChildrenPanel
+                      ticker={data.ticker}
+                      parent={seg.name}
+                      kind="geographic"
+                      fills={geoFills}
+                      onMissingGrowth={reportChildGaps}
+                      context={{
+                        parentRevenue: seg.revenue > 0 ? seg.revenue : null,
+                        parentYoy: typeof seg.growth === "number" ? seg.growth : null,
+                        fiscalYear: seg.fiscalYear ?? null,
+                        currency: data.currency || null,
+                        regions: (data.geoSegments ?? []).map((row) => ({
+                          name: row.name,
+                          revenue: row.revenue > 0 ? row.revenue : null,
+                          growth: typeof row.growth === "number" ? row.growth : null,
+                        })),
+                      }}
+                    />
                   )}
                 </SegmentLine>
               ))}
