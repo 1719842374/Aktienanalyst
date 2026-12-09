@@ -74,7 +74,7 @@ check("ohne Set gelten die Startwerte", resolveFragilityThresholds(null).fromSet
       const own = resolveFragilityThresholds(series.values);
       const expected = row.status !== "ok" || typeof row.measure !== "number"
         ? "na"
-        : row.singleSegmentRed ? "red" : fragilityColorForF(row.measure, own);
+        : fragilityColorForF(row.measure, own);
       return row.color === expected;
     });
     check("gespeicherte Farbe gleicht der Laufzeit", colorsMatch);
@@ -254,9 +254,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
   check("Other fällt aus dem HHI", apple.product.segmentCount === 2 && close(apple.product.f, expectedF), String(apple.product.f));
   check("angezeigter Anteil ist der Konzernanteil, iPhone 53 %", close(apple.largestSharePct, 53) && apple.largestName === "iPhone", String(apple.largestSharePct));
   check("Produkt-F über Region-F, Label Produkt", apple.dimension === "product" && apple.dimensionLabel === "Produkt");
-  check("iPhone über 50 % ist rot", apple.color === "red" && apple.singleSegmentRed === true);
+  check("iPhone 53 % bleibt Info, Farbe ist das Perzentil", close(apple.largestSharePct, 53) && apple.singleSegmentRed === true && apple.color === fragilityColorForF(apple.measure ?? 0) && apple.color === "green", `${apple.color} ${apple.measure}`);
   const appleTip = fragilityTooltip(apple);
-  check("Tooltip iPhone 53 %", appleTip.includes("iPhone 53 %") && appleTip.includes("N_eff"), appleTip);
+  check("Tooltip iPhone 53 % ohne Farbregel", appleTip.includes("iPhone 53 %") && appleTip.includes("N_eff") && !appleTip.includes("Treiber:"), appleTip);
   check("Region bleibt gewertet, Rest of World dabei", apple.region.status === "ok" && apple.region.segmentCount === 4);
 
   const spread = [46, ...Array.from({ length: 54 }, () => 1)];
@@ -284,7 +284,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     },
     region: { source: "none", segments: [] },
   });
-  check("51 % macht rot, auch wenn F unter 50 liegt", forced.color === "red" && forced.singleSegmentRed === true && (forced.f ?? 100) < 50, `${forced.f} ${forced.color}`);
+  check("51 % färbt nicht, die Farbe ist das Perzentil", forced.singleSegmentRed === true && (forced.f ?? 100) < 50 && forced.color === fragilityColorForF(forced.measure ?? 0) && forced.color !== "red", `${forced.f} ${forced.measure} ${forced.color}`);
 
   const regionHigh = (1 + Math.sqrt(0.2)) / 4 * 100;
   const regionLow = (1 - Math.sqrt(0.2)) / 4 * 100;
@@ -313,9 +313,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("Produkt 51 % bei Region-F 40 bleibt rot, Anzeige ist die Region", cross.color === "red" && cross.dimension === "region" && close(cross.region.f, 40, 4) && (cross.product.f ?? 100) < 40, `${cross.dimension} ${cross.region.f} ${cross.product.f} ${cross.color}`);
+  check("Produkt 51 % lässt die Regionsfarbe beim Perzentil, Anzeige ist die Region", cross.color === fragilityColorForF(cross.measure ?? 0) && cross.color !== "red" && cross.dimension === "region" && close(cross.region.f, 40, 4) && (cross.product.f ?? 100) < 40, `${cross.dimension} ${cross.region.f} ${cross.product.f} ${cross.color}`);
   const crossTip = fragilityTooltip(cross);
-  check("Tooltip nennt die auslösende Produktdimension", crossTip.includes("Treiber: Produkt · Kern 51 %") && crossTip.includes(FRAGILITY_BASIS_NOTE), crossTip);
+  check("Tooltip nennt den Anteil als Info, nicht als Farbtreiber", crossTip.includes("Dimension: Region") && crossTip.includes(FRAGILITY_BASIS_NOTE) && !crossTip.includes("Treiber:"), crossTip);
 
   const both = computeRevenueFragility({
     product: {
@@ -338,9 +338,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("55/15/15/15 gegen Region 50/30/20 ist rot, Anzeige Region", both.color === "red" && both.dimension === "region" && close(both.product.f, 37, 4) && close(both.region.f, 38, 4), `${both.dimension} ${both.product.f} ${both.region.f}`);
-  check("Region 50 % löst die Einzelregel nicht aus, Produkt 55 % schon", both.region.largestSharePct === 50 && both.singleSegmentTriggers?.length === 1 && both.singleSegmentTriggers[0]?.segmentName === "Alpha");
-  check("Tooltip nennt Produkt Alpha", fragilityTooltip(both).includes("Dimension: Region") && fragilityTooltip(both).includes("Treiber: Produkt · Alpha 55 %"));
+  check("55/15/15/15 gegen Region 50/30/20 färbt das Perzentil, Anzeige Region", both.color === fragilityColorForF(both.measure ?? 0) && both.dimension === "region" && close(both.product.f, 37, 4) && close(both.region.f, 38, 4), `${both.dimension} ${both.product.f} ${both.region.f} ${both.color}`);
+  check("Produkt 55 % bleibt gemessen, färbt aber nicht", both.region.largestSharePct === 50 && both.singleSegmentTriggers?.length === 1 && both.singleSegmentTriggers[0]?.segmentName === "Alpha" && both.color !== "red");
+  check("Tooltip zeigt die Region und keinen Farbtreiber", fragilityTooltip(both).includes("Dimension: Region") && !fragilityTooltip(both).includes("Treiber:"));
 
   const regionTrigger = computeRevenueFragility({
     product: {
@@ -367,8 +367,8 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("Region Nord 51 % bei Produkt-F 40 bleibt rot, Treiber Region", regionTrigger.color === "red" && regionTrigger.dimension === "product" && close(regionTrigger.product.f, 40, 4) && (regionTrigger.region.f ?? 100) < 40, `${regionTrigger.dimension} ${regionTrigger.product.f} ${regionTrigger.region.f} ${regionTrigger.color}`);
-  check("Tooltip nennt Treiber Region Nord", fragilityTooltip(regionTrigger).includes("Dimension: Produkt") && fragilityTooltip(regionTrigger).includes("Treiber: Region · Nord 51 %"));
+  check("Region Nord 51 % lässt die Produktfarbe beim Perzentil", regionTrigger.color === fragilityColorForF(regionTrigger.measure ?? 0) && regionTrigger.color !== "red" && regionTrigger.dimension === "product" && close(regionTrigger.product.f, 40, 4) && (regionTrigger.region.f ?? 100) < 40, `${regionTrigger.dimension} ${regionTrigger.product.f} ${regionTrigger.region.f} ${regionTrigger.color}`);
+  check("Tooltip nennt Produkt und keinen Farbtreiber", fragilityTooltip(regionTrigger).includes("Dimension: Produkt") && !fragilityTooltip(regionTrigger).includes("Treiber:"));
 
   const regionBoth = computeRevenueFragility({
     product: {
@@ -391,9 +391,9 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
       ],
     },
   });
-  check("Region 55/15/15/15 gegen Produkt 50/30/20 ist rot, Treiber Region", regionBoth.color === "red" && regionBoth.dimension === "product" && close(regionBoth.region.f, 37, 4) && close(regionBoth.product.f, 38, 4), `${regionBoth.dimension} ${regionBoth.region.f} ${regionBoth.product.f}`);
-  check("Produkt 50 % löst die Einzelregel nicht aus, Region 55 % schon", regionBoth.product.largestSharePct === 50 && regionBoth.singleSegmentTriggers?.length === 1 && regionBoth.singleSegmentTriggers[0]?.dimension === "region" && regionBoth.singleSegmentTriggers[0]?.segmentName === "Nord");
-  check("Tooltip nennt Treiber Region Nord 55 %", fragilityTooltip(regionBoth).includes("Dimension: Produkt") && fragilityTooltip(regionBoth).includes("Treiber: Region · Nord 55 %"));
+  check("Region 55/15/15/15 gegen Produkt 50/30/20 färbt das Perzentil", regionBoth.color === fragilityColorForF(regionBoth.measure ?? 0) && regionBoth.dimension === "product" && close(regionBoth.region.f, 37, 4) && close(regionBoth.product.f, 38, 4), `${regionBoth.dimension} ${regionBoth.region.f} ${regionBoth.product.f} ${regionBoth.color}`);
+  check("Region 55 % bleibt gemessen, färbt aber nicht", regionBoth.product.largestSharePct === 50 && regionBoth.singleSegmentTriggers?.length === 1 && regionBoth.singleSegmentTriggers[0]?.dimension === "region" && regionBoth.singleSegmentTriggers[0]?.segmentName === "Nord" && regionBoth.color !== "red");
+  check("Tooltip nennt Produkt und keinen Farbtreiber der Region", fragilityTooltip(regionBoth).includes("Dimension: Produkt") && !fragilityTooltip(regionBoth).includes("Treiber:"));
 
   // Fixture „10-K-Kategorien“, nicht der Live-Pfad. Acc. 0000320193-25-000079, Jahr bis 27.09.2025, Mio. USD.
   // Fünf Produktkategorien und fünf berichtspflichtige Segmente, Summe je 416161. Kein Korrekturfaktor.
@@ -424,8 +424,8 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
   });
   check("Fixture 10-K-Kategorien, nicht Live-Pfad: Produkt-F 34,09", close(aapl10k.product.f, 34.09, 2), String(aapl10k.product.f));
   check("Fixture 10-K-Kategorien, nicht Live-Pfad: Region-F 29,01", close(aapl10k.region.f, 29.01, 2), String(aapl10k.region.f));
-  check("Fixture 10-K-Kategorien, nicht Live-Pfad: iPhone 50,36 % rot", close(aapl10k.largestSharePct, 50.36, 2) && aapl10k.largestName === "iPhone" && aapl10k.color === "red" && aapl10k.singleSegmentRed === true && aapl10k.dimension === "product", `${aapl10k.largestSharePct} ${aapl10k.color}`);
-  check("AAPL Tooltip nennt Dimension Produkt", fragilityTooltip(aapl10k).includes("Dimension: Produkt") && fragilityTooltip(aapl10k).includes("Treiber: Produkt · iPhone"));
+  check("Fixture 10-K-Kategorien, nicht Live-Pfad: iPhone 50,36 % färbt nicht", close(aapl10k.largestSharePct, 50.36, 2) && aapl10k.largestName === "iPhone" && aapl10k.singleSegmentRed === true && aapl10k.dimension === "product" && aapl10k.color === fragilityColorForF(aapl10k.measure ?? 0), `${aapl10k.largestSharePct} ${aapl10k.color} ${aapl10k.measure}`);
+  check("AAPL Tooltip nennt Dimension Produkt und den Anteil", fragilityTooltip(aapl10k).includes("Dimension: Produkt") && fragilityTooltip(aapl10k).includes("iPhone") && !fragilityTooltip(aapl10k).includes("Treiber:"));
   check("AAPL fünf Regionen", aapl10k.region.segmentCount === 5);
 
   const ninety = computeRevenueFragility({
@@ -462,7 +462,7 @@ console.log("\n=== Restzeilen und 50-%-Regel ===");
     },
   });
   check("Fixture 10-K-Kategorien, nicht Live-Pfad: MSFT Produkt-F 36,38 und Region-F 50,03", close(msft10k.product.f, 36.38, 2) && close(msft10k.region.f, 50.03, 2), `${msft10k.product.f} ${msft10k.region.f}`);
-  check("MSFT zwei Regionen, Anzeige Region, rot über die Einzelregel", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.color === "red" && msft10k.singleSegmentRed === true && (msft10k.region.largestSharePct ?? 0) > 50);
+  check("MSFT zwei Regionen, Anzeige Region, Farbe ist das Perzentil", msft10k.region.segmentCount === 2 && msft10k.dimension === "region" && msft10k.singleSegmentRed === true && (msft10k.region.largestSharePct ?? 0) > 50 && msft10k.color === fragilityColorForF(msft10k.measure ?? 0) && msft10k.color === "green");
 }
 
 console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
@@ -486,7 +486,7 @@ console.log("\n=== max(Produkt, Region), ohne Ticker-Sonderfall ===");
     },
   });
   check("kuratiertes Produkt zählt, Region mit höherem F wird angezeigt", regionWins.product.status === "ok" && regionWins.dimension === "region" && regionWins.dimensionLabel === "Region");
-  check("SEC ist eine Filing-Quelle und der Anteil über 50 % bleibt rot", regionWins.status === "ok" && regionWins.color === "red" && regionWins.singleSegmentRed === true);
+  check("SEC ist eine Filing-Quelle, der Anteil über 50 % färbt nicht", regionWins.status === "ok" && regionWins.singleSegmentRed === true && regionWins.color === fragilityColorForF(regionWins.measure ?? 0) && regionWins.color !== "red");
 
   const moduleSource = readFileSync(new URL("../shared/revenue-fragility.ts", import.meta.url), "utf8");
   check("keine Ticker-Sonderfälle in der Rechnung", !/\b(AAPL|MSFT|NVO|ASML|TSM)\b/.test(moduleSource));
@@ -543,7 +543,7 @@ console.log("\n=== Filing-Listen über chooseProductSegments ===");
   const tsm = filingView("TSM");
   check("TSM Others fällt als Restzeile, der Rest zählt", tsm.view.status === "ok" && tsm.view.product.segmentCount === 5, `${tsm.view.status} ${tsm.view.product.segmentCount} ${tsm.view.reason ?? ""}`);
   const tm = filingView("TM");
-  check("TM All Other fällt, Automotive über 50 % bleibt rot", tm.view.status === "ok" && tm.view.color === "red" && tm.view.singleSegmentRed === true && (tm.view.largestSharePct ?? 0) > 50, `${tm.view.color} ${tm.view.largestSharePct} ${tm.view.reason ?? ""}`);
+  check("TM All Other fällt, Farbe ist das Perzentil", tm.view.status === "ok" && tm.view.singleSegmentRed === true && (tm.view.largestSharePct ?? 0) > 50 && tm.view.color === fragilityColorForF(tm.view.measure ?? 0), `${tm.view.color} ${tm.view.measure} ${tm.view.largestSharePct}`);
   const route = readFileSync(new URL("../server/analyze-route.ts", import.meta.url), "utf8");
   check("Handler gibt den Ticker an die Ampel", route.includes("ticker: upperTicker") && route.includes("ticker: analysis.ticker"));
   const builder = readFileSync(new URL("./build-fragility-reference-set.ts", import.meta.url), "utf8");

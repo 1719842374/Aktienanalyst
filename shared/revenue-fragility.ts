@@ -38,9 +38,9 @@ export const FRAGILITY_SINGLE_SEGMENT_RED_PCT_V1 = 50;
 
 export const FRAGILITY_MIN_COVERAGE_V1 = 0.7;
 
-/** Steht im Tooltip. Roh-F, das Ampel-Maß und die 50-%-Regel haben verschiedene Nenner. */
+/** Steht im Tooltip. Die Farbe kommt nur aus den Perzentilen. Der Anteil ist Info. */
 export const FRAGILITY_BASIS_NOTE =
-  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau). Farbe und Perzentile auf 100·F*, der nach Segmentzahl normierten Größe. 50-%-Regel auf Konzernumsatz.";
+  "F/HHI auf Basis der gewerteten Segmente (Abdeckung ≥70 %, sonst grau). Farbe und Perzentile auf 100·F*, der nach Segmentzahl normierten Größe. Der größte Anteil steht nur als Info.";
 
 /** Bezeichnung des Maßes, das die Grenzen trägt. Das Set gilt nur mit diesem Wert. */
 export const FRAGILITY_MEASURE_ID = "fStarPoints" as const;
@@ -121,7 +121,7 @@ export interface RevenueFragility {
   singleSegmentRed?: boolean;
   /** Für Leave-one-out. Fehlt bei Aufrufen ohne Ticker. */
   ticker?: string;
-  /** Jede Dimension mit Konzernanteil über 50 %. Unabhängig vom angezeigten F. */
+  /** Info, keine Farbe. Anteil über 50 % des Konzernumsatzes, jede Dimension. */
   singleSegmentTriggers?: FragilitySingleSegmentTrigger[];
   product: RevenueFragilityDimension;
   region: RevenueFragilityDimension;
@@ -262,9 +262,6 @@ export function fragilityTooltip(view: RevenueFragility | null | undefined): str
   lines.push(`Segmentzahl ${view.segmentCount}`);
   lines.push(`N_eff ${formatFragilityNumber(view.nEff)}`);
   if (view.coarseReporting) lines.push("grobe Berichtsstruktur");
-  for (const trigger of view.singleSegmentTriggers ?? []) {
-    lines.push(`Treiber: ${trigger.dimensionLabel} · ${trigger.segmentName} ${formatFragilityShare(trigger.sharePct)}`);
-  }
   return lines.join("\n");
 }
 
@@ -482,7 +479,7 @@ export function computeRevenueFragility(input: {
   return {
     ...base,
     status: "ok",
-    color: triggers.length > 0 ? "red" : fragilityColorForF(chosen.measure ?? 0, thresholds),
+    color: fragilityColorForF(chosen.measure ?? 0, thresholds),
     dimension: chosen.id,
     dimensionLabel: chosen.label,
     f,
