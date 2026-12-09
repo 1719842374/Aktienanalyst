@@ -598,15 +598,36 @@ function calendarGapDays(earlier: string, later: string): number {
   return Math.round(ms / 86400000);
 }
 
+/** Open, high and low equal the close. Volume does not make this a session. */
+export function isFlatOhlc(bar: DailyBar): boolean {
+  return sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
+}
+
 /**
  * Flat candle that repeats the previous close. Volume does not make it a session:
- * the OTC book prints a size on a carried last sale. A new close or a high-low
- * range is a session.
+ * the OTC book prints a size on a carried last sale. A high-low range is a session.
+ * A flat candle with a new close is still not a session (`isFlatOhlc`).
  */
 export function isFlatOhlcRepeat(prev: DailyBar | undefined, bar: DailyBar): boolean {
   if (!prev) return false;
-  const flat = sameClose(bar.open, bar.close) && sameClose(bar.high, bar.close) && sameClose(bar.low, bar.close);
-  return flat && sameClose(bar.close, prev.close);
+  return isFlatOhlc(bar) && sameClose(bar.close, prev.close);
+}
+
+/**
+ * Percentile of |OTC/reference − 1| on the real traded days of the same name.
+ * 0.5 is the median of that sample, not a market percentage. SCOTF has two
+ * ranged days; the 95th percentile of two points is the worse day and sits
+ * above a flat print that is still further from the reference than the center.
+ */
+export const TRADED_DEVIATION_PERCENTILE = 0.5;
+
+/** Null when fewer than two real traded days have a reference close. No stand-in percentage. */
+export function tradedDeviationLimit(deviations: number[]): number | null {
+  const finite = deviations.filter((d) => Number.isFinite(d) && d >= 0);
+  if (finite.length < 2) return null;
+  const sorted = [...finite].sort((a, b) => a - b);
+  const rank = Math.min(sorted.length - 1, Math.max(0, Math.ceil(TRADED_DEVIATION_PERCENTILE * sorted.length) - 1));
+  return sorted[rank];
 }
 
 /**
@@ -802,17 +823,19 @@ export interface GapFillStats {
   kept: number;
   replaced: number;
   inserted: number;
-  /** Primary prints replaced because they sat further from that day's reference than the reference itself moves in a day. */
+  /** Flat prints replaced because |OTC/reference − 1| exceeded the traded-day percentile. */
   outliers: number;
+  /** Named percentile of |OTC/reference − 1| on real sessions. Null below two days. */
+  deviationLimit: number | null;
   /** Largest day-to-day close ratio, folded above 1. The existing seam band is 2. */
   maxAdjacentRatio: number;
 }
 
 /**
- * Keep real primary sessions. Replace a day that only repeats the previous close,
- * and insert weekday sessions the primary book does not have, from the home book.
- * Home bars are already in USD. A real print outside the 2× seam versus that day's
- * home close is a unit break and takes the home close instead of a cliff.
+ * Keep a day that has a high-low range. A flat candle, a repeat and a carried
+ * close are not sessions. Those take the reference close when they sit further
+ * from it than TRADED_DEVIATION_PERCENTILE of the real sessions of this name.
+ * A real session is never rewritten. Home bars are already in USD.
  */
 export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): GapFillStats {
   const home = new Map<string, DailyBar>();
@@ -820,35 +843,42 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
     if (bar.close > 0 && isWeekday(bar.date)) home.set(bar.date, bar);
   }
   const sorted = primary.filter((b) => b.close > 0 && b.date.length >= 10).sort((a, b) => a.date.localeCompare(b.date));
+  const tradedDeviations: number[] = [];
+  for (const bar of sorted) {
+    const homeBar = home.get(bar.date);
+    if (!isFlatOhlc(bar) && homeBar && homeBar.close > 0) {
+      tradedDeviations.push(Math.abs(bar.close / homeBar.close - 1));
+    }
+  }
+  const band = tradedDeviationLimit(tradedDeviations);
   const byDate = new Map<string, DailyBar>();
-  const moveLimit = referenceMoveLimit(homeUsd);
   let kept = 0;
   let replaced = 0;
   let outliers = 0;
   let prevRaw: DailyBar | undefined;
   for (const bar of sorted) {
     const carried = carriedRepeat(prevRaw, bar);
+    const flat = isFlatOhlc(bar);
     prevRaw = bar;
     const homeBar = home.get(bar.date);
-    if (carried) {
-      if (homeBar) {
-        byDate.set(bar.date, { ...homeBar, date: bar.date });
-        replaced++;
-      }
+    if (!flat) {
+      byDate.set(bar.date, bar);
+      kept++;
       continue;
     }
     const deviation = homeBar && homeBar.close > 0 ? Math.abs(bar.close / homeBar.close - 1) : null;
-    if (homeBar && moveLimit != null && deviation != null && deviation > moveLimit) {
+    if (homeBar && band != null && deviation != null && deviation > band) {
       byDate.set(bar.date, { ...homeBar, date: bar.date });
       replaced++;
       outliers++;
       continue;
     }
-    if (homeBar && !sameShareScale(bar.close, homeBar.close)) {
+    if (homeBar && band == null && (carried || !sameShareScale(bar.close, homeBar.close))) {
       byDate.set(bar.date, { ...homeBar, date: bar.date });
       replaced++;
       continue;
     }
+    if (!homeBar && flat) continue;
     byDate.set(bar.date, bar);
     kept++;
   }
@@ -866,7 +896,7 @@ export function fillCarriedAndGaps(primary: DailyBar[], homeUsd: DailyBar[]): Ga
     const jump = ratio >= 1 ? ratio : 1 / ratio;
     if (jump > maxAdjacentRatio) maxAdjacentRatio = jump;
   }
-  return { bars, kept, replaced, inserted, outliers, maxAdjacentRatio };
+  return { bars, kept, replaced, inserted, outliers, deviationLimit: band, maxAdjacentRatio };
 }
 
 async function dailyFxToUsd(currency: string, from: string, to: string, loadFmp?: HomeBookLoader): Promise<Map<string, number>> {
@@ -1008,7 +1038,8 @@ export async function homeExchangeChartHistory(opts: {
   const note = (best.currency === "USD"
     ? `${provider} ${best.symbol} (USD)`
     : `${provider} ${best.symbol} (${best.currency}→USD täglich)`) + marked;
-  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} ersetzt, ${filled.outliers} abweichend, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
+  const bandText = filled.deviationLimit == null ? "n/a" : `${(filled.deviationLimit * 100).toFixed(2)} %`;
+  console.log(`[HISTORY-HOME] ${symbol}: ${filled.kept} echte Tage, ${filled.replaced} ersetzt, ${filled.outliers} abweichend, Perzentil ${TRADED_DEVIATION_PERCENTILE} = ${bandText}, ${filled.inserted} ergänzt, ${note}, Naht ${filled.maxAdjacentRatio.toFixed(3)}, truncated=${truncated}`);
   return {
     bars: filled.bars,
     note,

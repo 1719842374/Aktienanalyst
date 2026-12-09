@@ -14,6 +14,7 @@ import {
   isLondonSymbol,
   listingHistoryIsThin,
   referenceMoveLimit,
+  tradedDeviationLimit,
   shareScaleAgrees,
   tradedSessions,
   yahooChart,
@@ -129,35 +130,38 @@ occasional[10] = { ...occasional[9], date: occasional[10].date, volume: 500 };
 occasional[11] = { ...occasional[9], date: occasional[11].date, volume: 500 };
 check("vereinzelte flache Tage einer liquiden Reihe lösen nicht aus", listingHistoryIsThin(occasional) === false);
 
-console.log("\n=== OTC-Druck neben der Referenz, neuer Schluss ===");
-const outliers = JSON.parse(readFileSync("script/fixtures/scotf-outlier-days.json", "utf8")) as { date: string; primary: number; reference: number }[];
+console.log("\n=== Flacher neuer Schluss gegen die Handelstage ===");
 const quiet = weekdays("2025-08-01", 40, (i) => 100 * (1 + i * 0.002));
 const limit = referenceMoveLimit(quiet);
 check("Referenzgrenze ist die größte eigene Tagesrendite", limit != null && limit < 0.01, String(limit));
-const spikePrimary = outliers.map((row) => bar(row.date, row.primary, 100));
-const spikeHome = outliers.map((row) => bar(row.date, row.reference, 1000));
-const bridge: DailyBar[] = [];
-for (let i = 1; i < spikeHome.length; i++) {
-  const prev = new Date(`${spikeHome[i - 1].date}T00:00:00Z`);
-  const next = new Date(`${spikeHome[i].date}T00:00:00Z`);
-  const days = Math.round((next.getTime() - prev.getTime()) / 86400000);
-  for (let step = 1; step < days; step++) {
-    const d = new Date(prev);
-    d.setUTCDate(d.getUTCDate() + step);
-    if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue;
-    const close = spikeHome[i - 1].close + (spikeHome[i].close - spikeHome[i - 1].close) * (step / days);
-    bridge.push(bar(d.toISOString().slice(0, 10), close, 1000));
-  }
+const named = JSON.parse(readFileSync("script/fixtures/scotf-outlier-days.json", "utf8")) as { date: string; primary: number; reference: number; traded: boolean }[];
+function flatAt(date: string, close: number): DailyBar {
+  return { date, open: close, high: close, low: close, close, volume: 100, source: "fmp" };
 }
-const spiked = fillCarriedAndGaps(spikePrimary, [...bridge, ...spikeHome]);
-for (const row of outliers) {
-  const got = spiked.bars.find((b) => b.date === row.date);
+const tradedDays: DailyBar[] = [];
+const tradedHome: DailyBar[] = [];
+for (let i = 0; i < 20; i++) {
+  const date = weekdays("2024-06-03", 20, () => 0)[i].date;
+  const reference = 100 + i * 0.1;
+  tradedDays.push(bar(date, reference * 1.004, 1000));
+  tradedHome.push(bar(date, reference, 1000));
+}
+const band = tradedDeviationLimit(tradedDays.map((b, i) => Math.abs(b.close / tradedHome[i].close - 1)));
+check("Median der echten Tage liegt unter 2 %", band != null && band < 0.02, String(band));
+const flatPrimary = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.primary));
+const flatHome = named.filter((row) => !row.traded).map((row) => flatAt(row.date, row.reference));
+const keptRow = named.find((row) => row.traded)!;
+const keptBar = bar(keptRow.date, keptRow.primary, 800);
+const filledNamed = fillCarriedAndGaps(
+  [...tradedDays, ...flatPrimary, keptBar],
+  [...tradedHome, ...flatHome, bar(keptRow.date, keptRow.reference, 800)],
+);
+for (const row of named.filter((item) => !item.traded)) {
+  const got = filledNamed.bars.find((b) => b.date === row.date);
   check(`${row.date} ${row.primary} wird Referenz ${row.reference}`, got != null && got.close === row.reference, String(got?.close));
 }
-check("Abweichungen sind gezählt", spiked.outliers === outliers.length);
-const nearPrimary = bar("2025-08-01", quiet[0].close * 1.002, 50);
-const nearFill = fillCarriedAndGaps([nearPrimary], quiet);
-check("Druck innerhalb der Referenz-Tagesrendite bleibt", nearFill.bars[0]?.close === nearPrimary.close && nearFill.outliers === 0);
+const keptGot = filledNamed.bars.find((b) => b.date === keptRow.date);
+check("echter Handelstag bleibt", keptGot != null && keptGot.close === keptRow.primary, String(keptGot?.close));
 
 console.log("\n=== .L, ETF und eine dichte Reihe lösen keinen Abruf aus ===");
 const noLondon = await homeExchangeChartHistory({ symbol: "VOD.L", companyName: "Vodafone", bars: flats });
@@ -209,8 +213,16 @@ if (process.env.HOME_HISTORY_LIVE === "1") {
         const last = repaired.bars[repaired.bars.length - 1];
         const hi = repaired.bars.reduce((a, b) => b.close > a.close ? b : a);
         const lo = repaired.bars.reduce((a, b) => b.close < a.close ? b : a);
-        console.log(`  clean kept=${repaired.kept} replaced=${repaired.replaced} inserted=${repaired.inserted} seam=${repaired.maxAdjacentRatio.toFixed(3)} source=${repaired.priceSource} ${repaired.note}`);
-        console.log(`  stichtage last ${last.date} ${last.close.toFixed(2)} high ${hi.date} ${hi.close.toFixed(2)} low ${lo.date} ${lo.close.toFixed(2)}`);
+        const fiveYears = repaired.bars.filter((b) => b.date >= "2021-12-09");
+        const hi5 = fiveYears.reduce((a, b) => b.close > a.close ? b : a);
+        const lo5 = fiveYears.reduce((a, b) => b.close < a.close ? b : a);
+        console.log(`  clean kept=${repaired.kept} replaced=${repaired.replaced} outliers=${repaired.outliers} inserted=${repaired.inserted} seam=${repaired.maxAdjacentRatio.toFixed(3)} source=${repaired.priceSource} ${repaired.note}`);
+        console.log(`  stichtage last ${last.date} ${last.close.toFixed(2)} high ${hi.date} ${hi.close.toFixed(2)} low ${lo.date} ${lo.close.toFixed(2)} 5y-high ${hi5.date} ${hi5.close.toFixed(2)} 5y-low ${lo5.date} ${lo5.close.toFixed(2)}`);
+        for (const date of ["2025-08-08", "2026-02-12", "2026-04-28"]) {
+          const raw = chart.bars.find((b) => b.date === date);
+          const got = repaired.bars.find((b) => b.date === date);
+          console.log(`  tag ${date} otc=${raw ? raw.close.toFixed(2) : "fehlt"} flat=${raw ? raw.open === raw.close && raw.high === raw.close && raw.low === raw.close : "n/a"} serie=${got ? got.close.toFixed(2) : "fehlt"}`);
+        }
       }
     } else {
       check(`${symbol} bleibt auf der Primärreihe`, thin === false && repaired === null);
