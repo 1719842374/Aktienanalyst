@@ -1,3 +1,5 @@
+> fertig_ auf Philips Entscheid 09.12.2026 22:11 (PR #366: offen).
+
 # WORK_SECTORAL_MOAT_DAMPING.md
 
 **Stand:** 2026-10-28  

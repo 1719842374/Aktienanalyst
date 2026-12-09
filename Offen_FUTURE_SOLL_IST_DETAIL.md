@@ -493,3 +493,21 @@ Die Datei im Repo ist eine Woche alt und an diesen Stellen nicht mehr richtig: �
 
 - `Offen_WORK_BUFFETT_ASIA_10Y.md`, `Offen_WORK_CAPEX_SECTOR_MAP.md`, `Offen_WORK_RESEARCHER_CAPEX_MAP.md`, `Offen_WORK_BITCOIN_MINER_MAP.md` (darin die 2D-Weltkarte), `WORK_PEER_SELECTION*.md`, `WORK_DASHBOARD_FEATURES_2026-10.md`, `WORK_GURUFOCUS_METRICS_ASSESSMENT.md`: keine Future-Dateien, deshalb hier nicht gezählt. Sie stehen weiter im Work.MD-Vergleich.
 - Keine Live-Tests in der Oberfläche. Alle ✅ sind Code-Belege; für UI-Punkte gilt laut Regel erst mit Tester-PASS als abgenommen.
+
+## Vermerk 09.12.2026 22:11 Europe/Madrid
+
+Philips Entscheid: die Specs der genannten PRs gelten als erledigt, egal ob der PR gemergt oder geschlossen wird. Stand der Prüfung: alle genannten PRs sind offen (weder gemergt noch geschlossen). Die Datei bleibt `Offen_FUTURE_SOLL_IST_DETAIL.md`. Sie deckt viele PRs ab, die nicht in der Liste stehen. Die historischen Tabellenzellen darüber bleiben stehen, einschließlich der Zeilen 310 und 311 (F10-33 ✅, F10-34 ❌). Dieser Block vermerkt nur die Abschnitte der PRs aus der Liste.
+
+| Abschnitt | PR | Vermerk |
+|---|---|---|
+| F7-01, F7-02, F7-03, F7-04, F8-01, F8-02, F8-03, F8-04, F8-05, F8-06, F8-07 | #375, dazu #219 und #220 für die Perzentil-Zeilen | erledigt |
+| F10-03 | #372 | erledigt. `fertig_10_Gold_Adaptive_Scoring_Framework.md` war schon `fertig_` und bleibt es |
+| F10-04, F10-31, FW-21, FW-22, FW-24 | #379 | erledigt |
+| F10-16, F10-20, F10-21 | #416 | erledigt. Die Gold-Miner-Datei bleibt `Offen_WORK_GOLD_MINER_BREAKEVEN.md`, siehe dort |
+| F10-22, F10-33, F10-34, F10-35 | #379, F10-34 zusätzlich #309, F10-33 zusätzlich #477 | erledigt. F10-33 war in der Tabelle schon ✅ (#401) |
+| FW-16, nur GDX/GLD | #314 | erledigt. C1/C3, Kostenkurve und P/NAV dieser Zeile sind nicht Teil von #314 und bleiben außerhalb des Vermerks |
+| FW-17, nur Gold/Bond-Verhältnis | #370 | erledigt. Die übrigen Posten derselben Zeile bleiben außerhalb dieses Vermerks |
+| FW-31 | #365 | erledigt |
+| FW-38 | #311 | erledigt |
+
+`fertig_`/`Fertig_`-Dateien werden durch diesen Block nicht zurück auf `Offen_` gedreht.

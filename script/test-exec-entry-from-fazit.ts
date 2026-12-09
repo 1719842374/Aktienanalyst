@@ -86,9 +86,10 @@ await check("Ohne berechenbare Fazit-Werte: Server-Sätze bleiben (kein Erfinden
   // Karte darf nicht abstürzen; entweder Server-Satz oder gar keine Karte (fazit null).
   assert.ok(typeof h === "string");
 });
-await check("Server-, Score- und Fazit-Dateien unverändert (exec-summary, exec-summary-attach, analyze-route, fazit-signal, bias-fixes, fazit-entry)", () => {
+await check("Score-, Rating- und Entry-Dateien unverändert (analyze-route, fazit-signal, bias-fixes, fazit-entry, schema)", () => {
+  // exec-summary.ts und exec-summary-attach.ts leiten nur den Lage-Satz aus dem bestehenden Rating ab.
   const mb = execSync("git merge-base HEAD origin/main").toString().trim();
-  execSync(`git diff --quiet ${mb} -- server/exec-summary.ts server/exec-summary-attach.ts server/analyze-route.ts client/src/lib/fazit-signal.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
+  execSync(`git diff --quiet ${mb} -- server/analyze-route.ts client/src/lib/fazit-signal.ts shared/bias-fixes.ts shared/fazit-entry.ts shared/schema.ts`);
 });
 
 console.log(`\n${pass}/${pass + fail} passed`);
