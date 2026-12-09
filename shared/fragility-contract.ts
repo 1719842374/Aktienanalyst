@@ -16,7 +16,8 @@ export const FRAGILITY_WEIGHTS: FragilityIndex["weights"] = {
 };
 export const FRAGILITY_MIN_COVERAGE = 0.75;
 export const FRAGILITY_REFERENCE_VERSION = "v1";
-export const FRAGILITY_REFERENCE_MISSING = "Referenzset v1 fehlt";
+/** Sichtbarer Soll-Satz, solange kein eingefrorenes Set vorliegt. Nicht abkürzen. */
+export const FRAGILITY_REFERENCE_MISSING = "n/a – Referenzset v1 fehlt";
 export const FRAGILITY_PORTER_MISSING = "Porter-Score fehlt";
 /** Spec §12 Punkt 1. sec-llm ist für die Formel nicht freigegeben. */
 export const FRAGILITY_SEC_LLM_APPROVED = false;
@@ -74,8 +75,11 @@ export function fragilityCoverage(
 }
 
 /**
- * Gewichtetes Mittel der belegten Komponenten, K4 mit seinem Gewicht.
- * null, wenn K1 fehlt oder die Abdeckung unter FRAGILITY_MIN_COVERAGE liegt.
+ * Gewichtetes Mittel der belegten Komponenten. Fehlende Komponenten fallen
+ * aus Zähler und Nenner (dieselbe Renormierung, ob K1 oder K4 fehlt).
+ * null nur unter FRAGILITY_MIN_COVERAGE.
+ * Eine Extra-Regel „ohne K1 kein Index“ steht in keiner Spec-Datei im Repo
+ * (Offen_FRAGILITAETSINDEX_PROPOSAL.md fehlt). Review #560 streicht sie.
  * Der Server gibt die Zahl erst heraus, wenn zusätzlich die Schwellen
  * des Referenzsets vorliegen (`publishFragilityValue`).
  */
@@ -83,7 +87,6 @@ export function fragilityIndexValue(
   components: FragilityIndex["components"],
   weights: FragilityIndex["weights"] = FRAGILITY_WEIGHTS,
 ): number | null {
-  if (!componentIsPresent(components.k1)) return null;
   const coverage = fragilityCoverage(components, weights);
   if (coverage < FRAGILITY_MIN_COVERAGE) return null;
   let weighted = 0;

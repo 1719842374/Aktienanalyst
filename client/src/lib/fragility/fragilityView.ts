@@ -7,6 +7,7 @@ import type { FragilityComponent, FragilityIndex, FragilityLevel } from "@shared
 import {
   FRAGILITY_COMPONENT_KEYS,
   FRAGILITY_MIN_COVERAGE,
+  FRAGILITY_REFERENCE_MISSING,
   fragilityLevelLabel,
   type FragilityKey,
 } from "@shared/fragility-contract";
@@ -24,14 +25,14 @@ export const FRAGILITY_ERROR = "Fragilitätsindex konnte nicht berechnet werden.
 export const FRAGILITY_ERROR_REST = "Die übrige Analyse ist unverändert.";
 export const FRAGILITY_UNCOMPUTED = "Noch nicht berechnet";
 export const FRAGILITY_UNCOMPUTED_DETAIL = "Diese Analyse stammt aus dem Cache vor Einführung des Index. Ein Refresh in der Kopfzeile rechnet sie neu.";
-export const FRAGILITY_LEVEL_HELP = "Hoch = Index ab P75 der Verteilung im Referenzset. Mittel ab P50. Der Hinweis „Grenzbereich“ erscheint, wenn der Wert höchstens 5 Punkte von einer Grenze entfernt liegt.";
+export const FRAGILITY_LEVEL_HELP = "Hoch = Index ab der roten Schwelle des Referenzsets (P75). Mittel ab der gelben Schwelle (P50).";
 export const FRAGILITY_KI_TITLE = "Anteile per KI aus dem Filing gelesen und belegt. Keine Schätzung.";
 export const FRAGILITY_FOOTER_SOURCES = "Quellen: SEC EDGAR 10-K/20-F (XBRL), kuratierte Abschrift, FMP-Segmente. Vorjahreszuschnitte können abweichen.";
 
 export const FRAGILITY_K_HELP: Record<FragilityKey, string> = {
-  k1: "Misst, wie stark der Umsatz an einem Produkt bzw. Segment hängt. Grundlage ist die Produktaufschlüsselung, wenn die berichteten Segmente geografisch sind (z. B. Apple), sonst die Segmente. Kennzahl ist der größte Anteil; HHI und N_eff (Deckel 5) stehen daneben und gehen nicht in den Mittelwert. Eliminierungen, Corporate und Intersegment bilden ein Band, keine Zeile.",
-  k2: "Größter Anteil in den Zellen Americas, EMEA, APAC und Rest. Sammelposten wie „Rest of World“ bleiben eine Zelle, Posten über zwei Zellen bleiben ein Block (Flag „Block über Raster“). Fehlen alle Geo-Zeilen, ist K2 n/a.",
-  k3: "Größter Umsatzkunde ab 10 % (ASC 280, IFRS 8). Stufen: <10 %, 10–<20 %, 20–<35 %, ≥35 %, Gruppe. Schweigt ein lesbares Filing, gilt <10 %. Großhändler (Distributor) zählen nicht. Forderungsanteile zählen nie.",
+  k1: FRAGILITY_REFERENCE_MISSING,
+  k2: FRAGILITY_REFERENCE_MISSING,
+  k3: FRAGILITY_REFERENCE_MISSING,
   k4: "Übernimmt den Porter-Avg.-Score aus Sektion 13, den Mittelwert der fünf Kräfte auf der Bedrohungsskala 1–5 (1 = geringste Bedrohung). Eine starke Position ist ein niedriger Bedrohungswert und damit wenig fragil. Abbildung auf 0–100, höher = fragiler: (Mittel − 1) / 4 × 100. Keine eigene Rechnung und keine Abschlussproxys.",
 };
 
@@ -41,9 +42,6 @@ const TITLES: Record<FragilityKey, string> = {
   k3: "Kunden",
   k4: "Porter",
 };
-
-export const K3_STUFEN = ["<10", "10-<20", "20-<35", ">=35", "Gruppe"] as const;
-export const K3_STUFE_LABELS = ["<10", "10–<20", "20–<35", "≥35", "Gruppe"] as const;
 
 const FLAG_LABELS: Record<string, string> = {
   Distributor: "Distributor",
@@ -178,8 +176,6 @@ export interface ComponentViewModel {
   flags: string[];
   ki: boolean;
   naReason?: string;
-  stufeIndex: number | null;
-  band: string | null;
 }
 
 function flagLabel(flag: string): string {
@@ -191,12 +187,7 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
   const flags = (component.flags ?? []).map(flagLabel);
   const chips: string[] = [];
   if (component.basis) chips.push(component.basis);
-  if (component.sourceLabel && key !== "k4") chips.push(component.sourceLabel);
-  if (key === "k4" && component.sourceLabel) chips.push(component.sourceLabel);
-  const stufeIndex = component.stufe ? K3_STUFEN.indexOf(component.stufe) : -1;
-  const band = component.band && Number.isFinite(component.band.share)
-    ? `Band: ${component.band.label} ${formatDe(component.band.share * 100, 2)} %`
-    : null;
+  if (component.sourceLabel) chips.push(component.sourceLabel);
   const base = {
     key,
     title: TITLES[key],
@@ -204,8 +195,6 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
     flags,
     ki,
     chips,
-    stufeIndex: stufeIndex >= 0 ? stufeIndex : null,
-    band,
   };
   if (component.status !== "ok" || component.percentile == null || !Number.isFinite(component.percentile)) {
     return {
@@ -218,8 +207,6 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
     };
   }
   const facts: string[] = [];
-  if (typeof component.hhi === "number" && Number.isFinite(component.hhi)) facts.push(`HHI ${formatDe(component.hhi, 2)}`);
-  if (typeof component.nEff === "number" && Number.isFinite(component.nEff)) facts.push(`N_eff ${formatDe(component.nEff, 2)}`);
   if (key === "k4") {
     const avg = fragilityToPorterThreat(component.percentile);
     const avgText = avg == null ? "n/a" : formatDe(avg, 1);
@@ -233,12 +220,9 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
       naReason: undefined,
     };
   }
-  const share = typeof component.maxShare === "number" && Number.isFinite(component.maxShare)
-    ? `größter Anteil ${formatDe(component.maxShare * 100, 2)} %`
-    : null;
   return {
     ...base,
-    headline: share ?? `Perzentil ${formatDe(component.percentile, 0)}`,
+    headline: `Perzentil ${formatDe(component.percentile, 0)}`,
     percentileLabel: `P${formatDe(component.percentile, 0)}`,
     hint: "Perzentil · höher = konzentrierter",
     facts,
@@ -249,19 +233,13 @@ export function componentView(key: FragilityKey, component: FragilityComponent, 
 export function naBand(f: FragilityIndex): { title: string; detail: string } {
   const reason = f.naReason?.trim() ?? "";
   if (reason.includes("Referenzset v1 fehlt")) {
-    return { title: "n/a – Referenzset v1 fehlt", detail: reason };
+    return { title: FRAGILITY_REFERENCE_MISSING, detail: FRAGILITY_REFERENCE_MISSING };
   }
   const k1Reason = f.components.k1.reason ?? "";
   if (k1Reason.includes("nicht freigegeben") || reason.includes("nicht freigegeben")) {
     return {
       title: "n/a – K1 nicht freigegeben",
       detail: reason || "K1 nur als KI-Extraktion verfügbar. KI-extrahierte Anteile sind für den Index nicht freigegeben (sec-llm nicht freigegeben).",
-    };
-  }
-  if (f.components.k1.status === "na") {
-    return {
-      title: "n/a – K1 fehlt",
-      detail: reason || "K1 fehlt: keine Produkt- oder Segmentaufschlüsselung im Bericht. Ohne K1 gibt es keinen Index.",
     };
   }
   if (!Number.isFinite(f.coverage) || f.coverage < FRAGILITY_MIN_COVERAGE) {
@@ -283,14 +261,14 @@ export function fragilityFooter(f: FragilityIndex | undefined): string {
   if (ref && ref.n > 0 && ref.asOf && ref.thresholds) {
     return `Perzentile gegen Referenzset ${ref.version} · n = ${ref.n} · eingefroren ${ref.asOf}. ${FRAGILITY_FOOTER_SOURCES}`;
   }
-  return `Referenzset v1 fehlt. Perzentil-Schwellen folgen, sobald das Set eingefroren ist. ${FRAGILITY_FOOTER_SOURCES}`;
+  return FRAGILITY_REFERENCE_MISSING;
 }
 
 export function miniShortReason(f: FragilityIndex | undefined, phase: FragilityPhase): string {
   if (phase === "error") return "Fehler";
   if (phase === "uncomputed" || f == null) return "nicht berechnet";
   const title = naBand(f).title;
-  if (title.includes("Referenzset")) return "Referenzset fehlt";
+  if (title === FRAGILITY_REFERENCE_MISSING) return FRAGILITY_REFERENCE_MISSING;
   if (title.includes("nicht freigegeben")) return "K1 nicht freigegeben";
   if (title.includes("K1 fehlt")) return "K1 fehlt";
   if (title.includes("Abdeckung")) return "Abdeckung < 75 %";
@@ -314,16 +292,16 @@ export function miniTooltipLines(f: FragilityIndex | undefined, phase: Fragility
   if ((phase === "ready" || phase === "refreshing") && f?.value != null && Number.isFinite(f.value)) {
     lines.push(`Fragilitätsindex ${fragilityMiniDigits(f.value)} · ${fragilityLevelLabel(f.level)}`);
     if (f.reference.thresholds) {
-      lines.push(`Rot ab P75 der Verteilung im Referenzset (${formatDe(f.reference.thresholds.red, 1)}). Gelb ab P50 (${formatDe(f.reference.thresholds.yellow, 1)}), darunter Grün. Antippen springt zur Sektion „Fragilitätsindex“.`);
+      lines.push(`Rot ab ${formatDe(f.reference.thresholds.red, 1)} (P75 des Referenzsets). Gelb ab ${formatDe(f.reference.thresholds.yellow, 1)} (P50). Darunter Grün. Antippen springt zur Sektion „Fragilitätsindex“.`);
     } else {
-      lines.push("Rot ab P75 der Verteilung im Referenzset. Gelb ab P50, darunter Grün. Antippen springt zur Sektion „Fragilitätsindex“.");
+      lines.push(FRAGILITY_REFERENCE_MISSING);
     }
   } else if (phase === "error") {
     lines.push(FRAGILITY_ERROR);
   } else if (phase === "loading") {
     lines.push(FRAGILITY_LOADING);
   } else if (f) {
-    lines.push(naBand(f).detail);
+    lines.push(naBand(f).detail === FRAGILITY_REFERENCE_MISSING ? FRAGILITY_REFERENCE_MISSING : naBand(f).detail);
   } else {
     lines.push(FRAGILITY_UNCOMPUTED_DETAIL);
   }

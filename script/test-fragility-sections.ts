@@ -63,7 +63,7 @@ console.log("\n=== Chat ===");
   check("Chat-IDs", ctx.sections.map((s) => s.id).join() === [...STOCK_SECTION_IDS].join());
   const frag = ctx.sections.find((s) => s.id === FRAGILITY_SECTION_ID);
   check("Label Fragilitätsindex", frag?.label === "Fragilitätsindex" && STOCK_SECTION_LABELS[21] === "Fragilitätsindex");
-  check("ohne Feld: n/a, kein erfundener Wert", frag?.facts.fragilityStatus === "n/a — noch nicht berechnet" && frag?.facts.fragilityWert === null);
+  check("ohne Feld: Soll-Satz, kein erfundener Wert", frag?.facts.fragilityStatus === "n/a – Referenzset v1 fehlt" && frag?.facts.fragilityGrund === "n/a – Referenzset v1 fehlt" && frag?.facts.fragilityWert === null);
   const moat = ctx.sections.findIndex((s) => s.id === 13);
   const next = ctx.sections[moat + 1];
   check("direkt nach 13", next?.id === 21);

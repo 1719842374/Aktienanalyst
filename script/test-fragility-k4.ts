@@ -15,7 +15,9 @@ import {
   FRAGILITY_PORTER_MISSING,
   FRAGILITY_REFERENCE_MISSING,
   FRAGILITY_SEC_LLM_REASON,
+  fragilityIndexValue,
   mapRevenueSegmentSource,
+  naComponent,
 } from "../shared/fragility-contract";
 
 let failed = 0;
@@ -81,6 +83,22 @@ const llm = buildFragilityShell({
 check("sec wird zu sec-llm", mapRevenueSegmentSource("sec") === "sec-llm" && llm.components.k1.source === "sec-llm");
 check("sec-llm ist nicht freigegeben", llm.components.k1.reason === FRAGILITY_SEC_LLM_REASON && llm.components.k1.percentile === null);
 check("Auch dann bleibt der Index beim fehlenden Set", llm.naReason === FRAGILITY_REFERENCE_MISSING && llm.value === null);
+check("Soll-Satz exakt", FRAGILITY_REFERENCE_MISSING === "n/a – Referenzset v1 fehlt");
+
+const withoutK1 = fragilityIndexValue({
+  k1: naComponent("n/a"),
+  k2: { status: "ok", source: null, percentile: 0 },
+  k3: { status: "ok", source: null, percentile: 0 },
+  k4: { status: "ok", source: null, percentile: 100 },
+});
+check("K2–K4 mit Abdeckung 0,75 ergeben einen Wert, K1 ist keine Sonderregel", withoutK1 != null && Math.abs(withoutK1 - 100 / 3) < 1e-9, String(withoutK1));
+const onlyK4 = fragilityIndexValue({
+  k1: naComponent("n/a"),
+  k2: naComponent("n/a"),
+  k3: naComponent("n/a"),
+  k4: { status: "ok", source: null, percentile: 35 },
+});
+check("Nur K4 bleibt unter 0,75 und damit null", onlyK4 === null);
 
 console.log("\n=== Fehlerisolation ===");
 const blown = attachFragility({}, {

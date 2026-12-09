@@ -65,7 +65,7 @@ console.log("\n=== Mini ===");
 
   const shell = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }] });
   const na = markup(shell, false, "below");
-  check("n/a mit Kurzgrund", na.includes(">n/a<") && na.includes("Referenzset fehlt") && na.includes('data-layout="below"') && na.includes("w-full"));
+  check("n/a mit Kurzgrund", na.includes("n/a – Referenzset v1 fehlt") && na.includes('data-layout="below"') && na.includes("w-full"));
   check("n/a bleibt klickbar", na.includes("Zur Sektion Fragilitätsindex springen"));
 
   const loading = markup(undefined, true);
@@ -119,7 +119,7 @@ console.log("\n=== Executive Summary rendert das Element ===");
   const playerAt = html.indexOf("podcast", wrapAt);
   const miniAt = html.indexOf('data-testid="fragility-mini"', wrapAt);
   check("Mini folgt im Wrapper", miniAt > wrapAt && (playerAt === -1 || miniAt > playerAt));
-  check("n/a wegen fehlendem Set, nicht eine erfundene 63", html.includes("Referenzset fehlt") && !html.includes(">63<"));
+  check("n/a wegen fehlendem Set, nicht eine erfundene 63", html.includes("n/a – Referenzset v1 fehlt") && !html.includes(">63<"));
   const noHead = renderCard({ ...withHeadline, execSummary: { headline: "" } });
   check("Ohne Headline eigene Zeile", noHead.includes('data-testid="fragility-mini-row"') && noHead.includes('data-layout="below"'));
   check("Sprung-Callback ist verdrahtet", typeof jumped === "number");

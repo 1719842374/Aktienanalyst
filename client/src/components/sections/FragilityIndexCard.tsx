@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronUp, Eye, FileSearch, Info, RotateCcw } from "lucide-react";
 import type { FragilityIndex } from "@shared/schema";
-import { FRAGILITY_COMPONENT_KEYS, type FragilityKey } from "@shared/fragility-contract";
+import { FRAGILITY_COMPONENT_KEYS, FRAGILITY_MIN_COVERAGE, type FragilityKey } from "@shared/fragility-contract";
 import {
   FRAGILITY_ERROR,
   FRAGILITY_ERROR_REST,
@@ -9,10 +9,10 @@ import {
   FRAGILITY_KI_TITLE,
   FRAGILITY_LEVEL_HELP,
   FRAGILITY_LOADING,
+  FRAGILITY_NEAR_BAND,
   FRAGILITY_ONLY_DISPLAY,
   FRAGILITY_UNCOMPUTED,
   FRAGILITY_UNCOMPUTED_DETAIL,
-  K3_STUFE_LABELS,
   componentView,
   coverageBlocks,
   coveragePct,
@@ -172,6 +172,10 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
   const marker = markerPct(fragility.value);
   const near = nearThreshold(fragility.value, fragility.reference.thresholds);
   const pct = coveragePct(fragility);
+  const minPct = Math.round(FRAGILITY_MIN_COVERAGE * 100);
+  const levelHelp = fragility.reference.thresholds
+    ? `${FRAGILITY_LEVEL_HELP} Liegt der Wert höchstens ${FRAGILITY_NEAR_BAND} Punkte an einer dieser Schwellen, steht zusätzlich „Grenzbereich ±${FRAGILITY_NEAR_BAND}“.`
+    : FRAGILITY_LEVEL_HELP;
   const [help, setHelp] = useState(false);
   return (
     <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)_190px] gap-3.5 sm:gap-5 items-center">
@@ -198,7 +202,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
                 <Info className="w-3.5 h-3.5" aria-hidden />
               </button>
             </TooltipTrigger>
-            <TooltipContent className="hidden sm:block max-w-xs text-xs">{FRAGILITY_LEVEL_HELP}</TooltipContent>
+            <TooltipContent className="hidden sm:block max-w-xs text-xs">{levelHelp}</TooltipContent>
           </Tooltip>
           {near ? (
             <span className="inline-flex rounded border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
@@ -206,7 +210,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
             </span>
           ) : null}
         </div>
-        {help ? <p className="sm:hidden mt-1 text-[10px] text-muted-foreground">{FRAGILITY_LEVEL_HELP}</p> : null}
+        {help ? <p className="sm:hidden mt-1 text-[10px] text-muted-foreground">{levelHelp}</p> : null}
       </div>
       <div data-testid="fragility-scale">
         {zones && fragility.reference.thresholds ? (
@@ -234,7 +238,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
         )}
       </div>
       <div data-testid="fragility-coverage">
-        <div className={cn("text-xs font-medium", pct < 75 ? "text-red-500" : "text-foreground")}>Abdeckung {pct} %</div>
+        <div className={cn("text-xs font-medium", pct < minPct ? "text-red-500" : "text-foreground")}>Abdeckung {pct} %</div>
         <div className="mt-1 grid grid-cols-4 gap-1">
           {coverageBlocks(fragility).map((block) => (
             <div
@@ -248,7 +252,7 @@ function ScoreRow({ fragility }: { fragility: FragilityIndex }) {
             </div>
           ))}
         </div>
-        <p className="mt-1 text-[10px] text-muted-foreground">Mindestabdeckung 75 % · K1 Pflicht</p>
+        <p className="mt-1 text-[10px] text-muted-foreground">Mindestabdeckung {minPct} %</p>
       </div>
     </div>
   );
@@ -277,16 +281,9 @@ function ComponentCard({ fragility, componentKey }: { fragility: FragilityIndex;
       <p className="text-[10px] text-muted-foreground">{view.hint}</p>
       <div className="relative h-1.5 rounded-full bg-muted">
         <div className="absolute inset-y-0 left-0 rounded-full bg-primary/60" style={{ width: `${width}%` }} />
-        {componentKey !== "k4" ? (
-          <>
-            <span className="absolute top-0 h-1.5 w-px bg-foreground/40" style={{ left: "50%" }} />
-            <span className="absolute top-0 h-1.5 w-px bg-foreground/40" style={{ left: "75%" }} />
-          </>
-        ) : null}
       </div>
       <p className="text-[11px]">{view.headline}</p>
       {view.naReason ? <p className="text-[10px] italic text-muted-foreground">{view.naReason}</p> : null}
-      {componentKey === "k3" ? <StufeBar active={view.stufeIndex} /> : null}
       {view.flags.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {view.flags.map((flag) => (
@@ -325,7 +322,6 @@ function ComponentCard({ fragility, componentKey }: { fragility: FragilityIndex;
             ))}
           </div>
         ) : null}
-        {view.band ? <p className="text-[10px] italic text-muted-foreground">{view.band}</p> : null}
       </div>
       <button
         type="button"
@@ -337,24 +333,6 @@ function ComponentCard({ fragility, componentKey }: { fragility: FragilityIndex;
         Details & Erklärung
       </button>
       {open ? <p className="text-[10px] leading-relaxed text-muted-foreground">{FRAGILITY_K_HELP[componentKey]}</p> : null}
-    </div>
-  );
-}
-
-function StufeBar({ active }: { active: number | null }) {
-  return (
-    <div className="grid grid-cols-5 gap-0.5" data-testid="fragility-k3-stufen">
-      {K3_STUFE_LABELS.map((label, index) => (
-        <span
-          key={label}
-          className={cn(
-            "truncate rounded px-0.5 py-0.5 text-center text-[9px] border",
-            active === index ? "border-primary bg-primary/15 font-medium" : "border-border text-muted-foreground",
-          )}
-        >
-          {label}
-        </span>
-      ))}
     </div>
   );
 }

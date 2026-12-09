@@ -493,15 +493,7 @@ export interface FragilityComponent {
    * K4: lineare Abbildung des Porter-Avg.-Scores, kein Perzentil.
    */
   percentile: number | null;
-  /** Größter Anteil, 0–1. */
-  maxShare?: number;
-  hhi?: number;
-  /** Effektives N, Deckel 5. */
-  nEff?: number;
-  /** Nur K3. */
-  stufe?: "<10" | "10-<20" | "20-<35" | ">=35" | "Gruppe";
   flags?: string[];
-  band?: { label: string; share: number };
 }
 
 export interface FragilityReference {

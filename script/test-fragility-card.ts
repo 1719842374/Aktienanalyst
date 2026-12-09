@@ -34,7 +34,7 @@ function index(partial: Partial<FragilityIndex> & Pick<FragilityIndex, "status" 
     components: partial.components ?? {
       k1: ok(90),
       k2: ok(40),
-      k3: { ...ok(20), stufe: "<10" },
+      k3: ok(20),
       k4: component({ status: "ok", percentile: 35, sourceLabel: "S13 Porter" }),
     },
     error: partial.error,
@@ -87,7 +87,7 @@ console.log("\n=== Karte, Zustände ===");
     level: "low",
     coverage: 0.75,
     components: {
-      k1: component({ status: "ok", percentile: 40, maxShare: 0.5, source: "fmp" }),
+      k1: component({ status: "ok", percentile: 40, source: "fmp" }),
       k2: component({ status: "ok", percentile: 30, source: "curated" }),
       k3: component({ status: "na", percentile: null, reason: "Filing nicht lesbar" }),
       k4: component({ status: "ok", percentile: 35, sourceLabel: "S13 Porter" }),

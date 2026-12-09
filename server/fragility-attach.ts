@@ -1,4 +1,4 @@
-import type { FragilityIndex, PorterForce, RevenueSegment } from "../shared/schema";
+import type { FragilityIndex, PorterForce, RevenueSegment, StockAnalysis } from "../shared/schema";
 import { porterFragilityFromForces } from "../shared/fragility-k4";
 import {
   FRAGILITY_PORTER_MISSING,
@@ -64,7 +64,7 @@ function blockedSource(rows: readonly RevenueSegment[] | null | undefined, sourc
 /**
  * Ohne eingefrorenes Referenzset bleibt der Index n/a.
  * K4 steht trotzdem auf der Komponente, fließt aber erst in die Zahl,
- * wenn K1 belegt ist, die Abdeckung reicht und die Schwellen da sind.
+ * wenn die Abdeckung reicht und die Schwellen da sind.
  */
 export function buildFragilityShell(input: FragilityAttachInput): FragilityIndex {
   const k1Reason = blockedReason(input.revenueSegments, input.revenueSegmentsSource);
@@ -119,4 +119,22 @@ export function attachFragility(input: FragilityAttachInput, deps?: FragilityAtt
     console.warn(`[fragility] Anhängen fehlgeschlagen: ${message.replace(/\s+/g, " ").slice(0, 180)}`);
     return errorIndex(message);
   }
+}
+
+/**
+ * Antwort an den Client. Der gespeicherte Cache-Eintrag bleibt unverändert:
+ * keine Schema-Version, kein Zurückschreiben, Score-Felder werden nur kopiert.
+ * Fehlt fragility, hängt die Hülle es an. Ein schon gesetztes Feld bleibt.
+ */
+export function responseWithFragility<T extends Pick<StockAnalysis, "fragility" | "revenueSegments" | "geoSegments" | "revenueSegmentsSource" | "moatAssessment" | "ticker" | "sector">>(analysis: T): T {
+  if (analysis.fragility) return analysis;
+  const fragility = attachFragility({
+    revenueSegments: analysis.revenueSegments,
+    geoSegments: analysis.geoSegments,
+    revenueSegmentsSource: analysis.revenueSegmentsSource,
+    porterForces: analysis.moatAssessment?.porterForces,
+    ticker: analysis.ticker,
+    sector: analysis.sector,
+  });
+  return { ...analysis, fragility };
 }

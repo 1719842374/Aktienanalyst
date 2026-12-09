@@ -2,13 +2,13 @@
  * Score, Rating, Fazit-Ampel und Entry bleiben gleich, ob fragility dranhängt oder nicht.
  * Kein Live-Call. Ausführen: npx tsx script/test-fragility-score-independence.ts
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { StockAnalysis } from "../shared/schema";
 import { buildBiasDecision } from "../shared/bias-fixes";
 import { buildFazitSignal, prepareFazitMetrics } from "../client/src/lib/fazit-signal";
 import { execEntryLinesFromFazit } from "../client/src/lib/execEntryFromFazit";
 import { fazitEntryForExport } from "../shared/fazit-entry";
-import { buildFragilityShell } from "../server/fragility-attach";
+import { buildFragilityShell, responseWithFragility } from "../server/fragility-attach";
 
 let failed = 0;
 function check(name: string, condition: boolean, detail?: string) {
@@ -45,12 +45,11 @@ for (const file of NEW_FILES) {
   check(`${file} ohne catch-Ersatz 1`, !src.includes(".catch(() => 1)") && !src.includes(".catch(() => 1)"));
 }
 
-console.log("\n=== Cache-Pfad rechnet nicht nach ===");
+console.log("\n=== Cache-Treffer hängt nur die Hülle an ===");
 {
   const route = readFileSync("server/analyze-route.ts", "utf8");
-  const cacheReturn = route.indexOf("return res.json(cached!.result)");
-  const attachAt = route.indexOf("attachFragility(");
-  check("Cache-Treffer liegt vor attachFragility", cacheReturn > 0 && attachAt > cacheReturn);
+  check("L1-Treffer", route.includes("return res.json(responseWithFragility(cached!.result))"));
+  check("Disk-Treffer", route.includes("return res.json(responseWithFragility(served))"));
   const disk = readFileSync("server/disk-cache.ts", "utf8");
   check("CACHE_SCHEMA_VERSION unangetastet", disk.includes('CACHE_SCHEMA_VERSION = "2026-08-29-v2"'));
   const moatFn = route.slice(route.indexOf("function scoreMoat"), route.indexOf("function scoreMoat") + 2500);
@@ -90,6 +89,24 @@ console.log("\n=== MSFT mit und ohne Feld ===");
   check("PDF-Entry gleich", JSON.stringify(fazitEntryForExport(raw as never)) === JSON.stringify(fazitEntryForExport(withField as never)));
   check("scoring.finalScore unberührt", raw.scoring?.finalScore === withField.scoring?.finalScore);
   console.log(`  · MSFT Score ${biasA.overallScore} · Rating ${biasA.overallRating} · Ampel ${fazitA.rating}`);
+  const wrapped = responseWithFragility(raw);
+  const { fragility: _added, ...rest } = wrapped;
+  check("Cache-Hülle lässt alle übrigen Felder byte-gleich", JSON.stringify(rest) === before);
+}
+
+console.log("\n=== Weitere Fixtures, soweit vorhanden ===");
+for (const ticker of ["AAPL", "NVO", "ASML", "TM"]) {
+  const path = `script/fixtures/analysis-${ticker}.json`;
+  if (!existsSync(path)) {
+    console.log(`  · ${ticker}: keine Analyse-Fixture, kein Live-Lauf`);
+    continue;
+  }
+  const raw = JSON.parse(readFileSync(path, "utf8")) as StockAnalysis;
+  const before = JSON.stringify(raw);
+  const wrapped = responseWithFragility(raw);
+  const { fragility: _added, ...rest } = wrapped;
+  check(`${ticker} übrige Felder byte-gleich`, JSON.stringify(rest) === before);
+  check(`${ticker} Score gleich`, JSON.stringify(buildBiasDecision(raw)) === JSON.stringify(buildBiasDecision(wrapped)));
 }
 
 if (failed > 0) {

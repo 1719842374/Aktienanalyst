@@ -11,7 +11,7 @@
 import type { StockAnalysis } from "./schema";
 import { sumUpsideGb } from "./bias-fixes";
 import type { EarningsCallBrief } from "./chat-earnings";
-import { fragilityLevelLabel } from "./fragility-contract";
+import { FRAGILITY_REFERENCE_MISSING, fragilityLevelLabel } from "./fragility-contract";
 import { FRAGILITY_SECTION_ID } from "./ui-locale";
 
 export type ChatDashboard = "stock" | "btc" | "gold" | "recession";
@@ -334,14 +334,18 @@ export function buildStockChatContext(data: StockAnalysis): ChatContext {
       porter: list((d.moatAssessment?.porterForces ?? []).map((f: any) => `${f.name}: ${f.rating} (${f.score})`)),
       geschaeftsmodell: str(d.moatAssessment?.businessModelStrength), nachhaltigkeit: str(d.moatAssessment?.sustainabilityRating),
     }),
-    s(FRAGILITY_SECTION_ID, {
-      fragilityStatus: d.fragility ? str(d.fragility.status) : "n/a — noch nicht berechnet",
-      fragilityWert: d.fragility?.value == null ? null : num(d.fragility.value, 1),
-      fragilityStufe: d.fragility?.level ? fragilityLevelLabel(d.fragility.level) : null,
-      fragilityAbdeckung: d.fragility ? num(Math.round(d.fragility.coverage * 100), 0) : null,
-      fragilityGrund: d.fragility?.naReason ? str(d.fragility.naReason) : null,
-      fragilityK4: d.fragility?.components?.k4?.percentile == null ? null : num(d.fragility.components.k4.percentile, 1),
-    }),
+    s(FRAGILITY_SECTION_ID, (() => {
+      const frag = d.fragility;
+      const setFehlt = !frag || frag.status === "na" && (frag.naReason == null || frag.naReason.includes("Referenzset v1 fehlt"));
+      return {
+        fragilityStatus: frag?.status === "error" ? str(frag.status) : setFehlt ? FRAGILITY_REFERENCE_MISSING : str(frag?.status),
+        fragilityWert: frag?.value == null ? null : num(frag.value, 1),
+        fragilityStufe: frag?.level ? fragilityLevelLabel(frag.level) : null,
+        fragilityAbdeckung: frag ? num(Math.round(frag.coverage * 100), 0) : null,
+        fragilityGrund: frag?.status === "error" ? (frag.error ? str(frag.error) : null) : setFehlt ? FRAGILITY_REFERENCE_MISSING : (frag?.naReason ? str(frag.naReason) : null),
+        fragilityK4: frag?.components?.k4?.percentile == null ? null : num(frag.components.k4.percentile, 1),
+      };
+    })()),
     s(14, {
       gesamtExposure: str(d.pestelAnalysis?.overallExposure), geopolitikScore: num(d.pestelAnalysis?.geopoliticalScore, 0),
       makroZusammenfassung: str(d.pestelAnalysis?.macroSummary), zinsAusblick: str(d.pestelAnalysis?.interestRateOutlook),

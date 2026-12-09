@@ -103,23 +103,24 @@ const blocks = coverageBlocks(index({
 check("Abdeckungsblöcke", blocks.map((b) => b.present).join() === "true,false,true,false");
 
 console.log("\n=== Komponenten ===");
-const ki = componentView("k1", component({ status: "ok", percentile: 90, source: "sec-llm", maxShare: 0.8586, sourceLabel: "APAC" }), 0.25);
+const ki = componentView("k1", component({ status: "ok", percentile: 90, source: "sec-llm", sourceLabel: "20-F 2025" }), 0.25);
 check("ki nur bei sec-llm", ki.ki === true && componentView("k2", component({ status: "ok", percentile: 10, source: "fmp" }), 0.25).ki === false);
-check("Klartext aus dem Anteil", ki.headline === "größter Anteil 85,86 %");
+check("K1 ohne erfundene Anteil-Zeile", ki.headline === "Perzentil 90");
 check("Gewicht 25 %", ki.weightLabel === "25 %");
 const k4 = componentView("k4", component({ status: "ok", percentile: 35, source: null, sourceLabel: "S13 Porter" }), 0.25);
 check("K4 zeigt den Porter-Avg.", k4.headline === "Porter-Avg. 2,4 / 5", k4.headline);
 check("K4-Zahl ohne P-Präfix", k4.percentileLabel === "35");
 check("K4-Erklärung ohne Proxys", FRAGILITY_K_HELP.k4.includes("Sektion 13") && !FRAGILITY_K_HELP.k4.includes("DSO"));
+check("K1–K3 erklären keine unberechneten Kennzahlen", !/HHI|N_eff|Americas|EMEA|APAC|<10/.test(`${FRAGILITY_K_HELP.k1} ${FRAGILITY_K_HELP.k2} ${FRAGILITY_K_HELP.k3}`));
 const missing = componentView("k3", component({ status: "na", percentile: null, reason: "Filing nicht lesbar" }), 0.25);
 check("fehlende Zahl ist n/a mit Grund", missing.percentileLabel === "n/a" && missing.naReason === "Filing nicht lesbar" && !missing.headline.includes("NaN") && !missing.headline.includes("undefined"));
 
 console.log("\n=== n/a-Bänder ===");
 const refMissing = buildFragilityShell({ porterForces: [{ name: "Rivalität", rating: "Low", score: 2, reasoning: "" }] });
 check("Produktionshülle: Referenzset fehlt", naBand(refMissing).title === "n/a – Referenzset v1 fehlt");
-check("Fußzeile erfindet kein n = 200", !fragilityFooter(refMissing).includes("n = 200") && fragilityFooter(refMissing).includes("Referenzset v1 fehlt"));
-const k1Missing = index({ status: "na", value: null, naReason: "K1 fehlt: keine Produkt- oder Segmentaufschlüsselung im Bericht.", coverage: 0, reference: { version: "v1", asOf: null, n: 0, thresholds: null }, components: { k1: component({ status: "na", percentile: null, reason: "K1 fehlt: keine Produkt- oder Segmentaufschlüsselung im Bericht." }), k2: component({ status: "na", percentile: null, reason: "x" }), k3: component({ status: "na", percentile: null, reason: "x" }), k4: component({ status: "na", percentile: null, reason: "x" }) } });
-check("K1 fehlt", naBand(k1Missing).title === "n/a – K1 fehlt");
+check("Fußzeile ist der Soll-Satz", fragilityFooter(refMissing) === "n/a – Referenzset v1 fehlt");
+const k1Missing = index({ status: "na", value: null, naReason: "Abdeckung zu gering", coverage: 0, reference: { version: "v1", asOf: null, n: 0, thresholds: null }, components: { k1: component({ status: "na", percentile: null, reason: "nicht berechnet" }), k2: component({ status: "na", percentile: null, reason: "x" }), k3: component({ status: "na", percentile: null, reason: "x" }), k4: component({ status: "na", percentile: null, reason: "x" }) } });
+check("Fehlende Abdeckung, nicht eine K1-Sonderregel", naBand(k1Missing).title === "n/a – Abdeckung zu gering");
 const notApproved = index({ status: "na", value: null, naReason: undefined, coverage: 0, reference: { version: "v1", asOf: null, n: 0, thresholds: null }, components: { ...k1Missing.components, k1: component({ status: "na", percentile: null, source: "sec-llm", reason: "nur KI-extrahiert vorhanden, nicht freigegeben" }) } });
 check("K1 nicht freigegeben", naBand(notApproved).title === "n/a – K1 nicht freigegeben");
 const lowCov = index({ status: "na", value: null, coverage: 0.5, naReason: undefined, reference: { version: "v1", asOf: null, n: 0, thresholds: null }, components: { k1: component({ status: "ok", percentile: 10 }), k2: component({ status: "ok", percentile: 20 }), k3: component({ status: "na", percentile: null, reason: "Filing nicht lesbar" }), k4: component({ status: "na", percentile: null, reason: "Porter-Score fehlt" }) } });
@@ -128,7 +129,8 @@ check("Abdeckung zu gering", naBand(lowCov).title === "n/a – Abdeckung zu geri
 console.log("\n=== S1-Rundung ===");
 check("63,3 wird 63", fragilityMiniDigits(63.3) === "63");
 check("Sektion behält eine Stelle", fragilitySectionDigits(63.3) === "63,3");
-check("Kurzgrund Referenzset", miniShortReason(refMissing, "na") === "Referenzset fehlt");
+check("Kurzgrund Referenzset", miniShortReason(refMissing, "na") === "n/a – Referenzset v1 fehlt");
+check("Tooltip ohne Set ist der Soll-Satz", miniTooltipLines(refMissing, "na").includes("n/a – Referenzset v1 fehlt"));
 check("Kurzgrund Fehler", miniShortReason(index({ status: "error", value: null }), "error") === "Fehler");
 const tip = miniTooltipLines(ready, "ready").join(" ");
 check("Tooltip nennt Nur Anzeige", tip.includes("Nur Anzeige – kein Einfluss auf den Score"));
