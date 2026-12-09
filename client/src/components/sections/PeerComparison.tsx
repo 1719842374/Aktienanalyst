@@ -158,7 +158,7 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
     />
   ) : null;
 
-  if (!pc || !pc.peers || pc.peers.length === 0) {
+  if (!pc || !pc.peers) {
     return (
       <div className="space-y-3" data-testid="peer-empty">
         {overrideControls && (
@@ -175,6 +175,19 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
   const { subject, peers, peerAvg, sectorMedian } = pc;
   const scoredTickers = new Set(peers.map((p) => p.ticker.toUpperCase()));
   const sideKi = kiPeers.filter((row) => !scoredTickers.has(row.ticker.toUpperCase()));
+
+  if (peers.length === 0 && sideKi.length === 0) {
+    return (
+      <div className="space-y-3" data-testid="peer-empty">
+        {overrideControls && (
+          <div className="text-xs text-muted-foreground" data-testid="peer-empty-note">
+            Keine Wettbewerber mit Kennzahlen. Ticker hinzufügen, um Peers zu ergänzen.
+          </div>
+        )}
+        {overrideControls}
+      </div>
+    );
+  }
 
   const handleRemove = (ticker: string) => {
     if (!onOverridesChange) return;
@@ -412,13 +425,24 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
               </tr>
             ))}
 
-            {sortedPeers.length === 0 && (
+            {sortedPeers.length === 0 && sideKi.length === 0 && (
               <tr data-testid="peer-view-empty">
                 <td colSpan={cols.length + 2 + (onOverridesChange ? 1 : 0)} className="py-2 px-1.5 text-[10px] text-foreground/40">
                   Keine Peers in dieser Ansicht (fehlende Daten zählen als n/a)
                 </td>
               </tr>
             )}
+
+            {sideKi.length > 0 && (
+              <tr data-testid="peer-ki-in-table">
+                <td colSpan={cols.length + 2 + (onOverridesChange ? 1 : 0)} className="py-1.5 px-1.5 text-[10px] text-violet-700 dark:text-violet-300">
+                  KI-Vorschlag in derselben Tabelle · nicht in Ø Peers · Relativ-Score unverändert
+                </td>
+              </tr>
+            )}
+            {sideKi.map(p => (
+              <KiPeerRow key={p.ticker} peer={p} cols={cols} trailingCell={!!onOverridesChange} />
+            ))}
 
             {/* Peer Average row */}
             <tr className="border-t-2 border-border bg-muted/10 font-medium">
@@ -494,7 +518,6 @@ export default function PeerComparison({ data, onOverridesChange, kiPeers = [], 
         })}
       </div>
 
-      <KiSideList peers={sideKi} />
     </div>
   );
 }
@@ -630,7 +653,7 @@ function KiBadge({ testId }: { testId?: string }) {
 
 function KiPeerRow({ peer, cols, trailingCell }: { peer: PeerNaFill; cols: PeerCol[]; trailingCell: boolean }) {
   return (
-    <tr className="bg-violet-500/5" data-testid={`row-peer-ki-${peer.ticker}`}>
+    <tr className="bg-violet-500/5" data-testid={`row-peer-ki-${peer.ticker}`} title="KI-Vorschlag. Kennzahlen von FMP, nicht in Ø Peers und nicht score-wirksam.">
       <td className="py-1.5 px-1.5 text-violet-700 dark:text-violet-200">
         {peer.ticker}
         <KiBadge testId={`badge-peer-ki-${peer.ticker}`} />
