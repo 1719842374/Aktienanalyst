@@ -32,11 +32,12 @@ import { formatCurrency } from "@/lib/formatters";
 import { useTheme } from "@/components/ThemeProvider";
 import { SectionErrorBoundary } from "@/components/SectionErrorBoundary";
 import { ExecSummaryCard } from "@/components/ExecSummaryCard";
+import type { PodcastCardValuation } from "@shared/risk-adjusted-target";
 import { YahooNoValuationCard } from "@/components/YahooNoValuationCard";
 import { isYahooOnly } from "@shared/data-source";
 import { isEtfOrFund } from "@shared/conflict-matrix";
 import { Section1 } from "@/components/sections/Section1";
-import { Section2 } from "@/components/sections/Section2";
+import { Section2, YahooSection3 } from "@/components/sections/Section2";
 import { FinancialStatements } from "@/components/sections/FinancialStatements";
 import { Section3 } from "@/components/sections/Section3";
 import { Section4 } from "@/components/sections/Section4";
@@ -52,6 +53,7 @@ import { SummarySection } from "@/components/sections/SummarySection";
 import { ManagementScoreSection } from "@/components/sections/ManagementScoreSection";
 import { TechnicalChart } from "@/components/sections/TechnicalChart";
 import { MoatPorterSection } from "@/components/sections/MoatPorterSection";
+import { FragilityIndexSection } from "@/components/sections/FragilityIndexSection";
 import { PestelSection } from "@/components/sections/PestelSection";
 import { MacroCorrelationsSection } from "@/components/sections/MacroCorrelationsSection";
 import { ChatWidget } from "@/components/chat/ChatWidget";
@@ -66,11 +68,14 @@ import { PODCAST_MARKET_SYMBOL } from "@shared/podcast-transcript";
 import {
   Sun, Moon, BarChart3, TrendingUp, Shield, Calculator,
   LineChart, Target, Scale, AlertTriangle, Activity,
-  RotateCcw, Zap, Dice6, Table2, Menu, X, ChevronRight, Landmark, Globe, Bitcoin, Search, Star, Sparkles, Briefcase, UserCheck, Network,
+  RotateCcw, Zap, Dice6, Table2, Menu, X, ChevronRight, Landmark, Globe, Bitcoin, Search, Star, Sparkles, Briefcase, UserCheck, Network, Gauge,
 } from "lucide-react";
 import { useLocation } from "wouter";
+import { useLocale } from "@/lib/locale";
+import { FRAGILITY_SECTION_BADGE, FRAGILITY_SECTION_ID } from "@shared/ui-locale";
+import type { LucideIcon } from "lucide-react";
 
-const SECTIONS = [
+const SECTIONS: Array<{ id: number; label: string; icon: LucideIcon; badge?: string }> = [
   { id: 1, label: "Executive Summary", icon: Sparkles },
   { id: 2, label: "Datenaktualität", icon: BarChart3 },
   { id: 3, label: "Investmentthese", icon: TrendingUp },
@@ -84,6 +89,7 @@ const SECTIONS = [
   { id: 11, label: "RSL-Momentum", icon: Activity },
   { id: 12, label: "Tech. Analyse", icon: LineChart },
   { id: 13, label: "Moat / Porter", icon: Landmark },
+  { id: FRAGILITY_SECTION_ID, label: "Fragilitätsindex", icon: Gauge, badge: FRAGILITY_SECTION_BADGE },
   { id: 14, label: "PESTEL", icon: Globe },
   { id: 15, label: "Makro-Korr.", icon: BarChart3 },
   { id: 16, label: "Reverse DCF", icon: RotateCcw },
@@ -93,8 +99,19 @@ const SECTIONS = [
   { id: 20, label: "Zusammenfassung", icon: Table2 },
 ];
 
+export function podcastGateProps(
+  dataTicker: string,
+  published: { ticker: string; card: PodcastCardValuation | null; refreshPending: boolean; epoch: number } | null,
+): { card: PodcastCardValuation | null; refreshPending: boolean; epoch: number } {
+  if (!published || published.ticker !== dataTicker) {
+    return { card: null, refreshPending: false, epoch: 0 };
+  }
+  return { card: published.card, refreshPending: published.refreshPending, epoch: published.epoch };
+}
+
 export default function Dashboard() {
   const { theme, toggleTheme } = useTheme();
+  const { locale, section } = useLocale();
   const [data, setData] = useState<StockAnalysis | null>(null);
   // Canonical Monte Carlo run — computed once and shared by Monte Carlo (18)
   // and the Fazit so both show identical figures instead of two independent runs.
@@ -114,6 +131,15 @@ export default function Dashboard() {
   }, [data]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [useLLM, setUseLLM] = useState(false);
+  const [podcastCard, setPodcastCard] = useState<{ ticker: string; card: PodcastCardValuation | null; refreshPending: boolean; epoch: number } | null>(null);
+  const publishPodcastCard = useCallback((ticker: string, card: PodcastCardValuation | null, refreshPending = false) => {
+    setPodcastCard((prev) => ({
+      ticker,
+      card,
+      refreshPending,
+      epoch: (prev?.ticker === ticker ? prev.epoch : 0) + 1,
+    }));
+  }, []);
   const [currentTicker, setCurrentTicker] = useState('');
   const [, navigate] = useLocation();
   const mainRef = useRef<HTMLDivElement>(null);
@@ -420,7 +446,10 @@ export default function Dashboard() {
   const chatLive = useChatSectionData("stock");
   const earningsBrief = useEarningsBrief(data && !isEtfOrFund(data) ? data.ticker : null);
   const chatContext = useMemo(() => (data && !isEtfOrFund(data) ? enrichChatContext(withEarningsBriefFacts(withFazitEntryChatFacts(buildStockChatContext(data), data), earningsBrief), chatLive, { gatesSectionId: 20 }) : null), [data, chatLive, earningsBrief]);
-  const chatSections = useMemo(() => SECTIONS.map(({ id, label }) => ({ id, label })), []);
+  const chatSections = useMemo(
+    () => SECTIONS.map((s) => ({ id: s.id, label: section(s.id), ...(s.badge ? { display: s.badge } : {}) })),
+    [locale, section],
+  );
   // Sektionsbindung: oberste im Hauptbereich sichtbare Sektion.
   const getActiveSectionId = useCallback((): number | null => {
     const top = visibleTopOf(mainRef.current); // sichtbare Oberkante: Main- ODER Window-Scroll
@@ -629,8 +658,8 @@ export default function Dashboard() {
                 data-testid={`nav-section-${s.id}`}
               >
                 <s.icon className="w-3.5 h-3.5 text-sidebar-foreground flex-shrink-0 group-enabled:group-hover:text-primary transition-colors" />
-                <span className="flex-1 truncate">{s.label}</span>
-                <span className="text-[10px] font-mono tabular-nums text-sidebar-foreground">{s.id}</span>
+                <span className="flex-1 truncate">{section(s.id)}</span>
+                <span className="text-[10px] font-mono tabular-nums text-sidebar-foreground">{s.badge ?? s.id}</span>
               </button>
             ))}
           </nav>
@@ -676,7 +705,7 @@ export default function Dashboard() {
             </div>
           ) : data ? (
             // data exists — show sections even while re-analyzing (optimistic: keep old content visible)
-            <div className="relative max-w-5xl mx-auto p-3 sm:p-4 space-y-3">
+            <div className="relative p-3 sm:p-4 space-y-3" data-testid="analysis-column">
               {/* Loading overlay when re-analyzing with existing data */}
               {analyzeMutation.isPending && (
                 <div className="sticky top-0 z-30 -mx-3 sm:-mx-4 px-4 py-2 bg-background/90 backdrop-blur border-b border-border/50 flex items-center gap-2 text-xs text-muted-foreground">
@@ -689,21 +718,27 @@ export default function Dashboard() {
                   single component crash (e.g. .slice on undefined) can no longer
                   unmount the entire dashboard and leave the user with a black
                   screen. Without this, one bad field → whole app unmounts. */}
-              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} />}</div>
+              <div ref={setSectionRef(1)}>{isYahooOnly(data) ? <YahooNoValuationCard number={1} title="Executive Summary" data={data} /> : <ExecSummaryCard data={data} sharedMonteCarlo={sharedMonteCarlo} podcastCard={podcastGateProps(data.ticker, podcastCard).card} cardRefreshPending={podcastGateProps(data.ticker, podcastCard).refreshPending} cardGateEpoch={podcastGateProps(data.ticker, podcastCard).epoch} fragilityRefreshing={analyzeMutation.isPending} onJumpToFragility={() => scrollToSection(FRAGILITY_SECTION_ID)} />}</div>
               <div ref={setSectionRef(2)}><SectionErrorBoundary sectionId={2} sectionLabel="Datenaktualität"><Section1 data={data} onRefresh={() => { void invalidateCrossModuleQueries(queryClient); }} onThesisScore={(score) => {
                 setData(prev => prev && prev.thesisStrengthScore !== score ? { ...prev, thesisStrengthScore: score } : prev);
               }} /></SectionErrorBoundary></div>
-              <div ref={setSectionRef(3)}><SectionErrorBoundary sectionId={3} sectionLabel="Investmentthese">{isYahooOnly(data) ? <YahooNoValuationCard number={3} title="INVESTMENTTHESE & KATALYSATOREN" data={data} /> : <Section2 data={data} />}</SectionErrorBoundary></div>
+              <div ref={setSectionRef(3)}><SectionErrorBoundary sectionId={3} sectionLabel="Investmentthese">{isYahooOnly(data) ? <YahooSection3 data={data} /> : <Section2 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(4)}><SectionErrorBoundary sectionId={4} sectionLabel="Financial Statements"><FinancialStatements data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(5)}><SectionErrorBoundary sectionId={5} sectionLabel="Zyklusanalyse"><Section3 data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(6)}><SectionErrorBoundary sectionId={6} sectionLabel="Bewertung">{isYahooOnly(data) ? <YahooNoValuationCard number={6} title="BEWERTUNGSKENNZAHLEN" data={data} /> : <Section4 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(7)}><SectionErrorBoundary sectionId={7} sectionLabel="DCF-Modell">{isYahooOnly(data) ? <YahooNoValuationCard number={7} title="DCF-MODELL (FCFF)" data={data} /> : <Section5 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(8)}><SectionErrorBoundary sectionId={8} sectionLabel="CRV">{isYahooOnly(data) ? <YahooNoValuationCard number={8} title="RISIKOADJUSTIERTES CRV" data={data} /> : <Section6 data={data} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(9)}><SectionErrorBoundary sectionId={9} sectionLabel="Rel. Bewertung"><Section7 data={data} peerResetNotice={peerResetNoticeFor(peerResetNotice, data.ticker)?.ticker ?? null} onDismissPeerResetNotice={() => setPeerResetNotice(null)} peerBusy={analyzeMutation.isPending && hasPeerOverrideLists(analyzeMutation.variables?.peerOverrides)} onPeerOverridesChange={(overrides) => { if (currentTickerRef.current) startAnalyze({ ticker: currentTickerRef.current, llm: useLLMRef.current, force: true, peerOverrides: overrides }); }} /></SectionErrorBoundary></div>
-              <div ref={setSectionRef(10)}><SectionErrorBoundary sectionId={10} sectionLabel="Risikoinversion">{isYahooOnly(data) ? <YahooNoValuationCard number={10} title="INVERSION – RISIKOEINPREISUNG" data={data} /> : <Section8 data={data} useLLM={useLLM} />}</SectionErrorBoundary></div>
+              <div ref={setSectionRef(10)}><SectionErrorBoundary sectionId={10} sectionLabel="Risikoinversion">{isYahooOnly(data) ? <YahooNoValuationCard number={10} title="INVERSION – RISIKOEINPREISUNG" data={data} /> : <Section8 data={data} useLLM={useLLM} onCardValuation={publishPodcastCard} />}</SectionErrorBoundary></div>
               <div ref={setSectionRef(11)}><SectionErrorBoundary sectionId={11} sectionLabel="RSL-Momentum"><Section9 data={data} /></SectionErrorBoundary></div>
-              <div ref={setSectionRef(12)}><SectionErrorBoundary sectionId={12} sectionLabel="Tech. Analyse"><TechnicalChart data={data} /></SectionErrorBoundary></div>
+              {/* Ab lg dieselbe Main-Spalte wie die übrigen Sektionen. Sidebar ist w-52 (13rem); kein eigener Ausbruch. */}
+              <div
+                ref={setSectionRef(12)}
+                data-testid="section-12-wide"
+                className="min-w-0 max-w-full"
+              ><SectionErrorBoundary sectionId={12} sectionLabel="Tech. Analyse"><TechnicalChart data={data} monteCarlo={sharedMonteCarlo ? { terminalPrices: sharedMonteCarlo.terminalPrices, horizonDays: sharedMonteCarlo.horizonDays } : null} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(13)}><SectionErrorBoundary sectionId={13} sectionLabel="Moat / Porter"><MoatPorterSection data={data} /></SectionErrorBoundary></div>
+              <div ref={setSectionRef(FRAGILITY_SECTION_ID)}><SectionErrorBoundary sectionId={FRAGILITY_SECTION_ID} sectionLabel="Fragilitätsindex"><FragilityIndexSection data={data} refreshing={analyzeMutation.isPending} onRefresh={() => { const ticker = currentTickerRef.current; if (ticker) startAnalyze({ ticker, llm: useLLMRef.current, force: true }); }} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(14)}><SectionErrorBoundary sectionId={14} sectionLabel="PESTEL"><PestelSection data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(15)}><SectionErrorBoundary sectionId={15} sectionLabel="Makro-Korr."><MacroCorrelationsSection data={data} /></SectionErrorBoundary></div>
               <div ref={setSectionRef(16)}><SectionErrorBoundary sectionId={16} sectionLabel="Reverse DCF">{isYahooOnly(data) ? <YahooNoValuationCard number={16} title="REVERSE DCF" data={data} /> : <ReverseDCFSection data={data} />}</SectionErrorBoundary></div>

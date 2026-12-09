@@ -25,7 +25,48 @@ export const MINER_MAP_TERTILE = {
  */
 export const MINER_BUBBLE_ROLES = ["developed", "nameplate", "available"] as const;
 
-export type MinerCapacityRole = (typeof MINER_BUBBLE_ROLES)[number] | "planned";
+export type MinerCapacityRole = (typeof MINER_BUBBLE_ROLES)[number] | "planned" | "hpc";
+
+/**
+ * MW aus Hashrate und Effizienz.
+ * 1 EH/s = thPerEh TH/s. Leistung in Watt = TH/s × J/TH. 1 MW = wattsPerMw Watt.
+ * MW = EH/s × J/TH. Eine fehlende Effizienz bleibt null, keine angenommene J/TH.
+ */
+export const HASHRATE_MW = {
+  thPerEh: 1_000_000,
+  wattsPerMw: 1_000_000,
+} as const;
+
+export function mwFromHashrateEh(ehPerS: number, joulesPerTh: number): number | null {
+  if (!(typeof ehPerS === "number" && Number.isFinite(ehPerS) && ehPerS > 0)) return null;
+  if (!(typeof joulesPerTh === "number" && Number.isFinite(joulesPerTh) && joulesPerTh > 0)) return null;
+  const watts = ehPerS * HASHRATE_MW.thPerEh * joulesPerTh;
+  const mw = watts / HASHRATE_MW.wattsPerMw;
+  return Number.isFinite(mw) && mw > 0 ? mw : null;
+}
+
+/** EH/s aus MW und einer genannten Effizienz. Umkehr von mwFromHashrateEh: EH/s = MW / (J/TH). */
+export function ehsFromMw(mw: number, joulesPerTh: number): number | null {
+  if (!(typeof mw === "number" && Number.isFinite(mw) && mw > 0)) return null;
+  if (!(typeof joulesPerTh === "number" && Number.isFinite(joulesPerTh) && joulesPerTh > 0)) return null;
+  const eh = mw / joulesPerTh;
+  return Number.isFinite(eh) && eh > 0 ? eh : null;
+}
+
+/** Obergrenze aus der Hut-8-Meldung, nicht eine gemessene Ist-Hashrate. */
+export const VEGA_HASHRATE_CEILING = {
+  ehPerS: 15,
+  joulesPerTh: 13,
+} as const;
+
+export const VEGA_FORMULA_MW = mwFromHashrateEh(VEGA_HASHRATE_CEILING.ehPerS, VEGA_HASHRATE_CEILING.joulesPerTh);
+
+const HUT_VEGA_RELEASE = "https://www.globenewswire.com/news-release/2025/06/30/3107324/0/en/hut-8-energizes-vega-data-center.html";
+const CIFR_BARBER_2024 = "https://www.sec.gov/Archives/edgar/data/1819989/000181998924000026/cifr-20241031xex991.htm";
+const CIFR_BARBER_LEASE = "https://www.sec.gov/Archives/edgar/data/1819989/000095010325012168/dp234624_ex9901.htm";
+const CENSUS_TX_PLACES = "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2025_Gazetteer/2025_gaz_place_48.txt";
+const TDLR_BARBER = "https://www.tdlr.texas.gov/TABS/Search/Project/TABS2026023534";
+const CAMBRIDGE_ARCHIVE_URL = "https://www.jbs.cam.ac.uk/2022/bitcoin-mining-new-data-reveal-a-surprising-resurgence/";
 
 export const MINER_BUBBLE_COLOR = {
   low: "#38bdf8",
@@ -46,6 +87,8 @@ export interface SourcedNumber {
   sourceLabel: string;
   sourceUrl: string;
   scope: string;
+  /** Badge, wenn der Wert eine Schätzung und kein gemessener Primärwert ist. */
+  estimateLabel?: string;
 }
 
 export interface MinerMapOperator {
@@ -66,8 +109,9 @@ export interface MinerMapSite {
   iso2: string;
   /** ISO-3166 numerisch, world-atlas countries-110m. */
   isoNum: string;
-  lat: number;
-  lon: number;
+  /** null, wenn die Quelle keine Lage nennt. Dann kein Pin. */
+  lat: number | null;
+  lon: number | null;
   coordNote: string;
   capacityMw: SourcedNumber | null;
   capacityNote: string | null;
@@ -77,6 +121,10 @@ export interface MinerMapSite {
   operatorNote: string | null;
   energyNote: string;
   regulatoryNote: string;
+  /** Quelle und Formel, wenn eine Zahl aus EH/s × J/TH oder einem Archiv erklärt wird. */
+  formulaTooltip?: string | null;
+  /** Gesetzt, wenn der Wert kein aktueller Primärwert ist. */
+  estimateLabel?: string | null;
 }
 
 export interface MinerMapGap {
@@ -102,6 +150,10 @@ export interface MinerMapPipeline {
   hashpriceNote: string | null;
   hashpriceUsdPerThDay: number | null;
   hashpriceUsdNote: string | null;
+  /** Gesetzt, wenn USD/TH/Tag = BTC/TH/Tag × Spot gerechnet ist. */
+  hashpriceUsdFormula: string | null;
+  btcSpotUsd: number | null;
+  btcSpotNote: string | null;
   breakevenUsd: number | null;
   breakevenNote: string | null;
   puellMultiple: number | null;
@@ -122,6 +174,8 @@ export interface MinerMapResponse {
   pipeline: MinerMapPipeline;
   /** Länderanteil bewusst nicht befüllt. */
   countryShareNote: string;
+  /** Archiv-Anteile. Nicht der Ist-Stand des Karten-Datums. */
+  countryShares: MinerCountryShare[];
   gaps: MinerMapGap[];
   _cached?: boolean;
 }
@@ -197,26 +251,185 @@ const maraCompanyHash: SourcedNumber = {
   scope: "Energised hashrate Ende Dezember 2025, Konzern. Kein späterer freier Wert in den gelesenen Quellen.",
 };
 
-export const MINER_MAP_COUNTRY_SHARE_NOTE =
-  "n/a — Cambridge Mining Map zeigt öffentlich zuletzt Januar 2022 und liefert keine freie aktuelle Länderquote. Der Stand 2022 wird nicht als Anteil 2026 angezeigt.";
+const irenCompanyHash: SourcedNumber = {
+  value: 23.2,
+  asOf: "2026-06-30",
+  sourceLabel: "IREN Form 10-K FY2026",
+  sourceUrl: IREN_20F,
+  scope: "Installed Bitcoin mining capacity etwa 23.2 EH/s auf etwa 380 MW, Konzern, nicht ein Standort. Stand 30.06.2026.",
+};
 
-export const MINER_MAP_GAPS: MinerMapGap[] = [
+const HUT_10Q = "https://www.sec.gov/Archives/edgar/data/1964789/000110465926090025/hut-20260630x10q.htm";
+const hutCompanyHash: SourcedNumber = {
+  value: 28.1,
+  asOf: "2026-06-30",
+  sourceLabel: "Hut 8 Form 10-Q, Quartal bis 30.06.2026",
+  sourceUrl: HUT_10Q,
+  scope: "American Bitcoin, konsolidierte Tochter: owned fleet nach der Drumheller-Lieferung im April 2026 etwa 28.1 EH/s, vorher etwa 25.1. Sechs Standorte, nicht Vega allein.",
+};
+
+const CIFR_Q3_2026 = "https://ciphermining.gcs-web.com/static-files/db20d559-f9b5-4a1c-b0ac-b55165955b78";
+const cifrSiteHash: SourcedNumber = {
+  value: 11.6,
+  asOf: "2026-09-30",
+  sourceLabel: "Cipher Digital, Q3 2026 Business Update, 02.11.2026",
+  sourceUrl: CIFR_Q3_2026,
+  scope: "etwa 11.6 EH/s auf der Odessa-Folie, neben 296 BTC im Quartal, 207 MW und etwa 17.2 J/TH. Die Tilde steht in der Quelle. Kontrollrechnung der Nameplate: EH/s = MW / (J/TH) = 207 / 17.2 = 12.03. Die 12.03 ersetzen die genannten 11.6 nicht.",
+};
+const cifrCompanyHash: SourcedNumber = {
+  value: 11.6,
+  asOf: "2026-09-30",
+  sourceLabel: "Cipher Digital, Q3 2026 Business Update, 02.11.2026",
+  sourceUrl: CIFR_Q3_2026,
+  scope: "etwa 11.6 EH/s Total Hashrate, in dem Update dem Odessa-Mining zugeordnet. Kein zweiter Mining-Standort in der gelesenen Folie.",
+};
+
+const BTDR_SEP_2026 = "https://ir.bitdeer.com/node/9916/pdf";
+const BTDR_Q2_2026 = "https://ir.bitdeer.com/news-releases/news-release-details/bitdeer-reports-unaudited-financial-results-second-quarter-2026";
+const btdrCompanyHash: SourcedNumber = {
+  value: 82.3,
+  asOf: "2026-09-30",
+  sourceLabel: "Bitdeer, September 2026 Production Update",
+  sourceUrl: BTDR_SEP_2026,
+  scope: "Self-Mining in eigenen Rechenzentren, etwa 82.3 EH/s per 30.09.2026. Nicht Äthiopien allein. Total Proprietary derselben Meldung: 86.4 EH/s.",
+};
+const btdrCompanyPower: SourcedNumber = {
+  value: 44 / 1000,
+  asOf: "2026-06-30",
+  sourceLabel: "Bitdeer, Q2 2026 unaudited results",
+  sourceUrl: BTDR_Q2_2026,
+  scope: "Average cost of electricity 44 $/MWh im Quartal bis 30.06.2026, Konzern, nicht Äthiopien.",
+};
+
+const ERCOT_IMM_AUG2026 = "https://www.potomaceconomics.com/wp-content/uploads/2026/09/2026-08_Nodal_Monthly_Report.pdf";
+
+function ercotHubPower(hub: "West" | "Houston", usdPerMwh: number): SourcedNumber {
+  return {
+    value: usdPerMwh / 1000,
+    asOf: "2026-08",
+    sourceLabel: "Potomac Economics, ERCOT IMM Monthly Report, August 2026",
+    sourceUrl: ERCOT_IMM_AUG2026,
+    scope: `Schätzung. ERCOT ${hub} Hub, Average Real-Time Price August 2026, ${usdPerMwh.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $/MWh. Regionspreis, nicht der Vertragspreis des Standorts.`,
+    estimateLabel: "Schätzung",
+  };
+}
+
+const HUT_FLEET_J_PER_TH = 16;
+const VEGA_SITE_EH = ehsFromMw(205, HUT_FLEET_J_PER_TH);
+const BTDR_FLEET_J_PER_TH = 15.8;
+const ETHIOPIA_MW = 40;
+const ETHIOPIA_SITE_EH = ehsFromMw(ETHIOPIA_MW, BTDR_FLEET_J_PER_TH);
+
+export interface MinerCountryShare {
+  iso2: string;
+  name: string;
+  /** Monat des Archivs, nicht das Veröffentlichungsdatum. */
+  asOf: string;
+  sharePct: number | null;
+  hashrateEH: number | null;
+  label: "Schätzung / keine Primärquelle" | "Schätzung";
+  sourceLabel: string;
+  sourceUrl: string;
+  note: string | null;
+}
+
+const CAMBRIDGE_ARCHIVE_LABEL = "Cambridge Judge Business School, 17.05.2022, CCAF Mining Map Januar 2022";
+
+/** USA 70.97 EH/s sind 37.84 % derselben Tabelle. China-EH/s = 70.97 × (21.11 / 37.84). */
+export const CAMBRIDGE_CHINA_JAN2022_EH = Math.round(70.97 * (21.11 / 37.84) * 100) / 100;
+
+/** Anteile aus dem Cambridge-Artikel. Kein Ist 2026, keine Fortschreibung. */
+export const CAMBRIDGE_ARCHIVE_SHARES: readonly MinerCountryShare[] = [
   {
-    id: "kz",
-    label: "Kasachstan",
-    note: "n/a — keine freie Quelle mit aktueller MW- oder Hashrate-Zahl. Die Cambridge-Karte endet öffentlich im Januar 2022 und wird nicht fortgeschrieben.",
+    iso2: "US",
+    name: "USA",
+    asOf: "2022-01",
+    sharePct: 37.84,
+    hashrateEH: 70.97,
+    label: "Schätzung / keine Primärquelle",
+    sourceLabel: CAMBRIDGE_ARCHIVE_LABEL,
+    sourceUrl: CAMBRIDGE_ARCHIVE_URL,
+    note: null,
   },
   {
-    id: "hut-vega",
-    label: "HUT Vega",
-    note: "n/a — CoinShares nennt 14.86 EH/s an Bitmain-Minern der Vega-Site im Q4-Kontext, aber keinen Ort. Ohne Lage kein Pin.",
+    iso2: "CN",
+    name: "China",
+    asOf: "2022-01",
+    sharePct: 21.11,
+    hashrateEH: CAMBRIDGE_CHINA_JAN2022_EH,
+    label: "Schätzung / keine Primärquelle",
+    sourceLabel: CAMBRIDGE_ARCHIVE_LABEL,
+    sourceUrl: CAMBRIDGE_ARCHIVE_URL,
+    note: `Formel: EH/s = USA-EH/s × (China-Anteil / USA-Anteil) = 70.97 × (21.11 / 37.84) = ${CAMBRIDGE_CHINA_JAN2022_EH}. Dieselbe Cambridge-Tabelle Januar 2022. Der Artikel nennt keine absolute EH/s-Zahl für China. 30.47 EH/s vom September 2021 bleiben ungenutzt.`,
   },
   {
-    id: "cifr-barber",
-    label: "CIFR Barber Lake",
-    note: "n/a — CoinShares nennt 300 MW in Entwicklung für HPC, Umsatz noch nicht begonnen. Nicht als Mining-Betrieb gepinnt.",
+    iso2: "KZ",
+    name: "Kasachstan",
+    asOf: "2022-01",
+    sharePct: 13.22,
+    hashrateEH: 24.79,
+    label: "Schätzung / keine Primärquelle",
+    sourceLabel: CAMBRIDGE_ARCHIVE_LABEL,
+    sourceUrl: CAMBRIDGE_ARCHIVE_URL,
+    note: null,
+  },
+  {
+    iso2: "CA",
+    name: "Kanada",
+    asOf: "2022-01",
+    sharePct: 6.48,
+    hashrateEH: 12.15,
+    label: "Schätzung / keine Primärquelle",
+    sourceLabel: CAMBRIDGE_ARCHIVE_LABEL,
+    sourceUrl: CAMBRIDGE_ARCHIVE_URL,
+    note: null,
+  },
+  {
+    iso2: "RU",
+    name: "Russland",
+    asOf: "2022-01",
+    sharePct: 4.66,
+    hashrateEH: 8.74,
+    label: "Schätzung / keine Primärquelle",
+    sourceLabel: CAMBRIDGE_ARCHIVE_LABEL,
+    sourceUrl: CAMBRIDGE_ARCHIVE_URL,
+    note: null,
   },
 ];
+
+/** Jüngere Länder-Schätzung, getrennt vom Cambridge-Archiv Januar 2022. */
+export const HASHRATE_INDEX_CHINA_Q4: MinerCountryShare = {
+  iso2: "CN",
+  name: "China (Hashrate Index, Q3 2026)",
+  asOf: "2026-09",
+  sharePct: 11.7,
+  hashrateEH: 110,
+  label: "Schätzung",
+  sourceLabel: "Hashrate Index, Global Hashrate Heatmap Q4 2026 (Stand Ende Q3 2026), 05.10.2026",
+  sourceUrl: "https://hashrateindex.com/blog/global-hashrate-heatmap-update-q4-2026-c/",
+  note: "Schätzung. Artikel vom 05.10.2026 zum Stand Ende Q3 2026: China etwa 110 EH/s, 11.7 % von etwa 941 EH/s Netz. Die Tilde steht in der Quelle. Kein Primärfiling und nicht das Cambridge-Archiv Januar 2022.",
+};
+
+export const MINER_FILING_LOWER_BOUND_NOTE =
+  "Filing-Untergrenze: n/a — keine gemessene standortscharfe EH/s. Vega nennt bis zu 15 EH/s als Obergrenze bei voller Energisierung. Obergrenzen zählen nicht als Untergrenze und werden nicht als 0 geführt.";
+
+export function formatCambridgeShareNote(shares: readonly MinerCountryShare[], filingNote: string): string {
+  const bits = shares.map(share => {
+    const eh = share.hashrateEH == null ? "EH/s n/a" : `${share.hashrateEH} EH/s`;
+    const pct = share.sharePct == null ? "Anteil n/a" : `${share.sharePct} %`;
+    return `${share.name} ${eh} (${pct})`;
+  });
+  const source = shares[0];
+  const head = source
+    ? `${source.label}. ${source.sourceLabel} (${source.sourceUrl}), Stand ${source.asOf}, nicht Ist 2026`
+    : "Schätzung / keine Primärquelle. Keine Archivzeile";
+  return `${head}: ${bits.join("; ")}. ${filingNote}`;
+}
+
+export const MINER_MAP_COUNTRY_SHARE_NOTE = formatCambridgeShareNote(CAMBRIDGE_ARCHIVE_SHARES, MINER_FILING_LOWER_BOUND_NOTE);
+
+/** Die drei früheren Lücken haben eine Quelle. Was ohne Koordinate oder Effizienz bleibt, steht an der Site. */
+export const MINER_MAP_GAPS: MinerMapGap[] = [];
 
 export const MINER_MAP_SITES: MinerMapSite[] = [
   {
@@ -342,11 +555,11 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
       ticker: "IREN",
       name: "IREN Limited",
       siteHashrateEHs: null,
-      siteHashrateNote: "n/a — FY26: Mining-Hardware wird abgebaut, Umstellung auf AI bis 31.12.2026 angestrebt. Historische 40.1 EH/s per 30.06.2025 werden nicht als Ist gezeigt.",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine aktuelle EH/s-Zahl in der gelesenen FY26-Meldung",
+      siteHashrateNote: "n/a — 10-K FY2026: 23.2 EH/s und etwa 380 MW sind der Konzern, nicht Canal Flats. Keine J/TH und kein Standort-Split, deshalb keine Schätzung aus der Nameplate. Historische 40.1 EH/s per 30.06.2025 bleiben ungenutzt.",
+      companyHashrateEHs: irenCompanyHash,
+      companyHashrateNote: null,
       companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein USD/kWh. Strom über BC Hydro, regulierter Tarif.",
+      companyPowerNote: "n/a — kein USD/kWh im 10-K. BC Hydro ist ein regulierter Tarif, der Centwert steht in der gelesenen Stelle nicht.",
     }],
     operatorNote: null,
     energyNote: "BC Hydro, seit Betriebsbeginn als erneuerbar beschrieben (Netz plus RECs).",
@@ -374,11 +587,11 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
       ticker: "IREN",
       name: "IREN Limited",
       siteHashrateEHs: null,
-      siteHashrateNote: "n/a — keine standortscharfe EH/s. Mining-Abbau bis Ende 2026 angestrebt.",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine aktuelle EH/s-Zahl in der gelesenen FY26-Meldung",
+      siteHashrateNote: "n/a — 10-K FY2026: 23.2 EH/s und etwa 380 MW sind der Konzern, nicht Prince George. Keine J/TH und kein Standort-Split, deshalb keine Schätzung aus der Nameplate.",
+      companyHashrateEHs: irenCompanyHash,
+      companyHashrateNote: null,
       companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein USD/kWh. Strom über BC Hydro.",
+      companyPowerNote: "n/a — kein USD/kWh im 10-K. BC Hydro ist ein regulierter Tarif, der Centwert steht in der gelesenen Stelle nicht.",
     }],
     operatorNote: null,
     energyNote: "BC Hydro, erneuerbar laut IREN (Netz plus RECs).",
@@ -406,11 +619,11 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
       ticker: "IREN",
       name: "IREN Limited",
       siteHashrateEHs: null,
-      siteHashrateNote: "n/a — keine standortscharfe EH/s. GPU-Finanzierung am Standort ist AI, nicht Hashrate.",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine aktuelle EH/s-Zahl in der gelesenen FY26-Meldung",
+      siteHashrateNote: "n/a — 10-K FY2026: 23.2 EH/s und etwa 380 MW sind der Konzern, nicht Mackenzie. Keine J/TH und kein Standort-Split, deshalb keine Schätzung aus der Nameplate. GPU-Finanzierung am Standort ist AI, nicht Hashrate.",
+      companyHashrateEHs: irenCompanyHash,
+      companyHashrateNote: null,
       companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein USD/kWh. Strom über BC Hydro.",
+      companyPowerNote: "n/a — kein USD/kWh im 10-K. BC Hydro ist ein regulierter Tarif, der Centwert steht in der gelesenen Stelle nicht.",
     }],
     operatorNote: null,
     energyNote: "BC Hydro. Zusätzliche Flüssigkühlung 2027 ist als AI-Nutzung der Leistungsreserve beschrieben.",
@@ -438,11 +651,11 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
       ticker: "IREN",
       name: "IREN Limited",
       siteHashrateEHs: null,
-      siteHashrateNote: "n/a — FY26-Bericht: Mining-Hardware wird abgebaut. 40.1 EH/s per 30.06.2025 sind historisch und nicht als Ist übernommen.",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine aktuelle EH/s-Zahl in der gelesenen FY26-Meldung",
-      companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein USD/kWh. Bezug über ERCOT-Wholesale, RECs bis 30.06.2026.",
+      siteHashrateNote: "n/a — 10-K FY2026: 23.2 EH/s und etwa 380 MW sind der Konzern, nicht Childress. Die 750 MW Nameplate sind nicht diese Mining-Last, und eine J/TH fehlt, deshalb keine Schätzung Nameplate/(J/TH). 40.1 EH/s per 30.06.2025 bleiben ungenutzt.",
+      companyHashrateEHs: irenCompanyHash,
+      companyHashrateNote: null,
+      companyPowerUsdPerKwh: ercotHubPower("West", 37.8),
+      companyPowerNote: null,
     }],
     operatorNote: null,
     energyNote: "ERCOT-Wholesale. RECs für den Verbrauch bis 30.06.2026. Horizon-Flächen am Standort sind GPU-Verträge, keine Hashrate.",
@@ -528,14 +741,14 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
       ticker: "MARA",
       name: "MARA Holdings",
       siteHashrateEHs: null,
-      siteHashrateNote: "n/a — keine EH/s. Standort ist als Development beschrieben.",
+      siteHashrateNote: "n/a — keine EH/s und keine J/TH. Standort ist als Development beschrieben, deshalb keine Schätzung MW/(J/TH).",
       companyHashrateEHs: maraCompanyHash,
       companyHashrateNote: null,
-      companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein Strompreis. Konzern „1.9 GW energized“ auf der Startseite ist nicht dieser Site zugeordnet.",
+      companyPowerUsdPerKwh: ercotHubPower("Houston", 37.99),
+      companyPowerNote: null,
     }],
     operatorNote: null,
-    energyNote: "n/a — kein Tarif. Erwarteter Netzanschluss, nicht energisiert in der gelesenen Stelle.",
+    energyNote: "Kein Vertragspreis. Am Betreiber steht der ERCOT-Houston-Hub als Schätzung. Erwarteter Netzanschluss, nicht energisiert in der gelesenen Stelle.",
     regulatoryNote: "n/a — die Seite nennt keine Regulierung für Matagorda.",
   },
   {
@@ -605,16 +818,22 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
     lat: 31.845,
     lon: -102.368,
     coordNote: "Ungefähre Lage Odessa, Texas.",
-    capacityMw: null,
-    capacityNote: "n/a — CoinShares nennt den Odessa-PPA, aber keine MW. 300 MW Barber Lake sind HPC in Entwicklung und hier nicht eingerechnet.",
-    capacityRole: null,
+    capacityMw: {
+      value: 207,
+      asOf: "2026-09-30",
+      sourceLabel: "Cipher Digital, Q3 2026 Business Update, 02.11.2026",
+      sourceUrl: CIFR_Q3_2026,
+      scope: "207 MW Total Capacity, Odessa Site Snapshot. 300 MW Barber Lake bleiben HPC und sind hier nicht eingerechnet.",
+    },
+    capacityNote: null,
+    capacityRole: "developed",
     operators: [{
       ticker: "CIFR",
       name: "Cipher Digital",
-      siteHashrateEHs: null,
-      siteHashrateNote: "n/a — keine EH/s für Odessa in der gelesenen Stelle",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine aktuelle EH/s in der gelesenen CoinShares-Stelle",
+      siteHashrateEHs: cifrSiteHash,
+      siteHashrateNote: null,
+      companyHashrateEHs: cifrCompanyHash,
+      companyHashrateNote: null,
       companyPowerUsdPerKwh: {
         value: 0.028,
         asOf: "2025-12-31",
@@ -627,6 +846,7 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
     operatorNote: null,
     energyNote: "PPA etwa 2.8 c/kWh laut CoinShares. Die Tilde steht in der Quelle.",
     regulatoryNote: "n/a — die gelesene Stelle nennt für Odessa keine Regulierung. Firmenname seit 20.02.2026 Cipher Digital.",
+    formulaTooltip: "207 MW und etwa 11.6 EH/s stehen im Q3-Update 2026. Kontrollrechnung: EH/s = MW / (J/TH) = 207 / 17.2 = 12.03 bei etwa 17.2 J/TH. Angezeigt wird die genannte Hashrate 11.6 EH/s, nicht die 12.03.",
   },
   {
     id: "et-btdr",
@@ -649,16 +869,24 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
     operators: [{
       ticker: "BTDR",
       name: "Bitdeer",
-      siteHashrateEHs: null,
-      siteHashrateNote: "n/a — der Report nennt 40 MW, keine EH/s für Äthiopien",
-      companyHashrateEHs: null,
-      companyHashrateNote: "n/a — keine Konzern-EH/s in dem gelesenen Absatz",
-      companyPowerUsdPerKwh: null,
-      companyPowerNote: "n/a — kein äthiopischer Tarif. Konzernstrom 46 $/MWh im Q4-Absatz ist nicht diesem Land zugeordnet.",
+      siteHashrateEHs: ETHIOPIA_SITE_EH == null ? null : {
+        value: ETHIOPIA_SITE_EH,
+        asOf: "2026-06-30",
+        sourceLabel: "Schätzung aus CoinShares Q1 2026 (40 MW) und Bitdeer Q2 2026 (15.8 J/TH)",
+        sourceUrl: BTDR_Q2_2026,
+        scope: `Schätzung. EH/s = MW / (J/TH) = ${ETHIOPIA_MW} / ${BTDR_FLEET_J_PER_TH} = ${ETHIOPIA_SITE_EH}. 40 MW sind der Länderhinweis im CoinShares-Report Q1 2026, keine gemessene Auslastung. 15.8 J/TH ist die durchschnittliche Miner-Effizienz im Quartal bis 30.06.2026, Konzern, nicht Äthiopien.`,
+        estimateLabel: "Schätzung",
+      },
+      siteHashrateNote: ETHIOPIA_SITE_EH == null ? "n/a — MW oder J/TH fehlt, deshalb keine Schätzung" : null,
+      companyHashrateEHs: btdrCompanyHash,
+      companyHashrateNote: null,
+      companyPowerUsdPerKwh: btdrCompanyPower,
+      companyPowerNote: null,
     }],
     operatorNote: null,
-    energyNote: "n/a — kein Tarif für das Land in dem Absatz.",
+    energyNote: "Kein äthiopischer Tarif in dem Absatz. Am Betreiber steht der Konzernschnitt 44 $/MWh aus dem Q2 2026, nicht das Land.",
     regulatoryNote: "n/a — der Absatz nennt keine Regulierung.",
+    formulaTooltip: `Schätzung Standort-EH/s = MW / (J/TH) = ${ETHIOPIA_MW} / ${BTDR_FLEET_J_PER_TH} = ${ETHIOPIA_SITE_EH}. 40 MW CoinShares Q1 2026, 15.8 J/TH Bitdeer Q2 2026, Konzern.`,
   },
   {
     id: "om-country",
@@ -702,6 +930,89 @@ export const MINER_MAP_SITES: MinerMapSite[] = [
     operatorNote: null,
     energyNote: "Als green energy zusammen mit Kanada und Paraguay beschrieben, ohne schwedischen Tarif.",
     regulatoryNote: "n/a — die Meldung nennt die Regulierung der Länder mit Standorten nur pauschal, ohne Schweden-Satz.",
+  },
+  {
+    id: "us-tx-vega",
+    name: "Vega (HUT)",
+    region: "Texas, ERCOT",
+    iso2: "US",
+    isoNum: "840",
+    lat: null,
+    lon: null,
+    coordNote: "n/a — keine Koordinate. Die Meldung vom 30.06.2025 nennt das ERCOT-Netz und Texas als Beispiel für hohe Außentemperatur, aber keine Stadt. Kein Pin.",
+    capacityMw: {
+      value: 205,
+      asOf: "2025-06-30",
+      sourceLabel: "Hut 8, Energize Vega, 30.06.2025",
+      sourceUrl: HUT_VEGA_RELEASE,
+      scope: `205 MW Nameplate. Formel MW = EH/s × J/TH = ${VEGA_HASHRATE_CEILING.ehPerS} × ${VEGA_HASHRATE_CEILING.joulesPerTh} = ${VEGA_FORMULA_MW} MW ASIC-Last (1 EH/s = ${HASHRATE_MW.thPerEh} TH/s, 1 MW = ${HASHRATE_MW.wattsPerMw} W). Die Formel erklärt die bis zu 15 EH/s bei 13 J/TH und ersetzt die genannten 205 MW nicht.`,
+    },
+    capacityNote: null,
+    capacityRole: "nameplate",
+    operators: [{
+      ticker: "HUT",
+      name: "Hut 8",
+      siteHashrateEHs: VEGA_SITE_EH == null ? null : {
+        value: VEGA_SITE_EH,
+        asOf: "2026-06-30",
+        sourceLabel: "Schätzung aus Hut-8-Nameplate 30.06.2025 und 10-Q-Effizienz",
+        sourceUrl: HUT_10Q,
+        scope: `Schätzung. EH/s = Nameplate-MW / (J/TH) = 205 / ${HUT_FLEET_J_PER_TH} = ${VEGA_SITE_EH}. 205 MW Nameplate, Hut 8, 30.06.2025. Etwa 16.0 J/TH ist die Portfolio-Effizienz der American-Bitcoin-Flotte nach April 2026, nicht eine Vega-Messung. Nimmt an, die ganze Nameplate läuft mit dieser Effizienz. Bis zu 15 EH/s bei 13 J/TH bleiben eine Obergrenze und sind nicht dieser Wert.`,
+        estimateLabel: "Schätzung",
+      },
+      siteHashrateNote: VEGA_SITE_EH == null ? "n/a — Nameplate oder J/TH fehlt, deshalb keine Schätzung" : null,
+      companyHashrateEHs: hutCompanyHash,
+      companyHashrateNote: null,
+      companyPowerUsdPerKwh: ercotHubPower("West", 37.8),
+      companyPowerNote: null,
+    }],
+    operatorNote: null,
+    energyNote: "ERCOT-Netz und Windpark hinter dem Zähler, PUE 1.06. Kein Vertragspreis in der Vega-Meldung. Am Betreiber steht der ERCOT-West-Hub August 2026 als Schätzung.",
+    regulatoryNote: "n/a — die Meldung nennt keine Genehmigung über den ERCOT-Anschluss hinaus.",
+    formulaTooltip: `Formel: MW = EH/s × J/TH = ${VEGA_HASHRATE_CEILING.ehPerS} × ${VEGA_HASHRATE_CEILING.joulesPerTh} = ${VEGA_FORMULA_MW} MW ASIC-Last. Nameplate bleibt 205 MW. Quelle: Hut 8, 30.06.2025. Schätzung Standort-EH/s = 205 / ${HUT_FLEET_J_PER_TH} = ${VEGA_SITE_EH}.`,
+  },
+  {
+    id: "us-tx-barber-lake",
+    name: "Barber Lake (CIFR)",
+    region: "Colorado City, Texas",
+    iso2: "US",
+    isoNum: "840",
+    lat: 32.399486,
+    lon: -100.858304,
+    coordNote: "Census 2025 Place internal point Colorado City city, GEOID 4816120, nicht die Parzelle. Adresse 951 County Road 204 steht im TDLR-Eintrag TABS2026023534, ohne eigene Koordinate.",
+    capacityMw: {
+      value: 300,
+      asOf: "2024-10-31",
+      sourceLabel: "Cipher Mining, Q3 2024 Update, Exhibit 99.1",
+      sourceUrl: CIFR_BARBER_2024,
+      scope: "300 MW bei der Übernahme, sofort verfügbar zur Energisierung, West Texas. HPC-Vertrag 25.09.2025: 168 MW Critical IT Load, maximal 244 MW brutto, Fluidstack in Colorado City. Die 168 MW ersetzen die 300 MW nicht.",
+    },
+    capacityNote: null,
+    capacityRole: "hpc",
+    operators: [],
+    operatorNote: "n/a — der Vertragspartner im Exhibit vom 25.09.2025 ist Fluidstack für HPC, kein Bitcoin-Miner-Ticker.",
+    energyNote: "n/a — kein Tarif. Die Meldung vom 31.10.2024 nennt 300 MW und eine Umspannstation, keinen Strompreis.",
+    regulatoryNote: "TDLR-Projekt TABS2026023534, Barber Lake, 951 County Road 204, Colorado City, Mitchell County. HPC-Colocation, nicht als Mining-MW in der Perzentil-Stichprobe.",
+    formulaTooltip: `300 MW sind die genannte Standortleistung vom 31.10.2024, keine Rechnung aus Hashrate. HPC-Vertrag: ${CIFR_BARBER_LEASE}. Lage der Stadt: ${CENSUS_TX_PLACES}. Adresse: ${TDLR_BARBER}.`,
+  },
+  {
+    id: "kz-archive",
+    name: "Kasachstan (Cambridge-Archiv)",
+    region: "Kasachstan",
+    iso2: "KZ",
+    isoNum: "398",
+    lat: 48.40585039153326,
+    lon: 67.23568238185362,
+    coordNote: "Flächenschwerpunkt aus world-atlas countries-110m, ISO 398. Keine Farm-Adresse. Schätzung / keine Primärquelle für die Lage einer Anlage.",
+    capacityMw: null,
+    capacityNote: "n/a — Cambridge nennt 24.79 EH/s im Januar 2022, aber keine Effizienz in J/TH. MW = EH/s × J/TH wird nicht mit einer angenommenen Effizienz gefüllt.",
+    capacityRole: null,
+    operators: [],
+    operatorNote: "n/a — der Cambridge-Artikel nennt kein Unternehmen.",
+    energyNote: "Der Artikel vom 17.05.2022 nennt Stromausfälle bis Januar 2022. Kein Tarif in USD/kWh.",
+    regulatoryNote: "Der Artikel beschreibt eine Steuererhöhung und ein Vorgehen gegen nicht registrierte Miner bis Januar 2022. Kein Gesetzestext in dieser Quelle.",
+    estimateLabel: "Schätzung / keine Primärquelle",
+    formulaTooltip: "Schätzung / keine Primärquelle. Kasachstan Januar 2022: 24.79 EH/s, 13.22 % der globalen Hashrate. Cambridge Judge Business School, 17.05.2022. Kein Ist 2026. Keine J/TH, deshalb keine MW.",
   },
 ];
 
@@ -863,6 +1174,9 @@ export function emptyPipeline(unavailableNote: string): MinerMapPipeline {
     hashpriceNote: "n/a — " + unavailableNote,
     hashpriceUsdPerThDay: null,
     hashpriceUsdNote: "n/a — Hashprice der Pipeline ist BTC je TH und Tag. Ein USD-Wert bräuchte einen Spot, den dieser GET nicht lädt.",
+    hashpriceUsdFormula: null,
+    btcSpotUsd: null,
+    btcSpotNote: null,
     breakevenUsd: null,
     breakevenNote: "n/a — " + unavailableNote,
     puellMultiple: null,
@@ -910,17 +1224,62 @@ export function pipelineFromMiner(input: {
   };
 }
 
+export interface BtcSpotQuote {
+  usd: number;
+  asOf: string;
+  sourceLabel: string;
+  sourceUrl: string;
+}
+
+/** USD/TH/Tag = BTC/TH/Tag × Spot der bestehenden Preis-Pipeline. */
+export function applyHashpriceUsd(pipeline: MinerMapPipeline, spot: BtcSpotQuote | null): MinerMapPipeline {
+  const spotUsd = spot != null && Number.isFinite(spot.usd) && spot.usd > 0 ? spot.usd : null;
+  const btc = pipeline.hashpriceBtcPerThDay;
+  if (spotUsd == null) {
+    return {
+      ...pipeline,
+      btcSpotUsd: null,
+      btcSpotNote: "n/a — BTC-Spot der Preis-Pipeline nicht geladen (CoinGecko simple/price, sonst Blockchain.com Ticker).",
+      hashpriceUsdFormula: null,
+      hashpriceUsdPerThDay: null,
+      hashpriceUsdNote: btc == null
+        ? pipeline.hashpriceUsdNote
+        : "n/a — Hashprice in BTC/TH/Tag liegt vor, der BTC-Spot der Preis-Pipeline nicht.",
+    };
+  }
+  if (btc == null) {
+    return {
+      ...pipeline,
+      btcSpotUsd: spotUsd,
+      btcSpotNote: null,
+      hashpriceUsdPerThDay: null,
+      hashpriceUsdFormula: null,
+      hashpriceUsdNote: "n/a — Hashprice in BTC/TH/Tag fehlt, deshalb kein Produkt mit dem BTC-Spot.",
+    };
+  }
+  const usd = btc * spotUsd;
+  return {
+    ...pipeline,
+    btcSpotUsd: spotUsd,
+    btcSpotNote: null,
+    hashpriceUsdPerThDay: usd,
+    hashpriceUsdNote: null,
+    hashpriceUsdFormula: `USD/TH/Tag = BTC/TH/Tag × Spot = ${btc} × ${spotUsd} USD. Spot: ${spot?.sourceLabel ?? ""}, ${spot?.asOf ?? ""}.`,
+  };
+}
+
 export function buildMinerMapBody(pipeline: MinerMapPipeline, asOf = new Date().toISOString()): MinerMapResponse {
   const sites = decorateMinerSites(MINER_MAP_SITES);
   return {
     layer: "miner",
     asOf,
-    source: "SEC-Filings, Unternehmensmeldungen, CoinShares-Report (kostenlos), Live-Kontext aus server/btc-miner.ts",
-    attribution: `Länderanteil: ${CAMBRIDGE} (zuletzt öffentlich Jan 2022, hier nicht als Ist verwendet). Standorte nicht geschätzt.`,
+    source: "SEC-Filings, Unternehmensmeldungen, CoinShares-Report (kostenlos), Hashrate Index, ERCOT IMM, Live-Kontext aus server/btc-miner.ts, BTC-Spot aus der Preis-Pipeline (CoinGecko simple/price)",
+    attribution: `Länderanteil: Schätzung / keine Primärquelle, Cambridge-Archiv Januar 2022 (${CAMBRIDGE_ARCHIVE_URL}), nicht Ist 2026. China aktuell: ${HASHRATE_INDEX_CHINA_Q4.sourceLabel} (${HASHRATE_INDEX_CHINA_Q4.sourceUrl}). Die Karte ${CAMBRIDGE} wird nicht als aktueller Abruf verwendet. Standorte ohne Koordinate bleiben ohne Pin.`,
     coverage: minerCoverage(sites),
     sites,
     pipeline,
-    countryShareNote: MINER_MAP_COUNTRY_SHARE_NOTE,
+    countryShareNote: `${MINER_MAP_COUNTRY_SHARE_NOTE} ${HASHRATE_INDEX_CHINA_Q4.note}`,
+    countryShares: [...CAMBRIDGE_ARCHIVE_SHARES, HASHRATE_INDEX_CHINA_Q4],
     gaps: MINER_MAP_GAPS,
   };
 }

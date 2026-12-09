@@ -1,6 +1,7 @@
 import type { StockAnalysis } from "@shared/schema";
 import { apiRequest } from "./queryClient";
 import { fazitEntryForExport } from "@shared/fazit-entry";
+import { FRAGILITY_SECTION_BADGE, FRAGILITY_SECTION_ID, stockSectionRank } from "@shared/ui-locale";
 
 /**
  * PDF-Export (#321-Folge, 25.10.2026).
@@ -45,26 +46,37 @@ export function triggerDownload(blob: Blob, filename: string): void {
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 60_000);
 }
 
-function sectionLabel(el: HTMLElement, id: number): string {
-  const h = el.querySelector("h2, h3");
-  const t = (h?.textContent || "").replace(/\s+/g, " ").trim();
-  return t ? `${id} · ${t}`.slice(0, 120) : `Sektion ${id}`;
+/** Badge statt numerischer ID, nur für die Fragilitätssektion. 1–20 bleiben die ID. */
+export function pdfSectionCaption(id: number, heading: string): string {
+  const badge = id === FRAGILITY_SECTION_ID ? FRAGILITY_SECTION_BADGE : String(id);
+  const t = heading.replace(/\s+/g, " ").trim();
+  return t ? `${badge} · ${t}`.slice(0, 120) : `Sektion ${badge}`;
 }
 
-/** Nimmt die gerenderten Sektionen (Dashboard-Refs, Reihenfolge nach id) als JPEG auf. Fehler je Sektion → übersprungen + gemeldet. */
+function sectionLabel(el: HTMLElement, id: number): string {
+  const h = el.querySelector("h2, h3");
+  return pdfSectionCaption(id, h?.textContent || "");
+}
+
+/** PDF-Reihenfolge = Position in STOCK_SECTION_IDS, nicht numerische ID. */
+export function orderSectionsForPdf<T extends { id: number }>(els: readonly T[]): T[] {
+  return [...els].sort((a, b) => stockSectionRank(a.id) - stockSectionRank(b.id) || a.id - b.id);
+}
+
 /** JPEG mit sinkender Qualität, bis das Bild unter perImage und unter dem Restbudget liegt; sonst null. */
 export function encodeWithinBudget(encode: (q: number) => string, perImage: number, remaining: number): string | null {
   for (const q of JPEG_QUALITIES) { const d = encode(q); if (d.length <= perImage && d.length <= remaining) return d; }
   return null;
 }
 
+/** Nimmt die gerenderten Sektionen (Dashboard-Refs, Reihenfolge wie SECTIONS) als JPEG auf. Fehler je Sektion → übersprungen + gemeldet. */
 export async function captureSections(els: Array<{ id: number; el: HTMLElement | null }>): Promise<{ shots: SectionShot[]; failed: number[] }> {
   const html2canvas = (await import("html2canvas")).default;
   const bg = getComputedStyle(document.body).backgroundColor || "#0c1223";
   const shots: SectionShot[] = [];
   const failed: number[] = [];
   let total = 0;
-  for (const { id, el } of [...els].sort((a, b) => a.id - b.id)) {
+  for (const { id, el } of orderSectionsForPdf(els)) {
     if (!el || el.offsetHeight === 0 || shots.length >= MAX_SECTION_IMAGES) continue;
     try {
       const scale = Math.min(1, MAX_IMAGE_WIDTH / Math.max(1, el.offsetWidth));

@@ -3,7 +3,7 @@
  * Bubble = Perzentil der genannten MW. Fehlende Zahlen bleiben „n/a — Grund“.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ComposableMap, Geographies, Geography, Marker, useMapContext } from "react-simple-maps";
+import { ComposableMap, Geographies, Geography, Marker, useMapContext } from "@/lib/reactSimpleMaps";
 import worldUrl from "world-atlas/countries-110m.json?url";
 import { AlertTriangle, Loader2, Pickaxe } from "lucide-react";
 import { useMinerMap } from "@/hooks/useMinerMap";
@@ -43,18 +43,25 @@ function SourceLink({ sourced }: { sourced: SourcedNumber }) {
   );
 }
 
+function EstimateBadge({ sourced }: { sourced: SourcedNumber | null }) {
+  if (!sourced?.estimateLabel) return null;
+  return <span className="text-amber-200/90" data-testid="miner-estimate-badge"> · {sourced.estimateLabel}</span>;
+}
+
 /** Versatz in der Pixelebene der gerade gezeichneten Projektion, also relativ zu deren Maßstab. */
 function MinerBubbles({ sites, selected, onSelect, onOffset }: { sites: SiteView[]; selected: string | null; onSelect: (id: string) => void; onOffset: (active: boolean) => void }) {
   const { projection } = useMapContext();
   const placed = useMemo(() => {
+    const drawable = sites.filter((site): site is SiteView & { lat: number; lon: number } =>
+      typeof site.lat === "number" && typeof site.lon === "number" && Number.isFinite(site.lat) && Number.isFinite(site.lon));
     const points: MarkerPixel[] = [];
-    for (const site of sites) {
+    for (const site of drawable) {
       const xy = projection([site.lon, site.lat]);
       if (!xy) continue;
       points.push({ id: site.id, x: xy[0], y: xy[1], radiusPx: drawnRadius(site) });
     }
     const offset = new Map(spreadMarkerOffsets(points).map(item => [item.id, item]));
-    return sites.map(site => ({ site, dx: offset.get(site.id)?.dx ?? 0, dy: offset.get(site.id)?.dy ?? 0 }));
+    return drawable.map(site => ({ site, dx: offset.get(site.id)?.dx ?? 0, dy: offset.get(site.id)?.dy ?? 0 }));
   }, [projection, sites]);
   const shifted = placed.some(item => item.dx !== 0 || item.dy !== 0);
   useEffect(() => { onOffset(shifted); }, [shifted, onOffset]);
@@ -73,7 +80,7 @@ function MinerBubbles({ sites, selected, onSelect, onOffset }: { sites: SiteView
               style={{ cursor: "pointer" }}
               data-testid={`miner-bubble-${site.id}`}
             >
-              <title>{`${site.name}: ${fmtMw(site)}`}</title>
+              <title>{site.formulaTooltip || `${site.name}: ${fmtMw(site)}`}</title>
             </circle>
           </g>
         </Marker>
@@ -192,6 +199,15 @@ export function MinerMapPanel({ showBtcLink = true }: { showBtcLink?: boolean })
           {data.gaps.map(g => <div key={g.id}>{g.label}: {g.note}</div>)}
         </div>
       )}
+      {data && data.countryShares.length > 0 && (
+        <div className="text-[10px] text-foreground/70 space-y-0.5" data-testid="miner-country-shares">
+          {data.countryShares.map(share => (
+            <div key={`${share.iso2}-${share.asOf}`} title={share.note ?? share.sourceUrl} data-testid={`miner-country-share-${share.iso2}-${share.asOf}`}>
+              {share.name}: {share.hashrateEH == null ? "EH/s n/a" : `${share.hashrateEH} EH/s`} · {share.sharePct == null ? "Anteil n/a" : `${share.sharePct} %`} · {share.label}
+            </div>
+          ))}
+        </div>
+      )}
       {data && (
         <div className="text-[10px] text-foreground/40 leading-relaxed">
           {data.countryShareNote} Quelle: {data.source}. {data.attribution}
@@ -206,7 +222,9 @@ function PipelineStrip({ data }: { data: MinerMapResponse }) {
   const cells = [
     ["Netz-Hashrate", fmtPipeline(p.networkHashrateEH, p.networkHashrateNote, 0, "EH/s")],
     ["Hashprice", p.hashpriceBtcPerThDay == null ? (p.hashpriceNote ?? "n/a") : `${p.hashpriceBtcPerThDay.toExponential(2)} BTC/TH/Tag`],
-    ["Hashprice USD", p.hashpriceUsdNote ?? "n/a"],
+    ["Hashprice USD", p.hashpriceUsdPerThDay == null
+      ? (p.hashpriceUsdNote ?? "n/a")
+      : `$${p.hashpriceUsdPerThDay.toLocaleString("de-DE", { minimumFractionDigits: 4, maximumFractionDigits: 4 })} /TH/Tag${p.hashpriceUsdFormula ? ` · ${p.hashpriceUsdFormula}` : ""}`],
     ["Breakeven", fmtPipeline(p.breakevenUsd, p.breakevenNote, 0, "USD")],
     ["Puell", p.puellMultiple == null ? (p.puellNote ?? "n/a") : p.puellMultiple.toLocaleString("de-DE", { maximumFractionDigits: 2 })],
   ] as const;
@@ -215,7 +233,7 @@ function PipelineStrip({ data }: { data: MinerMapResponse }) {
       {cells.map(([label, value]) => (
         <div key={label} className="rounded border border-border/30 px-2 py-1 min-w-0">
           <div className="text-[10px] text-foreground/45">{label}</div>
-          <div className="font-mono text-[10px] break-words">{value}</div>
+          <div className="font-mono text-[10px] break-words" data-testid={label === "Hashprice USD" ? "miner-hashprice-usd" : undefined}>{value}</div>
         </div>
       ))}
     </div>
@@ -232,6 +250,8 @@ function SiteCard({ site, onClose }: { site: SiteView; onClose: () => void }) {
         </div>
         <button type="button" onClick={onClose} className="text-foreground/40 hover:text-foreground text-[10px]">Schließen</button>
       </div>
+      {site.estimateLabel && <div className="text-[10px] text-amber-200/90" data-testid={`miner-estimate-${site.id}`}>{site.estimateLabel}</div>}
+      {site.formulaTooltip && <div className="text-[10px] text-foreground/70" data-testid={`miner-formula-${site.id}`}>{site.formulaTooltip}</div>}
       <div>
         <div className="text-foreground/45 text-[10px]">Leistung</div>
         <div className="font-mono">{fmtMw(site)}</div>
@@ -245,10 +265,11 @@ function SiteCard({ site, onClose }: { site: SiteView; onClose: () => void }) {
       {site.operators.map(op => (
         <div key={op.ticker} className="border-t border-border/20 pt-1.5 space-y-0.5">
           <div className="font-mono text-foreground/80">{op.ticker} <span className="font-sans text-foreground/50">{op.name}</span></div>
-          <div>Standort-Hashrate: {fmtEh(op.siteHashrateEHs?.value ?? null, op.siteHashrateNote)}{op.siteHashrateEHs && <> · <SourceLink sourced={op.siteHashrateEHs} /></>}</div>
-          <div>Konzern-Hashrate: {fmtEh(op.companyHashrateEHs?.value ?? null, op.companyHashrateNote)}{op.companyHashrateEHs && <> · <SourceLink sourced={op.companyHashrateEHs} /></>}</div>
+          <div>Standort-Hashrate: {fmtEh(op.siteHashrateEHs?.value ?? null, op.siteHashrateNote)}{op.siteHashrateEHs && <> · <SourceLink sourced={op.siteHashrateEHs} /></>}<EstimateBadge sourced={op.siteHashrateEHs} /></div>
+          {op.siteHashrateEHs && <div className="text-[10px] text-foreground/45">{op.siteHashrateEHs.scope}</div>}
+          <div>Konzern-Hashrate: {fmtEh(op.companyHashrateEHs?.value ?? null, op.companyHashrateNote)}{op.companyHashrateEHs && <> · <SourceLink sourced={op.companyHashrateEHs} /></>}<EstimateBadge sourced={op.companyHashrateEHs} /></div>
           {op.companyHashrateEHs && <div className="text-[10px] text-foreground/45">{op.companyHashrateEHs.scope}</div>}
-          <div>Strom: {fmtCt(op.companyPowerUsdPerKwh?.value ?? null, op.companyPowerNote)}{op.companyPowerUsdPerKwh && <> · <SourceLink sourced={op.companyPowerUsdPerKwh} /></>}</div>
+          <div>Strom: {fmtCt(op.companyPowerUsdPerKwh?.value ?? null, op.companyPowerNote)}{op.companyPowerUsdPerKwh && <> · <SourceLink sourced={op.companyPowerUsdPerKwh} /></>}<EstimateBadge sourced={op.companyPowerUsdPerKwh} /></div>
           {op.companyPowerUsdPerKwh && <div className="text-[10px] text-foreground/45">{op.companyPowerUsdPerKwh.scope}</div>}
         </div>
       ))}

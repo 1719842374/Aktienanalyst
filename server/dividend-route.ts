@@ -52,8 +52,8 @@ async function listingCurrencyOf(ticker: string): Promise<string | null> {
 
 /** DCF-FX: Major → USD, FMP zuerst, Yahoo als Ersatz; null wenn keiner einen Kurs liefert (nie 1 raten). */
 async function fxToUsd(major: string): Promise<number | null> {
-  const r = await getFxRateToUsd(major).catch(() => 1);
-  if (r > 0 && r !== 1) return r;
+  const r = await getFxRateToUsd(major).catch(() => null);
+  if (typeof r === "number" && r > 0 && r !== 1) return r;
   return fetchYahooFxToUsd(major).catch(() => null);
 }
 

@@ -15,6 +15,8 @@ import { DollarReserveShareCard } from "@/components/recession/DollarReserveShar
 import { SahmRegions } from "@/components/recession/SahmRegions";
 import { RecessionMarketChartsSection } from "@/components/recession/RecessionMarketChartsSection";
 import { InventoryDemandGapCard } from "@/components/recession/InventoryDemandGapCard";
+import { MacroAdaptiveLayerCard } from "@/components/recession/MacroAdaptiveLayerCard";
+import { RecessionGrowthSection } from "@/components/recession/RecessionGrowthSection";
 import { RecessionTaSection } from "@/components/recession/RecessionTaSection";
 import { useLocation } from "wouter";
 import { Sun, Moon, AlertTriangle, ArrowLeft } from "lucide-react";
@@ -95,6 +97,16 @@ export default function RecessionDashboard() {
   useEffect(() => {
     startAnalysis();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tap-Ziele nur auf dieser Seite und nur unter 768px (index.css). Die Klasse liegt auf
+  // <html>, weil Sprachumschalter und Bilanz-Link außerhalb dieses Baums stehen.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("recession-tap-scope");
+    return () => {
+      root.classList.remove("recession-tap-scope");
+    };
+  }, []);
 
   return (
     <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
@@ -206,6 +218,8 @@ export function RecessionSectionsBody({ data, regions }: { data: RecessionAnalys
         <SourcesList sources={data.sources} />
       </SectionCard>
       <InventoryDemandGapCard number={nr.lager} />
+      <MacroAdaptiveLayerCard number={nr.makroSchicht} />
+      <RecessionGrowthSection number={nr.gewinn} />
       <div className="pb-4">
       </div>
     </div>
