@@ -24,6 +24,7 @@ import {
   type SpyHoldingsPeDeps,
 } from "../server/spy-holdings-pe";
 import { buildBiasDecision } from "../shared/bias-fixes";
+import { clearFxRateCacheForTests, getFxRateToUsd, setFxQuoteLoaderForTests } from "../server/fmp";
 
 let failed = 0;
 let total = 0;
@@ -165,6 +166,48 @@ console.log("\n=== Cache, ein Quote-Aufruf, FX ===");
   cold.now = () => 5_000 + SPY_HOLDINGS_PE_CACHE_MS;
   await loadSpyHoldingsAggregatePe(cold);
   check("nach der Haltedauer wird neu geladen", again === 2, String(again));
+
+  clearFxRateCacheForTests();
+  setFxQuoteLoaderForTests(async () => ({ price: 1 }));
+  resetSpyHoldingsPeCacheForTests();
+  try {
+    const pegged = await loadSpyHoldingsAggregatePe({
+      holdings: async () => [
+        { symbol: "AAA", weightPercentage: 50 },
+        { symbol: "BBB", weightPercentage: 50 },
+      ],
+      quotes: async () => [
+        { symbol: "AAA", marketCap: 100, currency: "EUR" },
+        { symbol: "BBB", marketCap: 100, currency: "EUR" },
+      ],
+      earningsTtm: async () => ({ netIncome: 10, reportedCurrency: "EUR", period: "TTM" }),
+      fxToUsd: currency => getFxRateToUsd(currency),
+      now: () => 9_000,
+    });
+    check("gemeldeter FX-Kurs 1 rechnet mit, kein n/a", pegged.pe === 10 && pegged.note == null, JSON.stringify(pegged));
+    clearFxRateCacheForTests();
+    setFxQuoteLoaderForTests(async () => null);
+    resetSpyHoldingsPeCacheForTests();
+    const missingFx = await loadSpyHoldingsAggregatePe({
+      holdings: async () => [
+        { symbol: "AAA", weightPercentage: 50 },
+        { symbol: "BBB", weightPercentage: 50 },
+      ],
+      quotes: async () => [
+        { symbol: "AAA", marketCap: 100, currency: "DKK" },
+        { symbol: "BBB", marketCap: 100, currency: "DKK" },
+      ],
+      earningsTtm: async () => ({ netIncome: 10, reportedCurrency: "DKK", period: "TTM" }),
+      fxToUsd: currency => getFxRateToUsd(currency),
+      now: () => 10_000,
+    });
+    check("fehlender FX-Kurs bleibt null und wird n/a", missingFx.pe == null && missingFx.note === "n/a — PE: Holdings ohne Market Cap und TTM-Net-Income", JSON.stringify(missingFx));
+  } finally {
+    setFxQuoteLoaderForTests(null);
+    clearFxRateCacheForTests();
+  }
+  const serverSrc = readFileSync(new URL("../server/spy-holdings-pe.ts", import.meta.url), "utf8");
+  check("Default-FX reicht getFxRateToUsd durch, verwirft Kurs 1 nicht", serverSrc.includes("fxToUsd: currency => getFxRateToUsd(currency)") && !serverSrc.includes("rate === 1"));
 }
 
 console.log("\n=== Reihenfolge gegen #414 und #415, Pins ===");

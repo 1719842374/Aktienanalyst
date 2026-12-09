@@ -8,6 +8,7 @@
     "build": "node --import tsx/esm script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
+    "test:segment-children": "tsx --tsconfig script/tsconfig.jsx.json script/test-segment-children.ts",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
@@ -109,6 +110,7 @@
     "autoprefixer": "^10.4.20",
     "drizzle-kit": "^0.31.8",
     "esbuild": "^0.25.0",
+    "jsdom": "29.1.1",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.20.5",

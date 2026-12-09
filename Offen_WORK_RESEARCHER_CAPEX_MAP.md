@@ -128,7 +128,7 @@ Repo: https://github.com/1719842374/Aktienanalyst*
 
 Datei bleibt `Offen_`. Kein Umbenennen auf `Fertig_`.
 
-**Implementierung:** `ab70d24b068e030ae6f21aa4402ee6ed9c03bc5c`  
+**Implementierung:** `a2ac30c8d4feea2ab67e093b826ce2a31f695ead` (#411, Squash auf main, Parent `266d3899debcf862242d0437adf02ce1785aa0bc`)  
 **Basis davor:** `c5f300e0b55530aada1f5cd04df013cdb2a61ba3` (Prod-Befund auch auf `a930d2e9`)
 
 ### Soll
@@ -153,3 +153,9 @@ Jüngstes Jahr mit positiver Weltzeile: 2024, in der Quelle als Schätzung geken
 17 Länder-Bubbles, darunter Burkina Faso, Tansania und Kolumbien. „Other Countries“ (780/3300) ist keine Bubble. Die Differenz 50 t zwischen ausgewiesenen Zeilen (3250) und der gerundeten Weltzeile (3300) wird nicht verteilt.  
 Firmenzeilen: AISC weiter aus `gold-aisc.json`, `productionOz` bleibt null.  
 Koordinaten: Flächenschwerpunkt aus `world-atlas` countries-110m. Fehlt ein Land im Atlas, keine Ersatzkoordinate.
+
+## Ampel 27.11.2026, Tip `d78c370492899c58bec150b8c3e0f2e6a37c9e6d`
+
+Status der Datei: **offen** (`Offen_`). Abschnitt 4 (Gold, #411 `a2ac30c8`) bleibt der Gold-Beleg und ist nicht umgeschrieben.
+
+Soll: Capex, Sektor und Bitcoin-Miner auf einer Karte, plus der Gold-Layer aus Abschnitt 4, mit konkreten Zahlen in den Side-Panels. Ist: `client/src/components/researcher/GeoMapPanel.tsx:43–51` führt die Layer `capex`, `sector`, `miner`, `gold`, `valuechain`. Route `GET /api/researcher/geo-map` über `server/routes-register.ts:16–17`. Miner-Daten `shared/miner-map.ts`. Kein Commit an `GeoMapPanel.tsx` zwischen `5eec205a` und `d78c3704`. Fehlt: die Acceptance (≥ 20 Länder, 8–10 Sektoren, 8–10 Mining-Regionen mit live geprüften Side-Panel-Zahlen) ist in diesem Docs-Lauf nicht gegen Prod geprüft. Miner-Kernformeln (Breakeven, Puell, Hash Ribbons) sind nicht geändert.

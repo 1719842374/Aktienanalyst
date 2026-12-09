@@ -79,12 +79,13 @@ import { registerAnalyzeRoute } from "./analyze-route";
 import { registerOhlcvRoute } from "./ohlcv-route";
 import { registerGoldRoutes } from "./gold-routes";
 import { registerBTCRoutes } from "./btc-routes";
+import { registerBtcPositioningRoute } from "./btc-positioning-route";
 import { fetchMinerData, minerUnavailableBody } from "./btc-miner";
 import { buildMinerMap } from "./miner-map";
 import { fmpSearchTicker, fmpIncomeStatement, fmpCashFlow, fmpBalanceSheet, fmpPeers, fmpQuote, fmpRatios, fmpAnalystEstimates } from "./fmp";
 import { assessRegulatoryExposure } from "./regulatory";
 import { computeManagementScoreForTicker } from "./management-score";
-import { deriveStatementTrends, identifyNewSegment, computeOldSegmentsGrowth } from "./management-score";
+import { deriveStatementTrends, identifyNewSegment, computeOldSegmentsGrowth, SEGMENT_SELECTION_MODE } from "./management-score";
 import { computeThesisStrength, relativeZ, sectorReferenceFallback, computeMaterialSegmentGrowth, mapGrowthProfile, LYNCH_TO_STYLE, robustSectorGrowth } from "./thesis-strength";
 import { fetchSecRpo } from "./sec-segments";
 import { filterAndSelectPeers } from "./news-peers";
@@ -133,6 +134,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // 2a. /api/analyze-btc/macro-history (FRED: DFII10 + M2SL YoY)
   registerBTCRoutes(app);
+
+  // GET /api/analyze-btc/positioning — Crowding, nur Anzeige, eigener Cache.
+  // Ein Ausfall dieser Route lässt spot-history, GIS und die 4/4-Ampel in Ruhe.
+  registerBtcPositioningRoute(app);
 
   // 3a. GET /api/btc-miner — no price context, returns miner metrics only
   app.get("/api/btc-miner", async (_req, res) => {
@@ -422,7 +427,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const sectorFlag = sectorFallback.flags;
       const invNow=number(balanceRows[0]?.inventory), invPrev=number(balanceRows[1]?.inventory);
       const invYoy=invNow&&invPrev?invNow/invPrev-1:null;
-      const newSeg=identifyNewSegment(b.segments); const oldGrowth=newSeg?computeOldSegmentsGrowth(b.segments,newSeg.name):null;
+      const newSeg=identifyNewSegment(b.segments, SEGMENT_SELECTION_MODE); const oldGrowth=newSeg?computeOldSegmentsGrowth(b.segments,newSeg.name):null;
       const thesisGrowth=newSeg?.growthPct != null && oldGrowth != null ? (newSeg.sharePct/100)*newSeg.growthPct+(1-newSeg.sharePct/100)*oldGrowth : null;
       // Auftrag 07.08.2026 ("Fix: Thesis-Score Klassifikation / Konfidenz-Mix"):
       // Pflicht-Debug-Logging vor der Konfidenzberechnung -- macht bei jedem
@@ -576,4 +581,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // 22. POST /api/macro/adaptive-layer — F9-08/14/18, nur nach dem Knopf, kein Score.
   registerMacroAdaptiveLayerRoute(app);
+
+  // 23. Segment-YoY, Untersegmente und die Schätzung leerer Hauptsegmente. Kein Score, kein Schema.
+  const { registerSegmentGrowthRoute } = await import("./segment-growth-route");
+  registerSegmentGrowthRoute(app);
+  const { registerSegmentTamEstimateRoute } = await import("./segment-tam-estimate-route");
+  registerSegmentTamEstimateRoute(app);
 }

@@ -53,11 +53,8 @@ const defaultDeps: SpyHoldingsPeDeps = {
     return rows;
   },
   earningsTtm: symbol => fmpIncomeStatementTtm(symbol),
-  fxToUsd: async currency => {
-    const rate = await getFxRateToUsd(currency);
-    if (currency.toUpperCase() !== "USD" && rate === 1) return null;
-    return rate;
-  },
+  // #538: fehlender Kurs ist null. Ein gemeldeter Kurs, auch 1, bleibt ein Kurs.
+  fxToUsd: currency => getFxRateToUsd(currency),
   now: () => Date.now(),
 };
 
