@@ -106,7 +106,7 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     maxEntryCrv3: entry,
     scoreCapped: finite(scoring?.scoreCapped) ? scoring.scoreCapped : finite(a?.scoreCapped) ? a.scoreCapped : null,
     scoreGate: scoring?.gate ?? a?.scoreGate ?? null,
-    s17Verdict: a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null,
+    s17Verdict: s17VerdictFromAnalysis(a),
     nextEarningsDate: a?.nextEarningsDate ?? null,
     lastReportedQuarter: a?.lastReportedQuarter ?? null,
     ma50AboveMA200: typeof status.ma50AboveMA200 === "boolean" ? status.ma50AboveMA200 : null,
@@ -145,6 +145,25 @@ export function buildExecSummaryInputFromAnalysis(a: any): ExecSummaryInput {
     porterHighForces: highForces,
     pestel: pestelFactors,
   };
+}
+
+/**
+ * Lage-Satz (buildFazit) und Podcast-Ampel (buildPodcastFacts) lesen beide
+ * das s17Verdict aus buildExecSummaryInputFromAnalysis. Die Ableitung steht
+ * deshalb hier und nicht in der Analyze-Route: Client (execLageFromFazit),
+ * Server-Attach und Podcast laufen über dieselbe Funktion.
+ * Quelle ist biasFix.overallRating, die Zeichenkette der UI-Gesamtwertung.
+ * Ein gesetztes s17Verdict gilt nur, wenn kein Rating am Objekt steht.
+ * Fehlt beides, ist der Wert n/a. NEUTRAL ist kein stiller Ersatz.
+ * Score, Schwellen und Entry werden nicht gelesen und nicht geschrieben.
+ */
+export function s17VerdictFromAnalysis(a: any): string {
+  const rating = a?.biasFix?.overallRating;
+  if (typeof rating === "string" && rating.trim()) return rating.trim();
+  const scoring = a?.scoring;
+  const explicit = a?.s17Verdict ?? scoring?.verdict ?? scoring?.s17Verdict ?? null;
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
+  return "n/a";
 }
 
 /** Mutates analysis with execSummary field; returns same object for res.json. */
