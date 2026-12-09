@@ -243,11 +243,6 @@ async function fmpRealized(
 }
 
 const CN_A_SHARE = /^(\d+)\.(SS|SZ)$/i;
-let cnGateNoted = false;
-
-export function resetCnGateNote(): void {
-  cnGateNoted = false;
-}
 
 function firmKey(name: string): string {
   return name
@@ -333,13 +328,26 @@ async function noteCnGate(symbol: string, code: string, deps: GrowthDeps, notes:
   return searchJson;
 }
 
-async function yoyFromCnSecondListing(symbol: string, deps: GrowthDeps, notes: string[]): Promise<GrowthPrint[]> {
+function noteSearchRows(label: string, json: unknown, notes: string[]): void {
+  const rows = cnSearchRows(json);
+  const body = rows.length
+    ? rows.map(row => `${row.symbol} „${row.name || "ohne Name"}“ ${row.exchange || "ohne Börse"}`).join(" | ")
+    : "leer";
+  notes.push(`${label}: ${body}`);
+}
+
+async function yoyFromCnSecondListing(
+  symbol: string,
+  deps: GrowthDeps,
+  notes: string[],
+  gate: { noted: boolean },
+): Promise<GrowthPrint[]> {
   const match = CN_A_SHARE.exec(symbol);
   if (!match) return [];
   const code = match[1];
   let searchJson: unknown = null;
-  if (!cnGateNoted) {
-    cnGateNoted = true;
+  if (!gate.noted) {
+    gate.noted = true;
     searchJson = await noteCnGate(symbol, code, deps, notes);
   }
   if (searchJson == null) {
@@ -352,14 +360,35 @@ async function yoyFromCnSecondListing(symbol: string, deps: GrowthDeps, notes: s
       notes.push(`${label} fehlgeschlagen (${clip(err)})`);
       return [];
     }
-    const rows = Array.isArray(res.json) ? res.json.length : 0;
-    notes.push(res.status === 200 ? `${label} HTTP 200, ${rows} Zeilen` : `${label} HTTP ${res.status || "n/a"}: ${clip(res.detail || "leer")}`);
+    notes.push(res.status === 200
+      ? `${label} HTTP 200, ${Array.isArray(res.json) ? res.json.length : 0} Zeilen`
+      : `${label} HTTP ${res.status || "n/a"}: ${clip(res.detail || "leer")}`);
     if (res.status !== 200) return [];
     searchJson = res.json;
   }
-  const listings = cnSecondListings(symbol, searchJson);
+  noteSearchRows(`search-symbol ${code}`, searchJson, notes);
+  let listings = cnSecondListings(symbol, searchJson);
+  const own = cnSearchRows(searchJson).find(row => row.symbol === symbol.toUpperCase());
+  if (!listings.length && own && firmKey(own.name).length >= 6) {
+    const params = { query: own.name, limit: "10" };
+    const label = callLabel("/search-name", params);
+    let res: FmpProbeResult;
+    try {
+      res = await deps.probeFmp("/search-name", params);
+    } catch (err) {
+      notes.push(`${label} fehlgeschlagen (${clip(err)})`);
+      res = { status: 0, json: null, detail: "" };
+    }
+    if (res.status === 200) {
+      notes.push(`${label} HTTP 200, ${Array.isArray(res.json) ? res.json.length : 0} Zeilen`);
+      noteSearchRows(`search-name ${own.name}`, res.json, notes);
+      listings = cnSecondListings(symbol, [own, ...(Array.isArray(res.json) ? res.json : [])]);
+    } else if (res.status) {
+      notes.push(`${label} HTTP ${res.status}: ${clip(res.detail || "leer")}`);
+    }
+  }
   if (!listings.length) {
-    notes.push(`${symbol}: FMP search-symbol nennt keine Zweitnotierung mit demselben Firmennamen`);
+    notes.push(`${symbol}: FMP search nennt keine Zweitnotierung mit demselben Firmennamen`);
     return [];
   }
   for (const listing of listings) {
@@ -383,7 +412,7 @@ async function yoyFromCnSecondListing(symbol: string, deps: GrowthDeps, notes: s
   return [];
 }
 
-async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]): Promise<GrowthPrint[]> {
+async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[], gate: { noted: boolean }): Promise<GrowthPrint[]> {
   const candidates = fmpSymbolCandidates(symbol);
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
@@ -402,16 +431,16 @@ async function yoyForHolding(symbol: string, deps: GrowthDeps, notes: string[]):
       notes.push(`${via} HTTP ${res.status || "n/a"}: ${detail}`);
       if (res.status === 401 || res.status === 403) return [];
       if (i < candidates.length - 1 && (res.status === 402 || res.status === 404 || res.status === 400)) continue;
-      return yoyFromCnSecondListing(symbol, deps, notes);
+      return yoyFromCnSecondListing(symbol, deps, notes, gate);
     }
     const prints = yoyFromAnnualEpsHoldings(epsLevels(res.json));
     const via = candidate === symbol ? label : `${label} statt ${symbol}`;
     notes.push(`${via} HTTP 200, ${res.json.length} Zeilen, ${prints.length} YoY`);
     if (prints.length) return prints;
     if (i < candidates.length - 1) continue;
-    return yoyFromCnSecondListing(symbol, deps, notes);
+    return yoyFromCnSecondListing(symbol, deps, notes, gate);
   }
-  return yoyFromCnSecondListing(symbol, deps, notes);
+  return yoyFromCnSecondListing(symbol, deps, notes, gate);
 }
 
 async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<RealizedLoad> {
@@ -432,9 +461,10 @@ async function holdingsRealized(index: GrowthIndex, deps: GrowthDeps): Promise<R
   }
   const incomeNotes: string[] = [];
   const rows: HoldingRealizedRow[] = [];
+  const gate = { noted: false };
   for (const row of book.weights) {
     if (incomeNotes.some(line => /HTTP 401|HTTP 403/.test(line))) break;
-    const prints = await yoyForHolding(row.symbol, deps, incomeNotes);
+    const prints = await yoyForHolding(row.symbol, deps, incomeNotes, gate);
     rows.push({ symbol: row.symbol, weight: row.weight, prints });
   }
   const weighted = weightedHoldingsRealized(rows, deps.today);

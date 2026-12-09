@@ -734,7 +734,7 @@ await ok("Shiller-Datei bleibt einen Tag im Arbeitsspeicher, ein Fehlschlag nich
 });
 
 await ok("CN-A-Aktie nur über dieselbe Firma aus FMP search-symbol", async () => {
-  const { cnSecondListings, loadRecessionGrowth, resetCnGateNote } = await import("../server/recession-growth");
+  const { cnSecondListings, loadRecessionGrowth } = await import("../server/recession-growth");
   const search = [
     { symbol: "601318.SS", name: "Ping An Insurance Group", exchangeShortName: "SHH" },
     { symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" },
@@ -742,7 +742,6 @@ await ok("CN-A-Aktie nur über dieselbe Firma aus FMP search-symbol", async () =
   ];
   assert.deepEqual(cnSecondListings("601318.SS", search).map(row => row.symbol), ["2318.HK"]);
   assert.deepEqual(cnSecondListings("601318.SS", [{ symbol: "2318.HK", name: "Ping An Insurance Group", exchangeShortName: "HKSE" }]), []);
-  resetCnGateNote();
   const body = await loadRecessionGrowth("ASHR", {
     loadBars: async () => ({ bars: [{ date: "2025-12-31", close: 30 }], source: "yahoo" as const, error: null }),
     fetchMultpl: async () => { throw new Error("fetch failed"); },
