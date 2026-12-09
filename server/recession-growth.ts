@@ -66,6 +66,20 @@ function clip(err: unknown): string {
   return String((err as Error)?.message ?? err).slice(0, 140);
 }
 
+function quoteHtmlShape(page: { status: number | null; html: string | null; error: string | null }): string {
+  const html = page.html ?? "";
+  const head = html.slice(0, 1500).toLowerCase();
+  const bits = [
+    `HTTP ${page.status ?? "n/a"}`,
+    `${html.length} Bytes`,
+    html.includes("holdingPercent") ? "holdingPercent" : "ohne holdingPercent",
+    /consent|guce/.test(head) ? "consent" : "",
+    /captcha|just a moment|cf-browser|enable javascript/.test(head) ? "challenge" : "",
+    page.error ? clip(page.error) : "",
+  ].filter(part => part.length > 0);
+  return bits.join(", ");
+}
+
 function yearsAgo(iso: string, years: number): string {
   return `${String(Number(iso.slice(0, 4)) - years).padStart(4, "0")}${iso.slice(4)}`;
 }
@@ -362,13 +376,18 @@ async function fetchWeightBook(index: GrowthIndex, deps: GrowthDeps): Promise<We
   }
   if (deps.loadYahooHtml) {
     try {
-      const page = await deps.loadYahooHtml(book.etf);
-      const parsed = holdingsFromYahooHtml(page.html ?? "").slice(0, GROWTH_HOLDINGS_PARAMS.maxNames);
+      const first = await deps.loadYahooHtml(book.etf);
+      let parsed = holdingsFromYahooHtml(first.html ?? "").slice(0, GROWTH_HOLDINGS_PARAMS.maxNames);
+      let page = first;
+      if (!parsed.length) {
+        page = await deps.loadYahooHtml(book.etf);
+        parsed = holdingsFromYahooHtml(page.html ?? "").slice(0, GROWTH_HOLDINGS_PARAMS.maxNames);
+      }
       if (parsed.length) {
         notes.push(`Yahoo Quote-HTML ${book.etf}: ${parsed.length} Gewichte`);
         return { weights: parsed, origin: "Yahoo Quote-HTML topHoldings (keyless, HTTP/2)", notes };
       }
-      notes.push(`Yahoo Quote-HTML ${book.etf} HTTP ${page.status ?? "n/a"}: ${page.error ?? "keine Holdings"}`);
+      notes.push(`Yahoo Quote-HTML ${book.etf}: ${quoteHtmlShape(first)}; zweiter Versuch ${quoteHtmlShape(page)}`);
     } catch (err) {
       notes.push(`Yahoo Quote-HTML ${book.etf} fehlgeschlagen (${clip(err)})`);
     }
