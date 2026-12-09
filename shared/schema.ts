@@ -433,6 +433,15 @@ export interface RevenueSegment {
   // Optional + additive — never renames/removes the fields above.
   source?: "fmp" | "sec" | "curated"; // where this row's numbers came from
   fiscalYear?: string;     // e.g. "FY2025" or "2025-06-30" — reporting period label
+  /** Berichtswährung einer kuratierten Zeile. */
+  reportedCurrency?: string;
+  /** Accession und URL. Kuratiert heißt: belegt, aber kein Live-Messwert. */
+  filingSource?: string;
+  /** Betrag aus dem Bericht, in filingAmountUnit. Nicht der auf den Konzernumsatz skalierte Wert. */
+  filingRevenue?: number;
+  filingAmountUnit?: string;
+  /** Dimension aus dem Bericht, z. B. Geschäftssegment. */
+  segmentDimension?: string;
   // Management-Score-Fix (05.08.2026): Umsatzanteil (%) dieses Segments in der
   // VORPERIODE — noetig fuer ΔSegment-Anteil (S_Segment.S_Share). undefined,
   // wenn keine Vorperiode gefunden wurde (kein Fake-0).

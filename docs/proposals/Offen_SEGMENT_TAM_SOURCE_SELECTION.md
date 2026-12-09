@@ -426,3 +426,11 @@ Status der Datei bleibt `Offen_`. Sie wird nicht auf `fertig_` gesetzt.
 | Dateien von `#532` | Podcast und risikoadjustierter Zielkurs. Diese Spec und `Section7.tsx:40` nicht. |
 | Ist der Zeile 40 | `const sectorGrowth = data.tamAnalysis?.tamCAGR ?? 5` steht auf dem neuen main weiter. |
 | Soll dieses Nachtrags | Reihenfolge Veraltung, dann n, dann MAE oder Median, dann MAD. MAD = 0 ohne Flag, mit Status „Quellen nicht unabhängig“. MAE nur bei gleicher Preisbasis, gleichem Horizont und gleicher Geografie. z ab drei Jahresraten, Teiler n − 1, unter fünf Jahren „unsicher“. Kalendermonate, genau 12 und genau 36 zählen noch. Die Option in „Offene Option“ ist nicht beschlossen. |
+
+## 14. Nachtrag 03.12.2026, 08:39 Europe/Madrid: #543 schließt diese Datei nicht
+
+Status bleibt `Offen_`. Der Dateiname bleibt `docs/proposals/Offen_SEGMENT_TAM_SOURCE_SELECTION.md`. Dieser Abschnitt hängt an. Die Abschnitte 1 bis 13 bleiben stehen.
+
+main ist [`f49386860e9d9b0d5c6e2bdcfd118ee462ed310f`](https://github.com/1719842374/Aktienanalyst/commit/f49386860e9d9b0d5c6e2bdcfd118ee462ed310f) (#543, Parent `fe941832`). Der Squash setzt die Produktliste aus Geschäftsberichten vor die FMP-Produktzeilen (`chooseProductSegments` in `server/curated-product-segments.ts`). Das ist die Umsatzliste für Sektion 2 und den Management-Score. Die TAM-Quellenwahl, das Zeitfenster und die Log-CAGR aus den Abschnitten 1 bis 12 sind damit nicht gebaut.
+
+`client/src/components/sections/Section7.tsx:40` lautet auf diesem SHA weiter `const sectorGrowth = data.tamAnalysis?.tamCAGR ?? 5`. Die Umsetzung dieser Spec nennt der Stabschef nur im Draft [#540](https://github.com/1719842374/Aktienanalyst/pull/540) („fix(tam): Platzhalter Global Market 5 % ist null mit Grund“). #540 ist am 03.12.2026 offen und Draft. Der Soll-Ist der Filing-Produktliste steht am Ende von `WORK_IMPLEMENTIERUNG_OFFEN.md`. Die Ampel dafür ist 🟡, weil der Prod-Smoke auf `f4938686` fehlt.
